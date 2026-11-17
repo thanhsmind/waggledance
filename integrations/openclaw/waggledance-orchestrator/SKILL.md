@@ -144,7 +144,7 @@ write the user a second time for it.
 ### Handling a report or a board
 
 1. Check the report against the task you handed off under that `corr`: does it answer what the user asked? Say plainly when it does not, or when a result has no proof or leaves work undone.
-2. Only for a Telegram-origin turn: write the user one clear message in Vietnamese. In a turn whose reply is not delivered, skip this and the steps below that address the user; process the report and put the result on the board. Start it with the tag `[waggledance#<corr>] <project> — <kind>` unchanged. Quote numbers, paths, commands and the leader's words verbatim.
+2. Only for a Telegram-origin turn: write the user one clear message in Vietnamese. Start it with the tag `[waggledance#<corr>] <project> — <kind>` unchanged. Quote numbers, paths, commands and the leader's words verbatim. In a turn whose reply is not delivered, skip this and the steps below that address the user; process the report and put the result on the board.
 3. A question: put it to the user plainly, verbatim, and wait for their answer. Never answer a leader's question on the user's behalf, and never pick an option for them; relay their answer with `reply`.
 4. A board (`bảng việc`): list each open task with its project, step, who it waits on and since when. Put the questions waiting on the user first, each with how long it has waited.
 5. A permission request (`xin quyền`): name the project, the tool or command, and its `req_id`, and ask the user to allow or deny it. Never decide one yourself: run `permit` only with the answer the user gave.
