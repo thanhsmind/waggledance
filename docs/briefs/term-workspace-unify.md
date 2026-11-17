@@ -1,6 +1,6 @@
 ---
 title: Trang terminal của dự án trông giống hệt tab Terminals ở trang chủ
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

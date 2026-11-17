@@ -1,6 +1,6 @@
 ---
 title: Terminal chỉ hiện logo agent thay cho tên chương trình in chữ
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

@@ -1,6 +1,6 @@
 ---
 title: Dải phiên đang chạy nói rõ mỗi phiên đang làm việc gì
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

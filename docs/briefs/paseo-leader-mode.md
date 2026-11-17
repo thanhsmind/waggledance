@@ -1,6 +1,6 @@
 ---
 title: Leader mở qua Paseo chạy đúng chế độ, không hỏi quyền từng lệnh
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

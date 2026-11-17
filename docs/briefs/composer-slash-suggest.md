@@ -1,6 +1,6 @@
 ---
 title: Gõ "/" trong ô trả lời terminal là hiện gợi ý lệnh và skill để chọn
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

@@ -1,6 +1,6 @@
 ---
 title: Dòng trong ngăn Agents xếp trạng thái nhỏ phía trên tên agent
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

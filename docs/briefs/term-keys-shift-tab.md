@@ -1,6 +1,6 @@
 ---
 title: Bàn phím terminal có phím Shift+Tab để đổi chế độ quyền của agent
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

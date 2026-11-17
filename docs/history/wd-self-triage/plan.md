@@ -34,6 +34,7 @@ Deviation: the feature playbook delegates implementation to a worker. Here the w
 - **wst-2** — triage waggledance's own proposed PBIs; `triage.md`.
 - **wst-3** — apply the triage on the board; `board.md`.
 - **wst-4** — wd's skill escalates only owner-only decisions (after telegram-origin-delivery merges).
+- **wst-5** — every waggledance brief marked team-owned (rev 1: the agent-works mirror turns exactly `audience: owner` into an owner task; feature briefs still asked the owner to test).
 
 ```json
 [
@@ -64,7 +65,8 @@ Deviation: the feature playbook delegates implementation to a worker. Here the w
   "action":"After telegram-origin-delivery merges, change the wd skill's question and board rules to D1-D2: a leader question inside the team's scope is settled by the leader's advisor and wd; only owner-only decisions go to the owner, decision-ready.",
   "verify":"PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance setup",
   "read_first":["docs/history/wd-self-triage/CONTEXT.md","integrations/openclaw/waggledance-orchestrator/SKILL.md"],
-  "must_haves":{"truths":["SKILL.md no longer tells wd to send every leader question to the owner"],"artifacts":[],"key_links":[],"prohibitions":["No code comments"],"open_choices":[]}}
+  "must_haves":{"truths":["SKILL.md no longer tells wd to send every leader question to the owner"],"artifacts":[],"key_links":[],"prohibitions":["No code comments"],"open_choices":[]}},
+ {"id": "wst-5", "feature": "wd-self-triage", "title": "Mark every waggledance brief as team-owned", "lane": "small", "role": "docs", "depends_on": ["wst-2"], "files": ["docs/briefs"], "affects_skills": [], "affects_specs": [], "action": "Set audience: internal on every docs/briefs file that says audience: owner, since none of them is money, outward publishing or irreversible (D2); the agent-works mirror makes an owner task from exactly that key. bee's uat gates are unchanged.", "verify": "rg -l '^audience: owner' docs/briefs", "read_first": ["docs/history/wd-self-triage/CONTEXT.md"], "must_haves": {"truths": ["no waggledance brief says audience: owner"], "artifacts": [], "key_links": [], "prohibitions": ["no gate approved"], "open_choices": []}}
 ]
 ```
 

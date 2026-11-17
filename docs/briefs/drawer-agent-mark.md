@@ -1,6 +1,6 @@
 ---
 title: Đóng việc thêm logo vào ngăn Agents, vì việc sau đã làm trọn
-audience: owner
+audience: internal
 size: S
 ask: drop
 ---

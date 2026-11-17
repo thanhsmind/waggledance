@@ -1,6 +1,6 @@
 ---
 title: Cột Todo trên bảng gập sẵn khi mở, vẫn hiện đúng số việc
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

@@ -1,6 +1,6 @@
 ---
 title: Bốn phím mũi tên trên bàn phím terminal có màu riêng, dễ nhận ra
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

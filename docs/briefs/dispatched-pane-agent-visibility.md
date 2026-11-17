@@ -1,6 +1,6 @@
 ---
 title: Bỏ bản sửa nhãn ô agent mới giao việc, đã cũ hai tháng
-audience: owner
+audience: internal
 size: S
 ask: drop
 ---

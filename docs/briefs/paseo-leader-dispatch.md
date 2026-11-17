@@ -1,6 +1,6 @@
 ---
 title: Gửi yêu cầu tới leader đúng dự án ngay từ Paseo
-audience: owner
+audience: internal
 size: L
 ask: test
 ---

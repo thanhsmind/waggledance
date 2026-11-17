@@ -1,6 +1,6 @@
 ---
 title: Gập và mở từng tệp trên màn hình xem thay đổi
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

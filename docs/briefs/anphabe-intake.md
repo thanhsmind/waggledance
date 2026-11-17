@@ -1,6 +1,6 @@
 ---
 title: Supervisor Haiku nhặt việc code từ anphabe, giao cho leader từng project
-audience: owner
+audience: internal
 size: M
 ask: build
 ---

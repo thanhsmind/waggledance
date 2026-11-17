@@ -1,6 +1,6 @@
 ---
 title: Dòng agent trên thanh bên quay về nằm gọn trên một dòng
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

@@ -1,6 +1,6 @@
 ---
 title: Trợ lý điều phối hiểu khi anh muốn làm trọn việc ở dự án khác
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

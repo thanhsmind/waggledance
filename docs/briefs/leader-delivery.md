@@ -1,6 +1,6 @@
 ---
 title: Yêu cầu gửi leader đang bận được xếp hàng và tự báo lại khi xong
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

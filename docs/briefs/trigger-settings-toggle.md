@@ -1,6 +1,6 @@
 ---
 title: Bật tắt chế độ tự đánh thức quan sát ngay trong trang Cài đặt
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

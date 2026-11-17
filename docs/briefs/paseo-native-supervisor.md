@@ -1,6 +1,6 @@
 ---
 title: Đóng agent giám sát trong Paseo, đã thay bằng wd giao thẳng leader
-audience: owner
+audience: internal
 size: L
 ask: drop
 ---

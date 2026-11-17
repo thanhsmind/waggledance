@@ -1,6 +1,6 @@
 ---
 title: Thêm chương Dò đường vào sổ tay bee tiếng Việt
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

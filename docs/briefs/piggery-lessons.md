@@ -1,6 +1,6 @@
 ---
 title: Bảng việc báo khi leader đang chờ quyền hoặc mất liên lạc
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

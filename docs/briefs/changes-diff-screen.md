@@ -1,6 +1,6 @@
 ---
 title: Màn Changes cho xem code đã sửa của từng dự án, hai bên đối chiếu
-audience: owner
+audience: internal
 size: L
 ask: test
 ---

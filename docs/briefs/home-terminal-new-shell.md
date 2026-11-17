@@ -1,6 +1,6 @@
 ---
 title: Mở cửa sổ dòng lệnh mới ngay từ tab Terminals ở trang chủ
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

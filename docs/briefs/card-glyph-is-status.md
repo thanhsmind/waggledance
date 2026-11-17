@@ -1,6 +1,6 @@
 ---
 title: Biểu tượng trên tiêu đề thẻ tự mang trạng thái, bỏ chấm màu
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

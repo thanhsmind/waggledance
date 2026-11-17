@@ -1,6 +1,6 @@
 ---
 title: Ngăn Agents hiện logo agent và đổi màu theo trạng thái
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

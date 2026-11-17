@@ -1,6 +1,6 @@
 ---
 title: Logo agent đổi màu theo trạng thái: đang chạy, bị chặn hay rảnh
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

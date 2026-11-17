@@ -1,6 +1,6 @@
 ---
 title: Xem bảng WaggleDance trong Paseo và dùng công cụ WaggleDance trong pi
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

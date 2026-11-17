@@ -1,6 +1,6 @@
 ---
 title: Bảng điều khiển trên iPad hiển thị gọn như trên điện thoại
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

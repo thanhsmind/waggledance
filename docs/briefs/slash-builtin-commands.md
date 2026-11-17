@@ -1,6 +1,6 @@
 ---
 title: Gợi ý lệnh gạch chéo có cả lệnh sẵn của Claude Code như /model, /usage
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

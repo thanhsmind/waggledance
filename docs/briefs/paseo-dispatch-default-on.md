@@ -1,6 +1,6 @@
 ---
 title: Mọi dự án nhận việc giao theo mặc định, tắt bằng một dòng trong repo
-audience: owner
+audience: internal
 size: M
 ask: test
 ---
