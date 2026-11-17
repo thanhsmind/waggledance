@@ -1,6 +1,6 @@
 ---
 title: Màn terminal bỏ chấm trạng thái, biểu tượng agent tự báo trạng thái
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

@@ -1,6 +1,6 @@
 ---
 title: Lưới phím ảo dưới terminal gọn hai hàng, có phím giữ Ctrl và Paste
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

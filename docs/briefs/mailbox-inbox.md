@@ -1,6 +1,6 @@
 ---
 title: Hộp thư hiện cả bản tóm tắt định kỳ và đánh dấu việc chạy bỏ dở
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

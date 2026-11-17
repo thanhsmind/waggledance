@@ -1,6 +1,6 @@
 ---
 title: Đóng việc đặt logo trước tên chương trình, vì việc sau đã thay thế
-audience: owner
+audience: internal
 size: S
 ask: drop
 ---

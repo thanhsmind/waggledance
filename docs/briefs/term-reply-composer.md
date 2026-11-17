@@ -1,6 +1,6 @@
 ---
 title: Ô trả lời terminal gọn trong một khung, nút và chữ cùng một chỗ
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

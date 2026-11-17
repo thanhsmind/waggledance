@@ -1,6 +1,6 @@
 ---
 title: Tab Usage cho thấy mỗi dự án và model đã tiêu bao nhiêu token
-audience: owner
+audience: internal
 size: L
 ask: test
 ---

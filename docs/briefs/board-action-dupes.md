@@ -1,6 +1,6 @@
 ---
 title: Bảng không còn nhân đôi nút thao tác mỗi lần tự cập nhật
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

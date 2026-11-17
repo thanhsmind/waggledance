@@ -1,6 +1,6 @@
 ---
 title: Xem file và thay đổi của dự án ngay cạnh terminal trên trang chủ
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

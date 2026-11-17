@@ -1,6 +1,6 @@
 ---
 title: Thẻ trên bảng vẽ đúng logo thật của từng agent đang chạy
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

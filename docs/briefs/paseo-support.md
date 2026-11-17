@@ -1,6 +1,6 @@
 ---
 title: Bỏ việc hiện agent Paseo trên danh sách dự án, đã gỡ và làm lại
-audience: owner
+audience: internal
 size: M
 ask: drop
 ---

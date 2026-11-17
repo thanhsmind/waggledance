@@ -1,6 +1,6 @@
 ---
 title: Tự đánh thức một lượt quan sát khi dự án có sự kiện đáng chú ý
-audience: owner
+audience: internal
 size: L
 ask: test
 ---

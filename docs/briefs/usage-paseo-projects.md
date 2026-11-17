@@ -1,6 +1,6 @@
 ---
 title: Tab Usage chỉ liệt kê các dự án Paseo đang quản lý
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

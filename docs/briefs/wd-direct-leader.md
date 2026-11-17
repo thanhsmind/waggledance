@@ -1,6 +1,6 @@
 ---
 title: wd trên Telegram giao việc thẳng cho leader và nhận kết quả về
-audience: owner
+audience: internal
 size: L
 ask: test
 ---

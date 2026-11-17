@@ -1,6 +1,6 @@
 ---
 title: Huy hiệu terminal chỉ còn logo mang màu trạng thái và tiêu đề
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

@@ -1,6 +1,6 @@
 ---
 title: Mọi workspace Paseo tự thành dự án, không cần khai báo tay
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

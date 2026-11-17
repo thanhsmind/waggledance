@@ -1,6 +1,6 @@
 ---
 title: Danh sách chọn mốc so sánh trên màn Changes gọn tên, dễ đọc
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

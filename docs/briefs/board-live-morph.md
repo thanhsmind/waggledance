@@ -1,6 +1,6 @@
 ---
 title: Bảng tự cập nhật tại chỗ, không chớp trang, thẻ trượt sang cột mới
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

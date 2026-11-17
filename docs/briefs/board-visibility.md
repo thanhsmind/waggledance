@@ -1,6 +1,6 @@
 ---
 title: Trang chủ nói đúng dự án nào đang chờ anh và gom thư mọi dự án
-audience: owner
+audience: internal
 size: L
 ask: test
 ---

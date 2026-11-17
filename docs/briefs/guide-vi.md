@@ -1,6 +1,6 @@
 ---
 title: Sổ tay bee tiếng Việt có hình minh họa, mở từ menu mọi trang
-audience: owner
+audience: internal
 size: L
 ask: test
 ---

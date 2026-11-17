@@ -1,6 +1,6 @@
 ---
 title: Màn hình terminal cập nhật ngay khi anh gửi phím hoặc tin
-audience: owner
+audience: internal
 size: S
 ask: test
 ---

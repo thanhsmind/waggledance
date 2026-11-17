@@ -1,6 +1,6 @@
 ---
 title: Đóng việc gỡ Paseo khỏi WaggleDance vì Paseo đã quay lại làm lõi
-audience: owner
+audience: internal
 size: M
 ask: drop
 ---

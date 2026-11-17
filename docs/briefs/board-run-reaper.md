@@ -1,6 +1,6 @@
 ---
 title: Việc bấm chạy từ bảng tự đóng khung terminal khi agent báo xong
-audience: owner
+audience: internal
 size: M
 ask: test
 ---

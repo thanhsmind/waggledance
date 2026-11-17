@@ -1,6 +1,6 @@
 ---
 title: Bỏ việc điều khiển agent Paseo kiểu cũ, đã gỡ khỏi WaggleDance
-audience: owner
+audience: internal
 size: M
 ask: drop
 ---

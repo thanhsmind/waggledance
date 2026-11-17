@@ -1,6 +1,6 @@
 ---
 title: Đóng việc xếp logo trước trạng thái, vì các chỉnh sau đã thay thế
-audience: owner
+audience: internal
 size: S
 ask: drop
 ---

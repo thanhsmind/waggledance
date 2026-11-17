@@ -1,6 +1,6 @@
 ---
 title: Bỏ đồng bộ việc với Google Sheets, đã gỡ vì làm nhầm dự án
-audience: owner
+audience: internal
 size: M
 ask: drop
 ---

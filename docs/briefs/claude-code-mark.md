@@ -1,6 +1,6 @@
 ---
 title: Phiên chạy Claude Code hiện đúng logo Claude Code, không phải logo Claude
-audience: owner
+audience: internal
 size: S
 ask: test
 ---
