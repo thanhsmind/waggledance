@@ -56,6 +56,9 @@ and both the frame's instruction line and the argv follow that one value.
 - tod-1t, tod-2t, tod-3t (test): the separate tester or checker of each cell above.
   Added at plan rev 1: the testers ran under the implementer cells, and merge needs a
   capped test-role dependent per cell.
+- tod-1t, tod-2t, tod-3t (test): the separate tester or checker of each cell above.
+  Added at plan rev 1: the testers ran under the implementer cells, and merge needs a
+  capped test-role dependent per cell.
 
 ```json
 [
@@ -261,7 +264,7 @@ and both the frame's instruction line and the argv follow that one value.
   "depends_on": [
    "tod-3"
   ],
-  "files": [],
+  "files": ["docs/knowledge/patterns/wd-direct-leader.md"],
   "affects_skills": [],
   "affects_specs": [],
   "read_first": [
