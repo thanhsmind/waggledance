@@ -2,7 +2,9 @@
 
 Read-only check of the triage records against the live backlog, board and
 briefs. No board call wrote, no PBI status changed. Each row and task was read
-fresh by a script written for this check, not by `drift.py`.
+fresh by a script written for this check, not by `drift.py`. Re-run live after
+the cell was reopened for its dependency record: the same counts, one change
+on BEEHIVE-304 noted under check 4.
 
 | # | Check | Result |
 |---|-------|--------|
@@ -41,7 +43,10 @@ drop 26, park 24, done 3, owner 1.
 
 - drop, park, done (53): status `done` on every task.
 - build (32): status not `done` and assignee is the member named in the row.
-- owner (1): BEEHIVE-304 is assigned to the owner (`Thành`), status `backlog`.
+- owner (1): BEEHIVE-304 is assigned to the owner (`Thành`). It was `backlog`
+  at the first run; at the re-run it is `done`, completed 2026-11-17 12:39:51
+  +07:00 with no new comment. The check asks only that the owner holds it, so
+  it still matches; who closed it and with what answer is not on the board.
 - WAGGLE-298 (`wd:waggledance:pbi:p-ebd4ce69`): row says build, the board
   shows `done`, matching `triage.md`'s later drop (done) of p-ebd4ce69, which
   the backlog also shows as `done`.
