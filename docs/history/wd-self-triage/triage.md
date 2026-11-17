@@ -28,7 +28,7 @@ No item is owner-only: none spends money, publishes outside, or is irreversible.
 | p-7a220d92 | build | Small follow-up of global-bee-config: validate after set/unset |
 | p-87c083c8 | build | Live: stale blocked notices are not dropped |
 | p-9212cae8 | build | Live: herding.agents spawn conditions not honoured; DONE WHEN unmet |
-| p-ebd4ce69 | build | Live: clippy `-D warnings` red on main (needless_borrow, 2026-11-05) — a red base blocks every merge |
+| p-ebd4ce69 | drop (done) | Was red on 2026-11-05; `bee test` on 2026-11-17 ran clippy `-D warnings` green on this base |
 | p-f738af40 | build | Check first whether leader-run-truth (eb73ab6) closed it; drop as done if so |
 | sup-20261105-a7d3 | build | Small, asked for: await summary-only mode |
 | p-30ca3505 | park | Discovery-sized (a cockpit repository), no locked decisions |
@@ -44,7 +44,7 @@ No item is owner-only: none spends money, publishes outside, or is irreversible.
 | p-fee218b5 | park | bee work-record drift; belongs with bee's own work-record design |
 | sup-20261112-94df | park | Evaluation of outside ideas, no decision pending on it |
 
-Totals: 7 drop, 14 build, 12 park, 0 owner. `sup-20260830-9c4e` is in-flight
+Totals: 8 drop, 13 build, 12 park, 0 owner. `sup-20260830-9c4e` is in-flight
 (mailbox-inbox) and was not re-triaged.
 
 Owner briefs removed for every triaged PBI that had one (28 files); the
