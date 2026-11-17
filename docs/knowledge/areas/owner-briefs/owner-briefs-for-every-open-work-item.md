@@ -1,7 +1,7 @@
 ---
 type: bee.area
-title: Owner briefs for every open work item
-description: "One Vietnamese decision-ready brief per open PBI and active feature under docs/briefs/, read by the work.gogl.be mirror"
+title: Owner briefs for active features and owner-only work items
+description: "One Vietnamese decision-ready brief per active feature and per owner-only PBI under docs/briefs/, read by the work.gogl.be mirror; the team triages every other proposal itself"
 tags: [briefs, mirror]
 timestamp: 2026-10-28
 bee:
@@ -12,12 +12,15 @@ bee:
 
 ## What it is
 
-Every open work item of this repo carries one owner brief at
-`docs/briefs/<id>.md`: one per PBI whose status is proposed, ready or
-in-flight, and one per active feature workflow. The agent-works mirror reads
-these files and renders them as decision-ready tasks on work.gogl.be, so the
-owner can approve, park, drop, answer or test without opening anything else
-(wd-briefs D1).
+A brief lives at `docs/briefs/<id>.md`, one per active feature workflow and
+one per PBI that needs the owner. The agent-works mirror reads these files and
+renders them as decision-ready tasks on work.gogl.be (wd-briefs D1).
+
+A proposed PBI no longer gets an owner brief by default: the project's team
+triages it — build, park or drop — and only an owner-only item (money,
+publishing outside, an irreversible action) keeps a brief whose `Anh cần làm`
+paragraph asks him (wd-self-triage D1–D3, see
+[team-triages-its-own-backlog](../../patterns/team-triages-its-own-backlog.md)).
 
 ## Shape
 
@@ -39,7 +42,9 @@ Tooling, bee mechanics, build, lint and debt are `internal`; anything the
 owner sees is `owner`. Merged-but-unclosed and built-awaiting-acceptance work
 asks `test`; stale or superseded work asks `drop` with its reason; a proposed
 item worth doing asks `build` or `park` with a recommendation; a blocking open
-question asks `answer` (wd-briefs D5). A PBI bound to an active feature keeps
+question asks `answer` (wd-briefs D5). Since wd-self-triage D3, `build`,
+`park` and `drop` on a proposed PBI are the team's own outcomes, never an owner
+ask, unless the item is owner-only. A PBI bound to an active feature keeps
 its own brief (wd-briefs D6); a PBI whose id equals a feature slug shares that
 feature's brief (wd-briefs D8); the brief-writing feature itself gets none
 (wd-briefs D7).
@@ -56,4 +61,5 @@ were caught only by checking the tree.
 
 - `docs/briefs/` — the briefs.
 - `docs/history/wd-briefs/CONTEXT.md` — the locked decisions D1–D8.
+- `docs/history/wd-self-triage/CONTEXT.md` — D1–D3 narrow the owner default.
 - `.bee/spikes/wd-briefs/check_briefs.py` (in the wd-briefs worktree) — the format checker.

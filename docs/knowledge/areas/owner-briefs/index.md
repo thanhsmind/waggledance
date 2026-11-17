@@ -10,4 +10,4 @@ never a generation timestamp or any other wall-clock value.
 
 ## Concepts
 
-- [Owner briefs for every open work item](owner-briefs-for-every-open-work-item.md) — One Vietnamese decision-ready brief per open PBI and active feature under docs/briefs/, read by the work.gogl.be mirror
+- [Owner briefs for active features and owner-only work items](owner-briefs-for-every-open-work-item.md) — One Vietnamese decision-ready brief per active feature and per owner-only PBI under docs/briefs/, read by the work.gogl.be mirror; the team triages every other proposal itself
