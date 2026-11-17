@@ -4161,6 +4161,41 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_or_redo_never_changes_the_origin_its_hand_off_stored() {
+        let (engine, project, data_dir) = leader_engine("wd-origin-reply", true, true, true);
+        beat(&data_dir, 0);
+        let send = |request_id: &str, origin: Option<TaskOrigin>| {
+            dispatch_to_leader(
+                Some(json!(1)),
+                &engine,
+                &project,
+                "ship it",
+                LeaderRequest {
+                    request_id: Some(request_id),
+                    caller: Some(paseo::WD_CALLER),
+                    follow_up_of: None,
+                    handoff: false,
+                    steer: false,
+                    note: None,
+                    origin,
+                },
+                &data_dir,
+            )
+        };
+        send("t-tg", Some(TaskOrigin::Telegram));
+        send("t-tg:1", Some(TaskOrigin::Cron));
+        send("t-tg:2", None);
+        send("t-tg", Some(TaskOrigin::Board));
+        assert_eq!(
+            engine.get_task("t-tg").unwrap().unwrap().origin,
+            Some(TaskOrigin::Telegram)
+        );
+        assert!(engine.get_task("t-tg:1").unwrap().is_none());
+        assert!(engine.get_task("t-tg:2").unwrap().is_none());
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
     fn a_wd_hand_off_opens_one_task_and_follow_ups_and_other_callers_open_none() {
         let (engine, project, data_dir) = leader_engine("wd-task", true, true, true);
         beat(&data_dir, 0);
