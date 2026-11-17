@@ -7,16 +7,17 @@ bee:
   id: wd-direct-leader
   lifecycle: active
   areas: [orchestration]
-  sources: [docs/history/wd-direct-leader/CONTEXT.md, docs/history/wd-direct-leader/plan.md, docs/history/wd-direct-leader/slice-2.md, docs/history/wd-direct-leader/slice-3.md, docs/history/wd-direct-leader/reports/slice-1-live.md, docs/history/wd-direct-leader/reports/slice-2-live.md]
+  sources: [docs/history/wd-direct-leader/CONTEXT.md, docs/history/wd-direct-leader/plan.md, docs/history/wd-direct-leader/slice-2.md, docs/history/wd-direct-leader/slice-3.md, docs/history/wd-direct-leader/reports/slice-1-live.md, docs/history/wd-direct-leader/reports/slice-2-live.md, docs/history/telegram-origin-delivery/CONTEXT.md]
   polarity: practice
   signature: a task handed in from wd on OpenClaw
 ---
 
 # wd hands a task straight to a project's leader, and the leader answers through a waggledance inbox that wakes wd
 
-Locked by wd-direct-leader D1–D12 (`docs/history/wd-direct-leader/CONTEXT.md`) and
-leader-idle-close D2 (`docs/history/leader-idle-close/CONTEXT.md`, decision `12506149`),
-which sends a `reply` or `redo` back to its own task's leader. The
+Locked by wd-direct-leader D1–D12 (`docs/history/wd-direct-leader/CONTEXT.md`),
+leader-idle-close D2 (`docs/history/leader-idle-close/CONTEXT.md`, decision `12506149`,
+which sends a `reply` or `redo` back to its own task's leader), and
+telegram-origin-delivery D1–D7 (`docs/history/telegram-origin-delivery/CONTEXT.md`). The
 shared names and rules live in the slice-1 contract of
 `docs/history/wd-direct-leader/plan.md`, in `slice-2.md` and in `slice-3.md`. This path
 replaces the Paseo supervisor
@@ -31,10 +32,10 @@ at wd's main session: what wd writes on Telegram is wd's own turn.
 
 | Step | From → to | Carried by |
 |------|-----------|------------|
-| Hand-off | wd → daemon | `wd-bridge.py handoff --project <p> --task <t>`: `waggledance mcp` with `WAGGLEDANCE_CALLER=wd`, calling `waggledance_dispatch {project, task, leader: true, request_id: <corr>}` |
+| Hand-off | wd → daemon | `wd-bridge.py handoff --project <p> --task <t> --origin <telegram\|board\|cron\|session>`: `waggledance mcp` with `WAGGLEDANCE_CALLER=wd` and `WAGGLEDANCE_ORIGIN=<origin>`, calling `waggledance_dispatch {project, task, leader: true, request_id: <corr>}` |
 | Delivery | daemon → leader | the daemon leader queue of [paseo-leader-dispatch](paseo-leader-dispatch.md), to a new leader labelled `waggledance.via=wd`, or to the task's own leader for a `reply` or `redo` |
 | Mail | leader → inbox | `waggledance mail send --to wd --corr <corr> --kind <kind>`, body on stdin or from a file |
-| Wake | inbox → wd | one `openclaw agent --agent <agent_id> --message <frame> --deliver --channel telegram --json` turn in wd's main session per message |
+| Wake | inbox → wd | one `openclaw agent --agent <agent_id> --message <frame> --json` turn in wd's main session per message, adding `--deliver --channel telegram` (and `--reply-to` when set) only for a non-board row whose corr's task has `origin = telegram` |
 | Follow-up | wd → daemon | `wd-bridge.py reply`, `redo`, `accept`, `permit allow|deny`, over the `waggledance_task` MCP tool |
 
 The corr is the task id `t-<6 hex>` that `handoff` mints when none is given. It is the
@@ -51,7 +52,11 @@ dispatch `request_id`, so a retried hand-off returns the same run.
 - No other caller's run is delivered into that leader, so other MCP callers never reach wd's leader (D2, D12).
 - `waggledance_ask_state` reports each leader's `via` as `wd` or `daemon`. A leader
   still labelled `waggledance.via=supervisor` reads `daemon`.
-- A hand-off (a `request_id` with no `:`) inserts the task row `open`.
+- A hand-off (a `request_id` with no `:`) inserts the task row `open` with its `origin`
+  parsed from `WAGGLEDANCE_ORIGIN` (`telegram`, `board`, `cron`, `session`; an unknown
+  value is a dispatch tool error naming the four valid values, and no run is queued).
+  `origin` is stored once; `reply` or `redo` (`<corr>:<n>`) never changes it, and
+  `NULL` (old rows or callers that sent none) means not Telegram.
 - Before a hand-off, wd picks a tier the same way every caller does (same work, same
   cluster, unrelated; see [paseo-leader-dispatch](paseo-leader-dispatch.md) §
   follow_up_of). `wd-bridge.py handoff` carries neither `follow_up_of` nor `steer`, so a
@@ -119,8 +124,12 @@ on a permission writes nothing from delivery: the watcher is the one writer of
 
 The wake is one serial tokio task (`wake::Wake`), active only when `[openclaw]
 agent_id` is set. Every 2 seconds it takes the lowest-`seq` row for `wd` with `acked_at`
-and `dead_at` both null, and runs one `openclaw agent` turn for it, with `--reply-to`
-when `telegram_to` is set and a 900-second timeout. wd never polls.
+and `dead_at` both null, and runs one `openclaw agent` turn for it with a 900-second
+timeout. `delivery` chooses Telegram delivery (`--deliver --channel telegram`, plus
+`--reply-to` when `telegram_to` is set) only for a non-`board` row whose `corr` has a
+task with `origin = telegram` (`Delivery::Telegram`). Every other row (no task, `NULL`
+origin, `board`/`cron`/`session` origin, or any `board` row) wakes `wd` without
+`--deliver`, `--channel telegram`, or `--reply-to` (`Delivery::Silent`). wd never polls.
 
 The message is an instruction line, then the frame:
 
@@ -128,11 +137,15 @@ The message is an instruction line, then the frame:
 [waggledance#<corr> #<seq>] <project> — <kind label>: <body>
 ```
 
-A `board` message carries its own instruction line: it is a list of open tasks, not a
-report on one task. The board frame reads `[waggledance#board #<seq>] all — bảng việc: …`.
+Telegram-delivered rows use the Telegram report instruction (`REPORT_INSTRUCTION`).
+Non-`board` silent rows use `SILENT_REPORT_INSTRUCTION`, telling `wd` to process the
+report against the task it handed off, route it where the task came from, and not write
+to the user on Telegram. A `board` message carries `BOARD_INSTRUCTION`, which also
+drops Telegram wording: it is a list of open tasks, not a report on one task. The board
+frame reads `[waggledance#board #<seq>] all — bảng việc: …`.
 
-- A row is acked only when the turn that carried it returns `status == "ok"` (D6).
-  Reading never acks.
+- A row is acked only when the turn that carried it returns `status == "ok"` (D6,
+  unchanged for silent turns). Reading never acks.
 - A failed or timed-out turn increments `attempts` and backs off 30 seconds. The row is
   carried again, in `seq` order, with the same `#<seq>`.
 - At 5 failed attempts the row gets `dead_at`, the daemon logs one warning naming the
@@ -158,10 +171,11 @@ archive, a leader is archived only after `accept` (D10).
 
 ## The heartbeat
 
-The `tasks` table (migration 8) holds one row per corr: `state` (`open` or `closed`),
-`leader_id`, `last_delivered_at`, `last_mail_at`, `nudged_at`, `progress_sent_at`,
-`changed_at` and `board_sent_at`. Delivery sets `leader_id` and `last_delivered_at` when
-it sends a wd run, and clears `nudged_at` and `progress_sent_at`.
+The `tasks` table (migration 8, plus `origin` in migration 16) holds one row per corr:
+`state` (`open` or `closed`), `leader_id`, `last_delivered_at`, `last_mail_at`,
+`nudged_at`, `progress_sent_at`, `changed_at`, `board_sent_at` and `origin`. Delivery
+sets `leader_id` and `last_delivered_at` when it sends a wd run, and clears `nudged_at`
+and `progress_sent_at`.
 
 `heartbeat::Heartbeat` beats every `[openclaw] heartbeat_secs` (default 600) over open
 tasks that have a leader. The rules are code, not a model turn (D8):
@@ -215,24 +229,27 @@ The herdr watchdog (`crates/waggledance/src/supervisor.rs`,
 
 ## Pointers
 
-- `crates/waggledance/src/wake.rs` — `Wake`, `kind_label`, `inbox_frame`,
-  `report_argv`, `openclaw_cli`, `cli_run`, `cli_status`, `enabled`, and the hourly
-  `prune`.
+- `crates/waggledance/src/wake.rs` — `Wake`, `kind_label`, `Delivery`, `delivery`,
+  `REPORT_INSTRUCTION`, `SILENT_REPORT_INSTRUCTION`, `BOARD_INSTRUCTION`,
+  `inbox_frame`, `report_argv`, `openclaw_cli`, `cli_run`, `cli_status`, `enabled`, and
+  the hourly `prune`.
 - `crates/waggledance/src/mail.rs` — `waggledance mail send`: `send`, `missing_parts`,
   `part_header`.
 - `crates/waggledance/src/heartbeat.rs` — `Heartbeat`: `beat`, `nudge`, `progress`,
   `watch`, `seen`, `vanished`, `nudge_text`.
 - `crates/waggledance/src/mcp.rs` — `dispatch_to_leader` with the `WAGGLEDANCE_CALLER`
-  read, `handle_task`, `task_action`, `permit_task`, and the `via` field of
-  `waggledance_ask_state`.
+  and `WAGGLEDANCE_ORIGIN` reads (`hand_off_origin`), `handle_task`, `task_action`,
+  `permit_task`, and the `via` field of `waggledance_ask_state`.
 - `crates/waggledance/src/delivery.rs` — the `openclaw:wd` branch in delivery and the
   `lost` → `error` mail.
 - `crates/waggledance/src/paseo.rs` — `WD_LABEL`, `WD_CALLER`, `wd_task`, `wd_corr`,
   `labelled`, `resolve_leader`.
+- `crates/waggledance-core/src/domain.rs` — `TaskOrigin`.
 - `crates/waggledance-core/src/repository.rs` — `migration_7_inbox`,
-  `migration_8_tasks`, the inbox functions (`insert_inbox_message`,
-  `next_inbox_message`, `ack_inbox_message`, `fail_inbox_message`, `prune_inbox`), the
-  task functions, and the permission-request functions.
+  `migration_8_tasks`, `migration_16_tasks_origin`, the inbox functions
+  (`insert_inbox_message`, `next_inbox_message`, `ack_inbox_message`,
+  `fail_inbox_message`, `prune_inbox`), the task functions (`insert_task_with_origin`),
+  and the permission-request functions.
 - `crates/waggledance/src/main.rs` — where the daemon starts `Wake` and `Heartbeat`.
 - `crates/waggledance-core/src/config.rs` — `OpenClawConfig`: `agent_id`,
   `telegram_to`, `heartbeat_secs`.
