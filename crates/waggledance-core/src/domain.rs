@@ -73,6 +73,38 @@ pub struct InboxMessage {
     pub dead_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOrigin {
+    Telegram,
+    Board,
+    Cron,
+    Session,
+}
+
+impl TaskOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskOrigin::Telegram => "telegram",
+            TaskOrigin::Board => "board",
+            TaskOrigin::Cron => "cron",
+            TaskOrigin::Session => "session",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "telegram" => Ok(TaskOrigin::Telegram),
+            "board" => Ok(TaskOrigin::Board),
+            "cron" => Ok(TaskOrigin::Cron),
+            "session" => Ok(TaskOrigin::Session),
+            other => Err(format!(
+                "unknown origin `{other}`: use telegram, board, cron or session"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WdTask {
     pub corr: String,
@@ -86,6 +118,7 @@ pub struct WdTask {
     pub progress_sent_at: Option<String>,
     pub changed_at: String,
     pub board_sent_at: Option<String>,
+    pub origin: Option<TaskOrigin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

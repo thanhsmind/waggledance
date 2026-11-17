@@ -1,5 +1,7 @@
 use crate::config::Config;
-use crate::domain::{InboxMessage, LeaderHold, PermissionRequest, Project, Run, WdTask};
+use crate::domain::{
+    InboxMessage, LeaderHold, PermissionRequest, Project, Run, TaskOrigin, WdTask,
+};
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
 use crate::project_settings::{self, ProjectSettings};
@@ -257,6 +259,17 @@ impl Engine {
 
     pub fn insert_task(&self, corr: &str, project_id: &str, at: &str) -> Result<bool> {
         self.store.insert_task(corr, project_id, at)
+    }
+
+    pub fn insert_task_with_origin(
+        &self,
+        corr: &str,
+        project_id: &str,
+        at: &str,
+        origin: Option<TaskOrigin>,
+    ) -> Result<bool> {
+        self.store
+            .insert_task_with_origin(corr, project_id, at, origin)
     }
 
     pub fn get_task(&self, corr: &str) -> Result<Option<WdTask>> {
