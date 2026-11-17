@@ -77,16 +77,21 @@ are doing. When the words could mean more than one project, ask the user which o
 wait — never guess a project silently.
 
 ```bash
-wd-bridge.py handoff --project beehive --task "Thêm nút xuất CSV cho trang báo cáo"
-wd-bridge.py handoff --project beehive --task-file /tmp/spec.md
-wd-bridge.py handoff --project beehive --task "..." --corr t-1a2b3c
-wd-bridge.py handoff --project beehive --task probe --dry-run
+wd-bridge.py handoff --project beehive --origin telegram --task "Thêm nút xuất CSV cho trang báo cáo"
+wd-bridge.py handoff --project beehive --origin board --task-file /tmp/spec.md
+wd-bridge.py handoff --project beehive --origin cron --task "..." --corr t-1a2b3c
+wd-bridge.py handoff --project beehive --origin session --task probe --dry-run
 ```
 
+`--origin` is required: the channel the owner used to ask for this task. Pick `telegram`
+only when the owner asked on Telegram in this conversation, `board` for agent-works board
+items, `cron` for heartbeat or cron work, `session` when another leader or session asked.
+Without it the command exits non-zero.
+
 It mints a correlation id `t-<6 hex>` when `--corr` is absent, runs `waggledance mcp`
-with `WAGGLEDANCE_CALLER=wd`, and calls `waggledance_dispatch` with
+with `WAGGLEDANCE_CALLER=wd WAGGLEDANCE_ORIGIN=<origin>`, and calls `waggledance_dispatch` with
 `{project, task, leader: true, request_id: <corr>}`. It prints
-`{"corr": ..., "run_id": ..., "project": ..., "status": "queued", ...}`. Keep the
+`{"corr": ..., "run_id": ..., "project": ..., "origin": ..., "status": "queued", ...}`. Keep the
 `corr`: every later message about this task carries it. `--dry-run` prints the command and
 the MCP request and runs nothing.
 
@@ -126,7 +131,10 @@ What comes back: a turn in this session per message, tagged
 `[waggledance#<corr> #<seq>] <project> — <kind label>: <text>`. `<seq>` is the inbox row's
 number and the kinds are a result (kết quả), a question (câu hỏi), progress (tiến độ), an
 error (lỗi), a permission request (xin quyền), closed (đã đóng) or the task board (bảng
-việc). Your reply to that turn goes to the user on Telegram.
+việc). Only a task handed off with `--origin telegram` comes back as a turn whose reply goes to
+the user on Telegram. Every other frame, and every board (`bảng việc`), arrives as a turn
+whose reply is not delivered: process it — check it against the task and move the result
+to the board — and never message the user about it.
 
 A `#<seq>` you have already answered can arrive again: waggledance marks a message read
 only after your turn ends, so a turn that failed redelivers the same row with the same
@@ -136,7 +144,7 @@ write the user a second time for it.
 ### Handling a report or a board
 
 1. Check the report against the task you handed off under that `corr`: does it answer what the user asked? Say plainly when it does not, or when a result has no proof or leaves work undone.
-2. Write the user one clear message in Vietnamese. Start it with the tag `[waggledance#<corr>] <project> — <kind>` unchanged. Quote numbers, paths, commands and the leader's words verbatim.
+2. Only for a Telegram-origin turn: write the user one clear message in Vietnamese. Start it with the tag `[waggledance#<corr>] <project> — <kind>` unchanged. Quote numbers, paths, commands and the leader's words verbatim. In a turn whose reply is not delivered, skip this and the steps below that address the user; process the report and put the result on the board.
 3. A question: put it to the user plainly, verbatim, and wait for their answer. Never answer a leader's question on the user's behalf, and never pick an option for them; relay their answer with `reply`.
 4. A board (`bảng việc`): list each open task with its project, step, who it waits on and since when. Put the questions waiting on the user first, each with how long it has waited.
 5. A permission request (`xin quyền`): name the project, the tool or command, and its `req_id`, and ask the user to allow or deny it. Never decide one yourself: run `permit` only with the answer the user gave.

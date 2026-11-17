@@ -1,7 +1,9 @@
 //! SQLite adapter: project registry, runs, inbox, tasks and holds.
 //! Behind a `Mutex<Connection>` so it is Send+Sync for the async daemon.
 
-use crate::domain::{InboxMessage, LeaderHold, LeaderRun, PermissionRequest, Project, Run, WdTask};
+use crate::domain::{
+    InboxMessage, LeaderHold, LeaderRun, PermissionRequest, Project, Run, TaskOrigin, WdTask,
+};
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -734,11 +736,21 @@ impl SqliteStore {
     }
 
     pub fn insert_task(&self, corr: &str, project_id: &str, at: &str) -> Result<bool> {
+        self.insert_task_with_origin(corr, project_id, at, None)
+    }
+
+    pub fn insert_task_with_origin(
+        &self,
+        corr: &str,
+        project_id: &str,
+        at: &str,
+        origin: Option<TaskOrigin>,
+    ) -> Result<bool> {
         let c = self.conn.lock().unwrap();
         Ok(c.execute(
-            "INSERT OR IGNORE INTO tasks(corr, project_id, state, created_at, changed_at)
-             VALUES(?1, ?2, 'open', ?3, ?3)",
-            params![corr, project_id, at],
+            "INSERT OR IGNORE INTO tasks(corr, project_id, state, created_at, changed_at, origin)
+             VALUES(?1, ?2, 'open', ?3, ?3, ?4)",
+            params![corr, project_id, at, origin.map(TaskOrigin::as_str)],
         )? == 1)
     }
 
@@ -757,7 +769,7 @@ impl SqliteStore {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(&format!(
             "SELECT corr, project_id, leader_id, state, created_at, last_delivered_at,
-                    last_mail_at, nudged_at, progress_sent_at, changed_at, board_sent_at
+                    last_mail_at, nudged_at, progress_sent_at, changed_at, board_sent_at, origin
              FROM tasks {filter}"
         ))?;
         let rows = stmt.query_map(args, |r| {
@@ -773,6 +785,9 @@ impl SqliteStore {
                 progress_sent_at: r.get(8)?,
                 changed_at: r.get(9)?,
                 board_sent_at: r.get(10)?,
+                origin: r
+                    .get::<_, Option<String>>(11)?
+                    .and_then(|v| TaskOrigin::parse(&v).ok()),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1034,10 +1049,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (12, migration_12_leader_holds),
     (14, migration_14_drop_file_store),
     (15, migration_15_intake_items),
+    (16, migration_16_tasks_origin),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1054,6 +1070,18 @@ fn migrate(conn: &Connection) -> Result<()> {
         step(conn)?;
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
+    }
+    Ok(())
+}
+
+fn migration_16_tasks_origin(conn: &Connection) -> Result<()> {
+    let tasks: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
+        [],
+        |r| r.get(0),
+    )?;
+    if tasks == 1 && !has_column(conn, "tasks", "origin")? {
+        conn.execute("ALTER TABLE tasks ADD COLUMN origin TEXT", [])?;
     }
     Ok(())
 }
@@ -2191,7 +2219,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 15);
+        assert_eq!(version, SCHEMA_VERSION);
         let runs: i64 = conn
             .query_row("SELECT count(*) FROM runs", [], |r| r.get(0))
             .unwrap();
@@ -2657,6 +2685,80 @@ mod tests {
     }
 
     #[test]
+    fn migration_16_adds_a_null_origin_to_every_existing_task_row() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tasks (
+                 corr TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL,
+                 leader_id TEXT,
+                 state TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 last_delivered_at TEXT,
+                 last_mail_at TEXT,
+                 nudged_at TEXT,
+                 progress_sent_at TEXT,
+                 changed_at TEXT NOT NULL,
+                 board_sent_at TEXT
+             );
+             INSERT INTO tasks(corr, project_id, state, created_at, changed_at)
+                 VALUES('c-1','p1','open','t1','t1'),('c-2','p1','closed','t2','t2');
+             PRAGMA user_version = 15;",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tasks WHERE origin IS NULL", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 2);
+    }
+
+    #[test]
+    fn a_task_records_its_origin_once_and_an_unparseable_stored_value_reads_none() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        assert!(s
+            .insert_task_with_origin("c-1", "p1", "t1", Some(TaskOrigin::Telegram))
+            .unwrap());
+        assert!(!s
+            .insert_task_with_origin("c-1", "p1", "t2", Some(TaskOrigin::Cron))
+            .unwrap());
+        assert_eq!(
+            s.get_task("c-1").unwrap().unwrap().origin,
+            Some(TaskOrigin::Telegram)
+        );
+        s.insert_task("c-2", "p1", "t1").unwrap();
+        assert_eq!(s.get_task("c-2").unwrap().unwrap().origin, None);
+        s.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE tasks SET origin='bogus' WHERE corr='c-2'", [])
+            .unwrap();
+        assert_eq!(s.get_task("c-2").unwrap().unwrap().origin, None);
+    }
+
+    #[test]
+    fn task_origin_parse_refuses_an_unknown_value_naming_the_four() {
+        for origin in [
+            TaskOrigin::Telegram,
+            TaskOrigin::Board,
+            TaskOrigin::Cron,
+            TaskOrigin::Session,
+        ] {
+            assert_eq!(TaskOrigin::parse(origin.as_str()), Ok(origin));
+        }
+        let err = TaskOrigin::parse("bogus").unwrap_err();
+        for name in ["telegram", "board", "cron", "session"] {
+            assert!(err.contains(name), "{err}");
+        }
+    }
+
+    #[test]
     fn an_inserted_task_is_open_with_only_its_creation_stamps_and_inserts_once() {
         let s = SqliteStore::open_in_memory().unwrap();
         assert!(s.get_task("c-1").unwrap().is_none());
@@ -2676,6 +2778,7 @@ mod tests {
                 progress_sent_at: None,
                 changed_at: "t1".into(),
                 board_sent_at: None,
+                origin: None,
             }
         );
     }

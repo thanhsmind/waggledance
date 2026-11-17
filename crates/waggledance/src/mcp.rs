@@ -16,7 +16,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use waggledance_core::bee;
 use waggledance_core::config::{registry_db_path, resolve_data_dir};
-use waggledance_core::domain::{Project, Run};
+use waggledance_core::domain::{Project, Run, TaskOrigin};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
 use waggledance_core::{Config, Engine, SqliteStore};
@@ -1295,6 +1295,14 @@ fn handle_dispatch(
             std::env::var("PASEO_AGENT_ID").ok(),
             std::env::var("WAGGLEDANCE_CALLER").ok(),
         );
+        let origin = match hand_off_origin(
+            request_id,
+            caller.as_deref(),
+            std::env::var("WAGGLEDANCE_ORIGIN").ok(),
+        ) {
+            Ok(origin) => origin,
+            Err(refusal) => return tool_error(id, &refusal),
+        };
         let follow = match resolve_follow_up(
             engine,
             &project,
@@ -1317,6 +1325,7 @@ fn handle_dispatch(
                 handoff: follow.handoff,
                 steer,
                 note: follow.warning,
+                origin,
             },
             &resolve_data_dir(None),
         );
@@ -1431,6 +1440,19 @@ fn dispatch_caller(paseo_agent: Option<String>, waggledance: Option<String>) -> 
         .or_else(|| (waggledance.as_deref() == Some("wd")).then(|| paseo::WD_CALLER.to_string()))
 }
 
+fn hand_off_origin(
+    request_id: Option<&str>,
+    caller: Option<&str>,
+    env: Option<String>,
+) -> Result<Option<TaskOrigin>, String> {
+    let is_hand_off =
+        caller == Some(paseo::WD_CALLER) && request_id.is_some_and(|r| !r.contains(':'));
+    match env.as_deref().filter(|v| is_hand_off && !v.is_empty()) {
+        Some(value) => TaskOrigin::parse(value).map(Some),
+        None => Ok(None),
+    }
+}
+
 fn follow_up_target(engine: &Engine, project: &Project, of: &str) -> Result<Run, String> {
     match engine.get_run(of) {
         Ok(Some(run)) if run.project_id == project.id => return Ok(run),
@@ -1455,6 +1477,7 @@ struct LeaderRequest<'a> {
     handoff: bool,
     steer: bool,
     note: Option<String>,
+    origin: Option<TaskOrigin>,
 }
 
 struct ResolvedFollowUp {
@@ -1528,6 +1551,7 @@ fn dispatch_to_leader(
         handoff,
         steer,
         note,
+        origin,
     } = request;
     let steered;
     let task = match steer {
@@ -1584,7 +1608,7 @@ fn dispatch_to_leader(
     warnings.extend(note);
     let hand_off = request_id.filter(|r| caller == Some(paseo::WD_CALLER) && !r.contains(':'));
     if let Some(corr) = hand_off {
-        if let Err(e) = engine.insert_task(corr, &project.id, &run.created_at) {
+        if let Err(e) = engine.insert_task_with_origin(corr, &project.id, &run.created_at, origin) {
             warnings.push(format!("task {corr} was not recorded: {e}"));
         }
     }
@@ -1702,6 +1726,7 @@ async fn task_action(
                     handoff: false,
                     steer: false,
                     note: None,
+                    origin: None,
                 },
                 data_dir,
             );
@@ -3542,6 +3567,7 @@ mod tests {
                 handoff: false,
                 steer: false,
                 note: None,
+                origin: None,
             },
             data_dir,
         )
@@ -4068,6 +4094,7 @@ mod tests {
                 handoff: false,
                 steer: false,
                 note: None,
+                origin: None,
             },
             &data_dir,
         );
@@ -4081,6 +4108,90 @@ mod tests {
             engine.run_caller(run_id).unwrap().as_deref(),
             Some("openclaw:wd")
         );
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn a_wd_hand_off_stores_the_origin_and_a_bogus_origin_is_refused_with_no_run() {
+        let wd = Some(paseo::WD_CALLER);
+        assert_eq!(
+            hand_off_origin(Some("t-1"), wd, Some("telegram".into())),
+            Ok(Some(TaskOrigin::Telegram))
+        );
+        assert_eq!(hand_off_origin(Some("t-1"), wd, None), Ok(None));
+        assert_eq!(
+            hand_off_origin(Some("t-1"), wd, Some(String::new())),
+            Ok(None)
+        );
+        assert_eq!(
+            hand_off_origin(Some("t-1:1"), wd, Some("bogus".into())),
+            Ok(None)
+        );
+        assert_eq!(
+            hand_off_origin(Some("t-1"), Some("agent"), Some("bogus".into())),
+            Ok(None)
+        );
+        let err = hand_off_origin(Some("t-1"), wd, Some("bogus".into())).unwrap_err();
+        for name in ["telegram", "board", "cron", "session"] {
+            assert!(err.contains(name), "{err}");
+        }
+
+        let (engine, project, data_dir) = leader_engine("wd-origin", true, true, true);
+        beat(&data_dir, 0);
+        for (corr, origin) in [("t-tg", Some(TaskOrigin::Telegram)), ("t-none", None)] {
+            dispatch_to_leader(
+                Some(json!(1)),
+                &engine,
+                &project,
+                "ship it",
+                LeaderRequest {
+                    request_id: Some(corr),
+                    caller: Some(paseo::WD_CALLER),
+                    follow_up_of: None,
+                    handoff: false,
+                    steer: false,
+                    note: None,
+                    origin,
+                },
+                &data_dir,
+            );
+            assert_eq!(engine.get_task(corr).unwrap().unwrap().origin, origin);
+        }
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn a_reply_or_redo_never_changes_the_origin_its_hand_off_stored() {
+        let (engine, project, data_dir) = leader_engine("wd-origin-reply", true, true, true);
+        beat(&data_dir, 0);
+        let send = |request_id: &str, origin: Option<TaskOrigin>| {
+            dispatch_to_leader(
+                Some(json!(1)),
+                &engine,
+                &project,
+                "ship it",
+                LeaderRequest {
+                    request_id: Some(request_id),
+                    caller: Some(paseo::WD_CALLER),
+                    follow_up_of: None,
+                    handoff: false,
+                    steer: false,
+                    note: None,
+                    origin,
+                },
+                &data_dir,
+            )
+        };
+        send("t-tg", Some(TaskOrigin::Telegram));
+        send("t-tg:1", Some(TaskOrigin::Cron));
+        send("t-tg:2", None);
+        send("t-tg", Some(TaskOrigin::Board));
+        assert_eq!(
+            engine.get_task("t-tg").unwrap().unwrap().origin,
+            Some(TaskOrigin::Telegram)
+        );
+        assert!(engine.get_task("t-tg:1").unwrap().is_none());
+        assert!(engine.get_task("t-tg:2").unwrap().is_none());
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 
@@ -4101,6 +4212,7 @@ mod tests {
                     handoff: false,
                     steer: false,
                     note: None,
+                    origin: None,
                 },
                 &data_dir,
             )

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use waggledance_core::config::OpenClawConfig;
-use waggledance_core::domain::InboxMessage;
+use waggledance_core::domain::{InboxMessage, TaskOrigin, WdTask};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::Engine;
 
@@ -43,28 +43,47 @@ const REPORT_INSTRUCTION: &str = "Đối chiếu báo cáo này với đúng tas
      waggledance, rồi viết tin nhắn người dùng sẽ đọc trên Telegram, bằng tiếng Việt: nêu việc \
      đã xong và việc còn lại, chép nguyên văn con số, đường dẫn và lời của leader; nếu báo cáo \
      cần người dùng quyết định thì hỏi thẳng người dùng";
+const SILENT_REPORT_INSTRUCTION: &str = "Đối chiếu báo cáo này với đúng task bạn đã giao cho \
+     waggledance, rồi xử lý ngay nơi task đó xuất phát (ví dụ chuyển kết quả lên bảng \
+     agent-works); câu trả lời của lượt này không được gửi cho người dùng, nên đừng nhắn người \
+     dùng trên Telegram về việc này";
 const BOARD_INSTRUCTION: &str = "Đây là danh sách các task đang mở mà bạn đã giao cho \
-     waggledance, không phải báo cáo về một task: viết cho người dùng trên Telegram, bằng tiếng \
-     Việt, mỗi task một dòng, chép nguyên văn mã task, tên dự án và trạng thái leader";
+     waggledance, không phải báo cáo về một task: liệt kê bằng tiếng Việt, mỗi task một dòng, \
+     chép nguyên văn mã task, tên dự án và trạng thái leader; câu trả lời của lượt này không \
+     được gửi cho người dùng, nên đừng nhắn người dùng trên Telegram về việc này";
 
-fn frame(tag: &str, kind: &str, project: &str, text: &str) -> Result<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Telegram,
+    Silent,
+}
+
+pub fn delivery(kind: &str, task: Option<&WdTask>) -> Delivery {
+    match task.and_then(|t| t.origin) {
+        Some(TaskOrigin::Telegram) if kind != "board" => Delivery::Telegram,
+        _ => Delivery::Silent,
+    }
+}
+
+fn frame(tag: &str, kind: &str, project: &str, text: &str, delivery: Delivery) -> Result<String> {
     let label = kind_label(kind)?;
-    let instruction = if kind == "board" {
-        BOARD_INSTRUCTION
-    } else {
-        REPORT_INSTRUCTION
+    let instruction = match (kind == "board", delivery) {
+        (true, _) => BOARD_INSTRUCTION,
+        (false, Delivery::Telegram) => REPORT_INSTRUCTION,
+        (false, Delivery::Silent) => SILENT_REPORT_INSTRUCTION,
     };
     Ok(format!(
         "{instruction}: [waggledance#{tag}] {project} — {label}: {text}"
     ))
 }
 
-pub fn inbox_frame(message: &InboxMessage, project: &str) -> Result<String> {
+pub fn inbox_frame(message: &InboxMessage, project: &str, delivery: Delivery) -> Result<String> {
     frame(
         &format!("{} #{}", message.corr, message.seq),
         &message.kind,
         project,
         &message.body,
+        delivery,
     )
 }
 
@@ -119,7 +138,12 @@ pub fn openclaw_cli(cfg: &OpenClawConfig, proc_root: &Path) -> Result<Vec<String
     }
 }
 
-pub fn report_argv(cli: &[String], cfg: &OpenClawConfig, message: &str) -> Result<Vec<String>> {
+pub fn report_argv(
+    cli: &[String],
+    cfg: &OpenClawConfig,
+    message: &str,
+    delivery: Delivery,
+) -> Result<Vec<String>> {
     if cfg.agent_id.trim().is_empty() {
         bail!(
             "no `[openclaw] agent_id` in config — name the OpenClaw agent whose main session \
@@ -133,14 +157,16 @@ pub fn report_argv(cli: &[String], cfg: &OpenClawConfig, message: &str) -> Resul
         cfg.agent_id.as_str(),
         "--message",
         message,
-        "--deliver",
-        "--channel",
-        "telegram",
-        "--json",
     ] {
         argv.push(arg.to_string());
     }
-    if !cfg.telegram_to.trim().is_empty() {
+    if delivery == Delivery::Telegram {
+        for arg in ["--deliver", "--channel", "telegram"] {
+            argv.push(arg.to_string());
+        }
+    }
+    argv.push("--json".to_string());
+    if delivery == Delivery::Telegram && !cfg.telegram_to.trim().is_empty() {
         argv.push("--reply-to".into());
         argv.push(cfg.telegram_to.clone());
     }
@@ -262,7 +288,10 @@ where
             .ok()
             .flatten()
             .map_or_else(|| message.project_id.clone(), |p| p.name);
-        let turned = match inbox_frame(&message, &project).and_then(|m| report_argv(&cli, cfg, &m))
+        let task = self.engine.get_task(&message.corr).ok().flatten();
+        let delivery = delivery(&message.kind, task.as_ref());
+        let turned = match inbox_frame(&message, &project, delivery)
+            .and_then(|m| report_argv(&cli, cfg, &m, delivery))
         {
             Ok(argv) => {
                 let shown = argv.join(" ");
@@ -489,6 +518,9 @@ mod tests {
     #[tokio::test]
     async fn wake_runs_the_openclaw_argv_with_the_project_name_and_the_framed_message() {
         let engine = engine_with("wd");
+        engine
+            .insert_task_with_origin("t-abc123", "proj-1", NOW, Some(TaskOrigin::Telegram))
+            .unwrap();
         let seq = mail(&engine, "t-abc123", "Done: shipped");
         let (wake, calls) = scripted(engine.clone(), vec![Ok(OK.into())]);
         wake.tick().await;
@@ -507,7 +539,8 @@ mod tests {
         let expected = report_argv(
             &["fake-openclaw".to_string()],
             &engine.config.openclaw,
-            &inbox_frame(&pending, "waggledance").unwrap(),
+            &inbox_frame(&pending, "waggledance", Delivery::Telegram).unwrap(),
+            Delivery::Telegram,
         )
         .unwrap();
         assert_eq!(calls.lock().unwrap()[0], expected);
@@ -527,12 +560,18 @@ mod tests {
             attempts: 0,
             dead_at: None,
         };
-        let framed = inbox_frame(&message, "waggledance").unwrap();
+        let framed = inbox_frame(&message, "waggledance", Delivery::Telegram).unwrap();
         assert!(
             framed.ends_with("[waggledance#t-1 #7] waggledance — xin quyền: Bash ls"),
             "{framed}"
         );
-        assert!(framed.starts_with("Đối chiếu báo cáo này"), "{framed}");
+        assert!(framed.starts_with(REPORT_INSTRUCTION), "{framed}");
+        let silent = inbox_frame(&message, "waggledance", Delivery::Silent).unwrap();
+        assert!(
+            silent.ends_with("[waggledance#t-1 #7] waggledance — xin quyền: Bash ls"),
+            "{silent}"
+        );
+        assert!(silent.starts_with(SILENT_REPORT_INSTRUCTION), "{silent}");
     }
 
     #[tokio::test]
@@ -560,6 +599,82 @@ mod tests {
         );
         assert!(!framed.starts_with("Đối chiếu báo cáo này"), "{framed}");
         assert!(framed.contains("task đang mở"), "{framed}");
+        assert!(!framed.contains("viết cho người dùng"), "{framed}");
+        assert_silent(&calls[0]);
+    }
+
+    fn assert_silent(argv: &[String]) {
+        for flag in ["--deliver", "--channel", "--reply-to"] {
+            assert!(!argv.iter().any(|a| a == flag), "{flag} in {argv:?}");
+        }
+        assert!(argv.iter().any(|a| a == "--json"), "{argv:?}");
+    }
+
+    async fn argv_for(origin: Option<Option<TaskOrigin>>, kind: &str) -> Vec<String> {
+        let mut config = Config::default();
+        config.openclaw.agent_id = "wd".into();
+        config.openclaw.cli = "fake-openclaw".into();
+        config.openclaw.telegram_to = "12345".into();
+        let engine = Arc::new(Engine::new(SqliteStore::open_in_memory().unwrap(), config));
+        engine
+            .store
+            .upsert_project(&Project {
+                id: "proj-1".into(),
+                name: "waggledance".into(),
+                root_path: std::env::temp_dir().join("proj-1"),
+                created_at: NOW.into(),
+                last_seen_at: NOW.into(),
+                orchestration_enabled: true,
+            })
+            .unwrap();
+        if let Some(origin) = origin {
+            engine
+                .insert_task_with_origin("t-1", "proj-1", NOW, origin)
+                .unwrap();
+        }
+        engine
+            .insert_inbox_message(RECIPIENT, "t-1", "proj-1", kind, "Done: x", NOW)
+            .unwrap();
+        let (wake, calls) = scripted(engine, vec![Ok(OK.into())]);
+        assert_eq!(wake.tick().await, Outcome::Acked);
+        let argv = calls.lock().unwrap()[0].clone();
+        argv
+    }
+
+    #[tokio::test]
+    async fn a_telegram_origin_task_wakes_wd_with_telegram_delivery() {
+        let argv = argv_for(Some(Some(TaskOrigin::Telegram)), "result").await;
+        let at = argv.iter().position(|a| a == "--deliver").unwrap();
+        assert_eq!(&argv[at + 1..at + 3], ["--channel", "telegram"]);
+        let to = argv.iter().position(|a| a == "--reply-to").unwrap();
+        assert_eq!(argv[to + 1], "12345");
+        assert!(message_of(&argv).starts_with(REPORT_INSTRUCTION));
+    }
+
+    #[tokio::test]
+    async fn every_other_row_wakes_wd_silently_with_the_silent_instruction() {
+        let cases = [
+            (None, "result"),
+            (Some(None), "result"),
+            (Some(Some(TaskOrigin::Board)), "result"),
+            (Some(Some(TaskOrigin::Cron)), "question"),
+            (Some(Some(TaskOrigin::Session)), "error"),
+        ];
+        for (origin, kind) in cases {
+            let argv = argv_for(origin, kind).await;
+            assert_silent(&argv);
+            assert!(
+                message_of(&argv).starts_with(SILENT_REPORT_INSTRUCTION),
+                "{origin:?} {kind}: {argv:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_board_row_stays_silent_even_for_a_telegram_origin_task() {
+        let argv = argv_for(Some(Some(TaskOrigin::Telegram)), "board").await;
+        assert_silent(&argv);
+        assert!(message_of(&argv).starts_with(BOARD_INSTRUCTION));
     }
 
     #[test]

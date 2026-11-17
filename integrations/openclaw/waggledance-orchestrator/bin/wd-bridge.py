@@ -53,12 +53,13 @@ def fail(message):
 WD_ENV = {"WAGGLEDANCE_CALLER": "wd"}
 
 
-def wd_call(tool, arguments, dry_run):
+def wd_call(tool, arguments, dry_run, extra_env=None):
+    env = {**WD_ENV, **(extra_env or {})}
     if dry_run:
-        print(shlex.join(["WAGGLEDANCE_CALLER=wd", "waggledance", "mcp"]))
+        print(shlex.join([f"{k}={v}" for k, v in env.items()] + ["waggledance", "mcp"]))
         print(json.dumps({"tool": tool, "arguments": arguments}, ensure_ascii=False))
         return None
-    res = call_mcp(tool, arguments, WD_ENV)
+    res = call_mcp(tool, arguments, env)
     if "error" in res:
         fail(f"{tool} failed: {json.dumps(res['error'], ensure_ascii=False)[:300]}")
     if res.get("isError"):
@@ -66,11 +67,12 @@ def wd_call(tool, arguments, dry_run):
     return res
 
 
-def hand_off(project, task, corr, dry_run):
+def hand_off(project, task, corr, origin, dry_run):
     res = wd_call(
         "waggledance_dispatch",
         {"project": project, "task": task, "leader": True, "request_id": corr},
         dry_run,
+        {"WAGGLEDANCE_ORIGIN": origin},
     )
     if res is None:
         return
@@ -82,6 +84,7 @@ def hand_off(project, task, corr, dry_run):
         "corr": corr,
         "run_id": run_id,
         "project": project,
+        "origin": origin,
         "status": structured.get("status"),
         "duplicate": structured.get("duplicate"),
         "warnings": structured.get("warnings", []),
@@ -146,6 +149,12 @@ def main():
     source = handoff_parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--task", help="Task text")
     source.add_argument("--task-file", help="File holding the task text")
+    handoff_parser.add_argument(
+        "--origin",
+        required=True,
+        choices=["telegram", "board", "cron", "session"],
+        help="The channel the owner used to ask for this task",
+    )
     handoff_parser.add_argument("--corr", help="Correlation id (minted as t-<6 hex> when absent)")
     handoff_parser.add_argument("--dry-run", action="store_true", help="Print the commands without running them")
 
@@ -196,7 +205,7 @@ def main():
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.command == "handoff":
         corr = args.corr or f"t-{secrets.token_hex(3)}"
-        hand_off(args.project, task_text(args), corr, args.dry_run)
+        hand_off(args.project, task_text(args), corr, args.origin, args.dry_run)
     elif args.command in ("reply", "redo"):
         follow_up(args.corr, args.command, args.dry_run, text=args.text)
     elif args.command == "accept":
