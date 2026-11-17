@@ -53,6 +53,9 @@ and both the frame's instruction line and the argv follow that one value.
   hand-off, and the wake's per-row delivery choice.
 - tod-2 (code): `wd-bridge.py handoff --origin` and the orchestrator SKILL.md.
 - tod-3 (docs): `docs/knowledge/patterns/wd-direct-leader.md` names the origin rule.
+- tod-1t, tod-2t, tod-3t (test): the separate tester or checker of each cell above.
+  Added at plan rev 1: the testers ran under the implementer cells, and merge needs a
+  capped test-role dependent per cell.
 
 ```json
 [
@@ -184,6 +187,99 @@ and both the frame's instruction line and the argv follow that one value.
    ],
    "open_choices": []
   }
+ },
+ {
+  "id": "tod-1t",
+  "feature": "telegram-origin-delivery",
+  "title": "Verify the origin-gated Telegram delivery independently",
+  "lane": "small",
+  "role": "test",
+  "depends_on": [
+   "tod-1"
+  ],
+  "files": [
+   "crates/waggledance/src/mcp.rs"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/telegram-origin-delivery/CONTEXT.md"
+  ],
+  "must_haves": {
+   "truths": [
+    "Only a telegram-origin non-board row carries --deliver --channel telegram --reply-to on the real binary",
+    "reply/redo never change a task's origin"
+   ],
+   "artifacts": [],
+   "key_links": [],
+   "prohibitions": [
+    "No rewrite of the implementation"
+   ],
+   "open_choices": []
+  },
+  "action": "Separate tester for tod-1 (no shared context with its implementer): add the tests the implementation left unpinned and drive the wake live on the real binary in a scratch HOME with a recorder openclaw cli.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core task && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance wake && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance mcp"
+ },
+ {
+  "id": "tod-2t",
+  "feature": "telegram-origin-delivery",
+  "title": "Verify wd-bridge handoff --origin independently",
+  "lane": "small",
+  "role": "test",
+  "depends_on": [
+   "tod-2"
+  ],
+  "files": [
+   "integrations/openclaw/waggledance-orchestrator/SKILL.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/telegram-origin-delivery/CONTEXT.md"
+  ],
+  "must_haves": {
+   "truths": [
+    "handoff without --origin exits non-zero",
+    "the embedded setup copies pass cargo test -p waggledance setup"
+   ],
+   "artifacts": [],
+   "key_links": [],
+   "prohibitions": [
+    "No rewrite of the implementation"
+   ],
+   "open_choices": []
+  },
+  "action": "Separate tester for tod-2: run the full cell verify including the cargo setup leg and check reply/redo/accept/permit stay unchanged.",
+  "verify": "python3 integrations/openclaw/waggledance-orchestrator/bin/wd-bridge.py handoff --project p --task x --origin telegram --dry-run && ! python3 integrations/openclaw/waggledance-orchestrator/bin/wd-bridge.py handoff --project p --task x --dry-run && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance setup"
+ },
+ {
+  "id": "tod-3t",
+  "feature": "telegram-origin-delivery",
+  "title": "Check the origin docs against the code",
+  "lane": "small",
+  "role": "test",
+  "depends_on": [
+   "tod-3"
+  ],
+  "files": [],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/knowledge/patterns/wd-direct-leader.md"
+  ],
+  "must_haves": {
+   "truths": [
+    "Every origin and wake statement in wd-direct-leader.md matches the code"
+   ],
+   "artifacts": [],
+   "key_links": [],
+   "prohibitions": [
+    "Read-only"
+   ],
+   "open_choices": []
+  },
+  "action": "Second worker for the docs cell: read-only parity check of wd-direct-leader.md against wake.rs, mcp.rs, repository.rs and wd-bridge.py.",
+  "verify": "grep -n 'WAGGLEDANCE_ORIGIN' docs/knowledge/patterns/wd-direct-leader.md && .bee/bin/bee knowledge check"
  }
 ]
 ```
