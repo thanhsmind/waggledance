@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = ".waggledance.toml";
 
-const TOP_KEYS: [&str; 2] = ["orchestration", "paseo"];
+const TOP_KEYS: [&str; 3] = ["orchestration", "paseo", "upkeep"];
 const PASEO_KEYS: [&str; 5] = [
     "workspace",
     "provider",
@@ -16,6 +16,7 @@ const PASEO_KEYS: [&str; 5] = [
 #[serde(default)]
 pub struct ProjectSettings {
     pub orchestration: Option<bool>,
+    pub upkeep: Option<bool>,
     pub paseo: ProjectPaseo,
     #[serde(skip)]
     pub unreadable: Option<String>,
@@ -114,6 +115,14 @@ mod tests {
             parse("orchestration = false", p).0.orchestration,
             Some(false)
         );
+    }
+
+    #[test]
+    fn project_settings_reads_upkeep_without_an_unknown_key_warning() {
+        let p = Path::new("/r/.waggledance.toml");
+        let (s, warnings) = parse("upkeep = false", p);
+        assert_eq!(s.upkeep, Some(false));
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]

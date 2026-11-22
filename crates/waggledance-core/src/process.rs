@@ -42,6 +42,7 @@ pub struct RunOutput {
     pub stdout: Vec<u8>,
     pub stderr: String,
     pub ok: bool,
+    pub code: Option<i32>,
     pub truncated: bool,
 }
 
@@ -106,6 +107,7 @@ pub fn run_with_deadline(
         stdout,
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         ok: status.success(),
+        code: status.code(),
         truncated,
     })
 }

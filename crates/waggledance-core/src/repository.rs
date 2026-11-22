@@ -2,7 +2,8 @@
 //! Behind a `Mutex<Connection>` so it is Send+Sync for the async daemon.
 
 use crate::domain::{
-    InboxMessage, LeaderHold, LeaderRun, PermissionRequest, Project, Run, TaskOrigin, WdTask,
+    InboxMessage, LeaderHold, LeaderRun, PermissionRequest, Project, Run, TaskOrigin,
+    UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -1008,6 +1009,74 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn upsert_upkeep_tick(&self, t: &UpkeepTick) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO upkeep_ticks (project_id, ticked_at, outcome, detail)
+             VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(project_id) DO UPDATE SET
+                 ticked_at=excluded.ticked_at,
+                 outcome=excluded.outcome,
+                 detail=excluded.detail",
+            params![t.project_id, t.ticked_at, t.outcome, t.detail],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_upkeep_ticks(&self) -> Result<Vec<UpkeepTick>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT project_id, ticked_at, outcome, detail FROM upkeep_ticks ORDER BY project_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(UpkeepTick {
+                project_id: r.get(0)?,
+                ticked_at: r.get(1)?,
+                outcome: r.get(2)?,
+                detail: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn upsert_upkeep_dispatch(&self, d: &UpkeepDispatch) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO upkeep_dispatches (project_id, kind, request_id, run_id, dispatched_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(project_id, kind) DO UPDATE SET
+                 request_id=excluded.request_id,
+                 run_id=excluded.run_id,
+                 dispatched_at=excluded.dispatched_at",
+            params![
+                d.project_id,
+                d.kind,
+                d.request_id,
+                d.run_id,
+                d.dispatched_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_upkeep_dispatches(&self) -> Result<Vec<UpkeepDispatch>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT project_id, kind, request_id, run_id, dispatched_at
+             FROM upkeep_dispatches ORDER BY project_id, kind",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(UpkeepDispatch {
+                project_id: r.get(0)?,
+                kind: r.get(1)?,
+                request_id: r.get(2)?,
+                run_id: r.get(3)?,
+                dispatched_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn prune_tasks(&self, before: &str) -> Result<usize> {
         let c = self.conn.lock().unwrap();
         let tasks = c.execute(
@@ -1050,10 +1119,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (14, migration_14_drop_file_store),
     (15, migration_15_intake_items),
     (16, migration_16_tasks_origin),
+    (17, migration_17_upkeep),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1071,6 +1141,26 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
     }
+    Ok(())
+}
+
+fn migration_17_upkeep(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS upkeep_ticks (
+             project_id TEXT PRIMARY KEY,
+             ticked_at TEXT NOT NULL,
+             outcome TEXT NOT NULL,
+             detail TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS upkeep_dispatches (
+             project_id TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             request_id TEXT NOT NULL,
+             run_id TEXT NOT NULL,
+             dispatched_at TEXT NOT NULL,
+             PRIMARY KEY (project_id, kind)
+         );",
+    )?;
     Ok(())
 }
 
@@ -2227,6 +2317,42 @@ mod tests {
             .query_row("SELECT count(*) FROM intake_items", [], |r| r.get(0))
             .unwrap();
         assert_eq!((runs, items), (1, 0));
+    }
+
+    #[test]
+    fn upkeep_ticks_and_dispatches_upsert_per_project_and_kind() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        let tick = |at: &str, outcome: &str| UpkeepTick {
+            project_id: "p_1%".into(),
+            ticked_at: at.into(),
+            outcome: outcome.into(),
+            detail: String::new(),
+        };
+        s.upsert_upkeep_tick(&tick("2026-11-22T10:00:00Z", "skipped"))
+            .unwrap();
+        s.upsert_upkeep_tick(&tick("2026-11-22T11:00:00Z", "dispatched"))
+            .unwrap();
+        let ticks = s.list_upkeep_ticks().unwrap();
+        assert_eq!(ticks.len(), 1);
+        assert_eq!(ticks[0].outcome, "dispatched");
+        let dispatch = |kind: &str, run: &str| UpkeepDispatch {
+            project_id: "p_1%".into(),
+            kind: kind.into(),
+            request_id: format!("upkeep-{kind}"),
+            run_id: run.into(),
+            dispatched_at: "2026-11-22T10:00:00Z".into(),
+        };
+        s.upsert_upkeep_dispatch(&dispatch("curator", "r1"))
+            .unwrap();
+        s.upsert_upkeep_dispatch(&dispatch("other", "r2")).unwrap();
+        s.upsert_upkeep_dispatch(&dispatch("curator", "r3"))
+            .unwrap();
+        let rows = s.list_upkeep_dispatches().unwrap();
+        let pairs: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|d| (d.kind.as_str(), d.run_id.as_str()))
+            .collect();
+        assert_eq!(pairs, [("curator", "r3"), ("other", "r2")]);
     }
 
     #[test]
