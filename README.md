@@ -188,13 +188,15 @@ committed at the repo root tunes it:
 
 ```toml
 orchestration = false
+upkeep = false
 
 [paseo]
 workspace = "wks_0123456789ab"
 ```
 
-`orchestration = false` is the only per-project off switch; an absent key or `true`
-leaves dispatch on. A file that exists but cannot be read or parsed also turns dispatch
+`orchestration = false` is the per-project off switch for dispatch; an absent key or `true`
+leaves dispatch on. `upkeep = false` skips scheduled upkeep for that project; bee's
+`curator.enabled` in `.bee/config.json` stays the main switch for what is due. A file that exists but cannot be read or parsed also turns dispatch
 off until it is fixed. `terminal.enabled` still gates pane dispatch. `[paseo]` optionally
 names the workspace a new leader starts in, and takes `provider`, `mode`, and `thinking` for
 it. `mode` defaults to `bypassPermissions`. `leader_idle_minutes` (default 30, also settable
@@ -221,6 +223,7 @@ waggledance search <text> | schema [verb] # find an agent verb
 waggledance setup <pi|openclaw>           # install an integration
 waggledance mail send --to ... --corr ... --kind ...   # a leader reports back
 waggledance hold --why ... [--minutes N]  # tell the daemon this leader is waiting
+waggledance upkeep run [--json]           # run one scheduled-upkeep pass now
 waggledance bee upgrade [--apply] [--skillstation]  # upgrade bee across registered projects
 waggledance config edit                   # edit ~/.waggledance/config.toml in $EDITOR
 ```
