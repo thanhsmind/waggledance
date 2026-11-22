@@ -30,7 +30,7 @@ due, reasons:[{code,detail}], last_run}]}`; unknown extra fields are ignored.
 | D5 | A kind whose last upkeep dispatch for that project is still open in `runs` is not dispatched again (outcome `running`), whatever the window. Open means `orchestrate::RunStatus::terminal_from_stored` returns `None`: `queued` (where a leader run starts), `working`, `pending` or any status this build does not know. |
 | D6 | Migration 17 adds `upkeep_ticks(project_id PK, ticked_at, outcome, detail)`, upserted once per project per pass, and `upkeep_dispatches(project_id, kind, request_id, run_id, dispatched_at, PK(project_id, kind))`, upserted on each accepted dispatch. The run's live status is always read from `runs` by `run_id`, never copied. |
 | D7 | `upkeep::run(engine)` in `waggledance serve`: first pass 60 s after start, then every `interval_minutes`, missed ticks skipped, each pass under `spawn_blocking`, projects one after another. It lives in its own `upkeep` slot in `TerminalBackground`, reconciled on `upkeep::enabled(&config)`. |
-| D8 | `waggledance status` (text and `--json`) adds an `upkeep` block: enabled, interval, last tick (latest `ticked_at`), and per project its last outcome and, per kind, the last dispatch (request id, run id, live run status, time). `waggledance upkeep run [--json]` runs one pass now, regardless of `[upkeep]`, still honoring D2. |
+| D8 | `waggledance status` (text and `--json`) adds an `upkeep` block: enabled, interval, last tick (latest `ticked_at`), and per project its last outcome and, per kind, the last dispatch (request id, run id, live run status, time). `waggledance upkeep run` runs one pass now, regardless of `[upkeep]`, still honoring D2, and prints JSON like every agent verb (no `--json` flag). |
 
 ## Read set
 
