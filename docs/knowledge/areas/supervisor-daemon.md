@@ -82,9 +82,9 @@ Read when: a project's curator or other upkeep never gets dispatched, runs twice
 - Off unless `[upkeep]` is in `~/.waggledance/config.toml`; `interval_minutes = 0` is also off. First pass 60 seconds after start, missed ticks skipped, in its own `upkeep` slot in `TerminalBackground` (D1, D7).
 - The per-project opt-out is `upkeep = false` in the project's `.waggledance.toml`, not a global list; `orchestration = false` or an unreadable file also skips, since dispatch would refuse it. bee's `curator.enabled` stays the main switch (D2).
 - Exit 0 is nothing due, exit 10 is items due, any other exit, spawn error, timeout or unparseable JSON is `skipped` with one `warn` line. `RunOutput.code` exists so the probe can tell 10 from other failures (D3).
-- Dispatch dedupes on `request_id` `upkeep-<project>-<kind>-<UTC hour>`, and a kind whose last dispatch is still `pending` or `working` in `runs` is not dispatched again whatever the window (D4, D5).
+- Dispatch dedupes on `request_id` `upkeep-<project>-<kind>-<UTC hour>`, and a kind whose last dispatch is still open per `orchestrate::RunStatus::terminal_from_stored` (queued, working, pending or an unknown status) is not dispatched again whatever the window (D4, D5).
 - `upkeep_ticks` and `upkeep_dispatches` (migration 17, `repository.rs`) hold the last outcome per project and the last dispatch per project and kind. The run's status is read from `runs` by `run_id`, never copied (D6).
-- `waggledance status` carries an `upkeep` block; `waggledance upkeep run` runs one pass regardless of `[upkeep]` and still honors the opt-out (D8).
+- `waggledance status` carries an `upkeep` block; `waggledance upkeep run` runs one pass regardless of `[upkeep]`, still honors the opt-out, and prints JSON like every agent verb (D8).
 
 ## Bee global config
 

@@ -223,7 +223,7 @@ waggledance search <text> | schema [verb] # find an agent verb
 waggledance setup <pi|openclaw>           # install an integration
 waggledance mail send --to ... --corr ... --kind ...   # a leader reports back
 waggledance hold --why ... [--minutes N]  # tell the daemon this leader is waiting
-waggledance upkeep run [--json]           # run one scheduled-upkeep pass now
+waggledance upkeep run                    # run one scheduled-upkeep pass now
 waggledance bee upgrade [--apply] [--skillstation]  # upgrade bee across registered projects
 waggledance config edit                   # edit ~/.waggledance/config.toml in $EDITOR
 ```

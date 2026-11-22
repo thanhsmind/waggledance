@@ -160,7 +160,7 @@ bee decides what is due; waggledance only asks.
 - Exit 0: nothing is due.
 - Exit 10: each due item with an `invoke` command goes to the project's leader as one dispatch.
   There is at most one dispatch per project and kind per UTC hour, and none while an earlier
-  dispatch of that kind is still pending or working.
+  dispatch of that kind is still open (queued, working or pending).
 - Any other exit, a timeout or unreadable output: the project is skipped for that tick and one
   `upkeep: <project> skipped: <reason>` line is logged.
 
@@ -170,8 +170,7 @@ silently.
 
 `waggledance status` shows whether the loop is on, its interval, the last tick, and for each
 project its last outcome and last dispatch per kind. `waggledance upkeep run` runs one pass now,
-whether or not `[upkeep]` is set, and still honors the per-project opt-out; add `--json` for
-machine output.
+whether or not `[upkeep]` is set, and still honors the per-project opt-out; it prints JSON.
 
 To turn the loop off, remove the `[upkeep]` section or set `interval_minutes = 0`. Run
 `waggledance restart` to apply the change.
