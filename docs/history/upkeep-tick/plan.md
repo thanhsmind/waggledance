@@ -220,6 +220,7 @@ Throughput checkpoint:
 - **ut-1** — implement D1–D8 in code with unit tests for the pass.
 - **ut-2** — independent test cell: dedupe across two ticks in one window, running-skip, exit 0, exit 10, other exits and garbage JSON skip with a log line, no-bee, opt-out; one test through a real script as `.bee/bin/bee`; a live drive of `waggledance upkeep run` + `waggledance status` in a disposable HOME.
 - **ut-4** — rev 1: correct three doc lines ut-2's parity check found (open runs, no `--json` on `upkeep run`).
+- **ut-5** — rev 2: an independent test-role check of the docs against the built binary (merge requires a test-role dependent for docs cells).
 - **ut-3** — README per-project settings, `docs/usage.md` §2 and §5, and the supervisor-daemon knowledge concept.
 
 ```json
@@ -406,6 +407,45 @@ Throughput checkpoint:
    "why": "ut-2's parity check found three doc lines that state behavior the code does not have",
    "out_of_scope": [
     "code"
+   ]
+  }
+ },
+ {
+  "id": "ut-5",
+  "feature": "upkeep-tick",
+  "lane": "standard",
+  "role": "test",
+  "title": "Check the upkeep docs against the built binary",
+  "deps": [
+   "ut-3",
+   "ut-4"
+  ],
+  "files": [
+   "README.md",
+   "docs/usage.md",
+   "docs/knowledge/areas/supervisor-daemon.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "action": "Independently check README.md (Per-project settings and CLI blocks), docs/usage.md (section 2 and 'Scheduled upkeep') and docs/knowledge/areas/supervisor-daemon.md ('Upkeep tick') against the code in crates/waggledance/src/upkeep.rs, crates/waggledance-core/src/config.rs and crates/waggledance-core/src/project_settings.rs and against the built binary: build with `cargo build --profile fast -p waggledance --message-format=json`, take the compiler-artifact executable path, run `<bin> upkeep run --help` and `<bin> schema upkeep` (or the closest schema form) with HOME set to a fresh temp dir, and confirm every config key, default, outcome string, flag and command the docs name exists as written. Write nothing; report each mismatch with file:line, or state that none was found, with the commands run.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core upkeep",
+  "read_first": [
+   "docs/history/upkeep-tick/CONTEXT.md"
+  ],
+  "must_haves": {
+   "truths": [
+    "every doc claim about upkeep is checked against code or the binary"
+   ],
+   "artifacts": [],
+   "key_links": [],
+   "prohibitions": [
+    "Write nothing"
+   ],
+   "open_choices": [],
+   "why": "A docs cell never certifies itself; merge needs a capped test-role dependent",
+   "out_of_scope": [
+    "code changes",
+    "doc edits"
    ]
   }
  }
