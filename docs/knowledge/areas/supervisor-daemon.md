@@ -8,8 +8,8 @@ bee:
   id: supervisor-daemon
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance/src/daemon.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/runtime.rs, crates/waggledance/src/cli.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/intake.rs, crates/waggledance/src/main.rs, crates/waggledance/src/watcher.rs, crates/waggledance-core/src/repository.rs, crates/waggledance-core/src/intake.rs, crates/waggledance-core/src/config.rs, crates/waggledance-core/src/bee_global_config.rs]
-  sources: [docs/history/headless-supervisor/CONTEXT.md, docs/history/headless-supervisor/plan.md, docs/history/agent-cli/CONTEXT.md, docs/history/agent-cli/plan.md, docs/history/anphabe-intake/CONTEXT.md, docs/history/anphabe-intake/plan.md]
+  anchors: [crates/waggledance/src/daemon.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/runtime.rs, crates/waggledance/src/cli.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/intake.rs, crates/waggledance/src/upkeep.rs, crates/waggledance/src/main.rs, crates/waggledance/src/watcher.rs, crates/waggledance-core/src/repository.rs, crates/waggledance-core/src/intake.rs, crates/waggledance-core/src/config.rs, crates/waggledance-core/src/bee_global_config.rs]
+  sources: [docs/history/headless-supervisor/CONTEXT.md, docs/history/headless-supervisor/plan.md, docs/history/agent-cli/CONTEXT.md, docs/history/agent-cli/plan.md, docs/history/anphabe-intake/CONTEXT.md, docs/history/anphabe-intake/plan.md, docs/history/upkeep-tick/CONTEXT.md]
 ---
 
 # The supervisor daemon is headless and MCP serves eight tools
@@ -73,6 +73,18 @@ Read when: an intake item was dispatched to the wrong project, a pass records no
 - The daemon loop (`intake::run`, slot in `TerminalBackground` in `main.rs`) runs only with `[intake] enabled` and a non-empty `user_email`, first pass 60 seconds after start, then every `interval_minutes` (floor one minute), missed ticks skipped. The pass runs under `spawn_blocking` because the claude subprocess blocks; a failed pass logs a warning and the loop goes on (anphabe-intake D3, D5).
 - Held items with `notified` false go out as one `intake` notifier message and are marked notified only after the send succeeds, so a failed send is retried on the next tick and a delivered item is never repeated. With no Telegram credentials the notifier is the null one, which only logs.
 - `intake run|list` are agent verbs listed in `schema` and `search`; an empty `[intake] user_email` exits 1 naming it.
+
+## Upkeep tick
+
+Read when: a project's curator or other upkeep never gets dispatched, runs twice in an hour, or `waggledance status` shows a project skipped.
+
+- bee owns when upkeep is due; waggledance owns the steady tick only. A pass (`upkeep.rs`) runs `.bee/bin/bee upkeep due --json` per project and dispatches each due item's `invoke` to the project's leader through the same `intake::Dispatcher` the intake pass uses (upkeep-tick D3, D4, `docs/history/upkeep-tick/CONTEXT.md`).
+- Off unless `[upkeep]` is in `~/.waggledance/config.toml`; `interval_minutes = 0` is also off. First pass 60 seconds after start, missed ticks skipped, in its own `upkeep` slot in `TerminalBackground` (D1, D7).
+- The per-project opt-out is `upkeep = false` in the project's `.waggledance.toml`, not a global list; `orchestration = false` or an unreadable file also skips, since dispatch would refuse it. bee's `curator.enabled` stays the main switch (D2).
+- Exit 0 is nothing due, exit 10 is items due, any other exit, spawn error, timeout or unparseable JSON is `skipped` with one `warn` line. `RunOutput.code` exists so the probe can tell 10 from other failures (D3).
+- Dispatch dedupes on `request_id` `upkeep-<project>-<kind>-<UTC hour>`, and a kind whose last dispatch is still open per `orchestrate::RunStatus::terminal_from_stored` (queued, working, pending or an unknown status) is not dispatched again whatever the window (D4, D5).
+- `upkeep_ticks` and `upkeep_dispatches` (migration 17, `repository.rs`) hold the last outcome per project and the last dispatch per project and kind. The run's status is read from `runs` by `run_id`, never copied (D6).
+- `waggledance status` carries an `upkeep` block; `waggledance upkeep run` runs one pass regardless of `[upkeep]`, still honors the opt-out, and prints JSON like every agent verb (D8).
 
 ## Bee global config
 

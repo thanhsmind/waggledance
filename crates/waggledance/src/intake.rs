@@ -120,7 +120,7 @@ impl Runner for ClaudeRunner {
 }
 
 pub struct McpDispatcher<'a> {
-    engine: &'a Engine,
+    pub(crate) engine: &'a Engine,
 }
 
 impl Dispatcher for McpDispatcher<'_> {

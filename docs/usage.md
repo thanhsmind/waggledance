@@ -46,7 +46,7 @@ waggledance status                        # is it running?
 ```
 
 `waggledance serve` runs the background loops — heartbeat, reaper, wake, trigger, notify,
-worktree sweep and the bee status watch — and opens no network port. It writes
+worktree sweep, the bee status watch and, when `[upkeep]` is set, the upkeep loop — and opens no network port. It writes
 `~/.waggledance/daemon.lock`; `waggledance status` reads that file. Use
 `waggledance doctor` for a full check.
 
@@ -141,6 +141,39 @@ Changes apply after a daemon restart — `waggledance restart` (or
 
 Per-project dispatch settings live in a `.waggledance.toml` at the project root; see the
 [README](../README.md#per-project-settings-waggledancetoml).
+
+### Scheduled upkeep
+
+Add an `[upkeep]` section to `~/.waggledance/config.toml` to turn the upkeep loop on:
+
+```toml
+[upkeep]
+interval_minutes = 60
+```
+
+`interval_minutes` defaults to 60 when the section is present. The first pass runs 60 seconds
+after the daemon starts, then every interval; ticks missed while a pass runs are skipped.
+
+Each tick runs `.bee/bin/bee upkeep due --json` in every registered project, one after another.
+bee decides what is due; waggledance only asks.
+
+- Exit 0: nothing is due.
+- Exit 10: each due item with an `invoke` command goes to the project's leader as one dispatch.
+  There is at most one dispatch per project and kind per UTC hour, and none while an earlier
+  dispatch of that kind is still open (queued, working or pending).
+- Any other exit, a timeout or unreadable output: the project is skipped for that tick and one
+  `upkeep: <project> skipped: <reason>` line is logged.
+
+A project is also skipped when its `.waggledance.toml` sets `upkeep = false` or
+`orchestration = false`, or cannot be read. A project without `.bee/bin/bee` is passed over
+silently.
+
+`waggledance status` shows whether the loop is on, its interval, the last tick, and for each
+project its last outcome and last dispatch per kind. `waggledance upkeep run` runs one pass now,
+whether or not `[upkeep]` is set, and still honors the per-project opt-out; it prints JSON.
+
+To turn the loop off, remove the `[upkeep]` section or set `interval_minutes = 0`. Run
+`waggledance restart` to apply the change.
 
 ---
 

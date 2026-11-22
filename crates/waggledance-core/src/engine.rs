@@ -1,6 +1,7 @@
 use crate::config::Config;
 use crate::domain::{
-    InboxMessage, LeaderHold, PermissionRequest, Project, Run, TaskOrigin, WdTask,
+    InboxMessage, LeaderHold, PermissionRequest, Project, Run, TaskOrigin, UpkeepDispatch,
+    UpkeepTick, WdTask,
 };
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -290,6 +291,22 @@ impl Engine {
 
     pub fn mark_intake_notified(&self, keys: &[String]) -> Result<()> {
         self.store.mark_intake_notified(keys)
+    }
+
+    pub fn upsert_upkeep_tick(&self, tick: &UpkeepTick) -> Result<()> {
+        self.store.upsert_upkeep_tick(tick)
+    }
+
+    pub fn list_upkeep_ticks(&self) -> Result<Vec<UpkeepTick>> {
+        self.store.list_upkeep_ticks()
+    }
+
+    pub fn upsert_upkeep_dispatch(&self, dispatch: &UpkeepDispatch) -> Result<()> {
+        self.store.upsert_upkeep_dispatch(dispatch)
+    }
+
+    pub fn list_upkeep_dispatches(&self) -> Result<Vec<UpkeepDispatch>> {
+        self.store.list_upkeep_dispatches()
     }
 
     pub fn mark_task_delivered(&self, corr: &str, leader_id: &str, at: &str) -> Result<()> {

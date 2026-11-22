@@ -15,7 +15,7 @@ use waggledance_core::Config;
     name = "waggledance",
     version,
     about = "Supervisor for AI agent workflows",
-    after_help = "Agent verbs: projects, state, dispatch, await, runs, task, intake, schema, search.\nFind the verb for a job with `waggledance search <text>`; `waggledance schema` lists every verb and flag as JSON."
+    after_help = "Agent verbs: projects, state, dispatch, await, runs, task, intake, upkeep, schema, search.\nFind the verb for a job with `waggledance search <text>`; `waggledance schema` lists every verb and flag as JSON."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -191,6 +191,13 @@ pub enum Command {
         #[command(subcommand)]
         action: IntakeAction,
     },
+    #[command(
+        about = "Run scheduled upkeep: `upkeep run` asks each project's bee what is due and hands it to the leader."
+    )]
+    Upkeep {
+        #[command(subcommand)]
+        action: UpkeepAction,
+    },
     #[command(about = "Print every agent verb, or one verb, with its flags and help as JSON.")]
     Schema { verb: Option<String> },
     #[command(about = "Find the agent verb for a job: ranks verbs by the words you give.")]
@@ -223,6 +230,14 @@ pub struct OutputArgs {
 pub enum RunsAction {
     #[command(about = "Print one run in full, including its whole task.")]
     Show { run_id: String },
+}
+
+#[derive(Subcommand)]
+pub enum UpkeepAction {
+    #[command(
+        about = "Make one upkeep pass now, whatever [upkeep] says, and print what each project did."
+    )]
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -741,6 +756,7 @@ fn cmd_status(json: bool) -> Result<()> {
     let engine = runtime::build_engine()?;
     let daemon = runtime::running_daemon();
     let projects = engine.list_projects()?;
+    let upkeep = crate::upkeep::status(&engine)?;
     if json {
         println!(
             "{}",
@@ -749,6 +765,7 @@ fn cmd_status(json: bool) -> Result<()> {
                 "pid": daemon.as_ref().map(|d| d.pid),
                 "version": env!("CARGO_PKG_VERSION"),
                 "project_count": projects.len(),
+                "upkeep": upkeep,
             })
         );
     } else {
@@ -757,6 +774,9 @@ fn cmd_status(json: bool) -> Result<()> {
             None => println!("running: no"),
         }
         println!("projects: {}", projects.len());
+        for line in crate::upkeep::status_lines(&upkeep) {
+            println!("{line}");
+        }
     }
     Ok(())
 }

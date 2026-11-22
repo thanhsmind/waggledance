@@ -140,3 +140,20 @@ pub struct LeaderHold {
     pub set_at: String,
     pub until: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpkeepTick {
+    pub project_id: String,
+    pub ticked_at: String,
+    pub outcome: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpkeepDispatch {
+    pub project_id: String,
+    pub kind: String,
+    pub request_id: String,
+    pub run_id: String,
+    pub dispatched_at: String,
+}

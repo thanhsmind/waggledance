@@ -20,6 +20,7 @@ pub struct Config {
     pub openclaw: OpenClawConfig,
     pub worktree_sweep: WorktreeSweepConfig,
     pub intake: IntakeConfig,
+    pub upkeep: Option<UpkeepConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -125,6 +126,20 @@ impl Default for IntakeConfig {
             model: "claude-haiku-5-5".into(),
             claude_binary: "claude".into(),
             min_confidence: 0.8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UpkeepConfig {
+    pub interval_minutes: u64,
+}
+
+impl Default for UpkeepConfig {
+    fn default() -> Self {
+        Self {
+            interval_minutes: 60,
         }
     }
 }
@@ -745,6 +760,21 @@ mod tests {
         let off: Config = toml::from_str("[worktree_sweep]\nenabled = false\n").unwrap();
         assert!(!off.worktree_sweep.enabled);
         assert_eq!(off.worktree_sweep.interval_hours, 6);
+    }
+
+    #[test]
+    fn upkeep_is_absent_by_default_and_a_bare_section_means_hourly() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!(c.upkeep, None);
+        let on: Config = toml::from_str("[upkeep]\n").unwrap();
+        assert_eq!(
+            on.upkeep,
+            Some(UpkeepConfig {
+                interval_minutes: 60
+            })
+        );
+        let five: Config = toml::from_str("[upkeep]\ninterval_minutes = 5\n").unwrap();
+        assert_eq!(five.upkeep.unwrap().interval_minutes, 5);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::cli::{Cli, Command, IntakeAction, OutputArgs, RunsAction, TaskVerb};
+use crate::cli::{Cli, Command, IntakeAction, OutputArgs, RunsAction, TaskVerb, UpkeepAction};
 use anyhow::{anyhow, Context, Result};
 use clap::{CommandFactory, ValueEnum};
 use serde_json::{json, Map, Value};
@@ -7,8 +7,9 @@ use waggledance_core::config::registry_db_path;
 use waggledance_core::intake::IntakeVerdict;
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const VERBS: [&str; 9] = [
-    "projects", "state", "dispatch", "await", "runs", "task", "intake", "schema", "search",
+const VERBS: [&str; 10] = [
+    "projects", "state", "dispatch", "await", "runs", "task", "intake", "upkeep", "schema",
+    "search",
 ];
 const DELTA_TAIL_LINES: usize = 20;
 const RECENT_DECISIONS_KEPT: usize = 3;
@@ -38,6 +39,7 @@ pub fn run(command: Command) -> Result<()> {
         Command::Schema { verb } => schema(verb.as_deref())?,
         Command::Search { text } => search(&text.join(" ")),
         Command::Intake { action } => intake(action)?,
+        Command::Upkeep { action } => upkeep(action)?,
         other => {
             let call = build(other)?;
             let response = crate::mcp::call_tool(call.tool, call.args.clone())?;
@@ -45,6 +47,13 @@ pub fn run(command: Command) -> Result<()> {
         }
     };
     print_json(&value)
+}
+
+fn upkeep(action: &UpkeepAction) -> Result<Value> {
+    let engine = Engine::new(SqliteStore::open(&registry_db_path())?, Config::load());
+    match action {
+        UpkeepAction::Run => Ok(serde_json::to_value(crate::upkeep::run_pass(&engine)?)?),
+    }
 }
 
 fn intake(action: &IntakeAction) -> Result<Value> {
