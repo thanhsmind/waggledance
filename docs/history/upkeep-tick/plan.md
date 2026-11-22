@@ -28,9 +28,9 @@ the last tick and the last dispatch per project+kind. Playbook:
 | # | Claim | Label | Anchor | Verbatim evidence |
 |---|-------|-------|--------|-------------------|
 | 1 | Dispatch already dedupes on request_id per project | read | `crates/waggledance/src/mcp.rs:1286-1288` | `match engine.run_by_request(&project.id, request_id) {` |
-| 2 | The runs table refuses a second row for the same project+request_id | read | `crates/waggledance-core/src/repository.rs:154` | `ON CONFLICT(project_id,request_id) WHERE request_id IS NOT NULL DO NOTHING` |
+| 2 | The runs table refuses a second row for the same project+request_id | read | `crates/waggledance-core/src/repository.rs:155` | `ON CONFLICT(project_id,request_id) WHERE request_id IS NOT NULL DO NOTHING` |
 | 3 | The process runner keeps only success, not the exit code | read | `crates/waggledance-core/src/process.rs:44` | `pub ok: bool,` |
-| 4 | The highest migration is 16 | read | `crates/waggledance-core/src/repository.rs:1056` | `pub const SCHEMA_VERSION: i64 = 16;` |
+| 4 | The highest migration was 16; this feature adds 17 | read | `crates/waggledance-core/src/repository.rs:1126` | `pub const SCHEMA_VERSION: i64 = 17;` |
 | 5 | The intake loop skips missed ticks, the precedent D7 copies | read | `crates/waggledance/src/intake.rs:497` | `ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);` |
 | 6 | bee in this repo answers the verb with exit 10 and the v1 schema | ran | `.bee/bin/bee upkeep due --json; echo exit=$?` | `"schema": "bee-upkeep-due/v1"` … `exit=10` |
 
@@ -219,6 +219,7 @@ Throughput checkpoint:
 
 - **ut-1** — implement D1–D8 in code with unit tests for the pass.
 - **ut-2** — independent test cell: dedupe across two ticks in one window, running-skip, exit 0, exit 10, other exits and garbage JSON skip with a log line, no-bee, opt-out; one test through a real script as `.bee/bin/bee`; a live drive of `waggledance upkeep run` + `waggledance status` in a disposable HOME.
+- **ut-4** — rev 1: correct three doc lines ut-2's parity check found (open runs, no `--json` on `upkeep run`).
 - **ut-3** — README per-project settings, `docs/usage.md` §2 and §5, and the supervisor-daemon knowledge concept.
 
 ```json
@@ -366,6 +367,45 @@ Throughput checkpoint:
    "out_of_scope": [
     "code",
     "bee-side curator docs"
+   ]
+  }
+ },
+ {
+  "id": "ut-4",
+  "feature": "upkeep-tick",
+  "lane": "standard",
+  "role": "docs",
+  "title": "Correct the upkeep docs on open runs and the JSON output",
+  "deps": [
+   "ut-2",
+   "ut-3"
+  ],
+  "files": [
+   "README.md",
+   "docs/usage.md",
+   "docs/knowledge/areas/supervisor-daemon.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "action": "Apply the corrected D5 and D8 of docs/history/upkeep-tick/CONTEXT.md. README.md: the CLI line `waggledance upkeep run [--json]` becomes `waggledance upkeep run` (it always prints JSON). docs/usage.md, Scheduled upkeep: 'still pending or working' becomes 'still open (queued, working or pending)', and drop 'add `--json` for machine output' in favour of 'it prints JSON'. docs/knowledge/areas/supervisor-daemon.md, Upkeep tick: the D4/D5 bullet says a kind whose last dispatch is still open per `orchestrate::RunStatus::terminal_from_stored` (queued, working, pending or an unknown status) is not dispatched again; the D8 bullet says `upkeep run` prints JSON like every agent verb.",
+  "verify": "! rg -n 'upkeep run \\[--json\\]|pending or working|add `--json` for' README.md docs/usage.md docs/knowledge/areas/supervisor-daemon.md && .bee/bin/bee knowledge check",
+  "read_first": [
+   "docs/history/upkeep-tick/CONTEXT.md"
+  ],
+  "must_haves": {
+   "truths": [
+    "no doc claims an upkeep run --json flag",
+    "no doc says only pending or working blocks a redispatch"
+   ],
+   "artifacts": [],
+   "key_links": [],
+   "prohibitions": [
+    "Touch only the named lines"
+   ],
+   "open_choices": [],
+   "why": "ut-2's parity check found three doc lines that state behavior the code does not have",
+   "out_of_scope": [
+    "code"
    ]
   }
  }
