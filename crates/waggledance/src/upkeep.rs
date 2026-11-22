@@ -182,7 +182,7 @@ fn opt_out(root: &Path) -> Option<String> {
 fn still_running(engine: &Engine, run_id: &str) -> bool {
     matches!(
         engine.get_run(run_id),
-        Ok(Some(run)) if run.status == "pending" || run.status == "working"
+        Ok(Some(run)) if crate::orchestrate::RunStatus::terminal_from_stored(&run.status).is_none()
     )
 }
 
@@ -651,8 +651,8 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_whose_last_run_is_pending_or_working_is_not_dispatched() {
-        for status in ["pending", "working"] {
+    fn a_kind_whose_last_run_is_open_is_not_dispatched() {
+        for status in ["queued", "pending", "working", "mystery"] {
             let (engine, project, _dir) = engine();
             let dispatcher = Recording::default();
             pass(
@@ -678,6 +678,73 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_finished_run_in_an_earlier_hour_dispatches_again_in_a_new_hour() {
+        for status in ["done", "blocked", "timeout", "lost"] {
+            let (engine, project, _dir) = engine();
+            let dispatcher = Recording::default();
+            pass(
+                &engine,
+                &Canned(due("curator")),
+                &dispatcher,
+                at("2026-11-22T10:05:00Z"),
+            )
+            .unwrap();
+            put_run(&engine, "run-1", &project, status);
+            pass(
+                &engine,
+                &Canned(due("curator")),
+                &dispatcher,
+                at("2026-11-22T11:05:00Z"),
+            )
+            .unwrap();
+            assert_eq!(dispatcher.calls.borrow().len(), 2, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_missing_run_row_does_not_count_as_running() {
+        let (engine, _project, _dir) = engine();
+        let dispatcher = Recording::default();
+        for time in ["2026-11-22T10:05:00Z", "2026-11-22T11:05:00Z"] {
+            pass(&engine, &Canned(due("curator")), &dispatcher, at(time)).unwrap();
+        }
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn two_due_kinds_dispatch_once_each_and_a_repeat_in_the_hour_adds_none() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let probe = Probe::Due(vec![
+            DueItem {
+                kind: "curator".into(),
+                invoke: "a".into(),
+            },
+            DueItem {
+                kind: "grooming".into(),
+                invoke: "b".into(),
+            },
+        ]);
+        pass(
+            &engine,
+            &Canned(probe.clone()),
+            &dispatcher,
+            at("2026-11-22T10:05:00Z"),
+        )
+        .unwrap();
+        put_run(&engine, "run-1", &project, "done");
+        put_run(&engine, "run-2", &project, "done");
+        pass(
+            &engine,
+            &Canned(probe),
+            &dispatcher,
+            at("2026-11-22T10:40:00Z"),
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
     }
 
     #[test]
@@ -865,6 +932,54 @@ mod tests {
             assert!(matches!(BeeProber.probe(dir.path()), Probe::Skipped(_)));
             bee_script(dir.path(), "exit 0");
             assert_eq!(BeeProber.probe(dir.path()), Probe::NothingDue);
+        }
+
+        #[test]
+        fn a_pass_over_real_scripts_maps_each_exit_to_its_outcome() {
+            let cases: [(&str, &str, bool); 5] = [
+                ("exit 0", "nothing-due", false),
+                ("exit 1", "skipped", false),
+                ("exit 2", "skipped", false),
+                ("echo garbage; exit 10", "skipped", false),
+                (
+                    "echo '{\"items\":[{\"kind\":\"curator\",\"invoke\":\"go\",\"due\":true}]}'; exit 10",
+                    "dispatched",
+                    true,
+                ),
+            ];
+            for (body, outcome, dispatches) in cases {
+                let (engine, _project, dir) = engine();
+                bee_script(dir.path(), body);
+                let dispatcher = Recording::default();
+                let report =
+                    pass(&engine, &BeeProber, &dispatcher, at("2026-11-22T10:05:00Z")).unwrap();
+                assert_eq!(report.projects[0].outcome, outcome, "{body}");
+                assert_eq!(!dispatcher.calls.borrow().is_empty(), dispatches, "{body}");
+                assert_eq!(engine.list_upkeep_ticks().unwrap()[0].outcome, outcome);
+            }
+        }
+
+        #[test]
+        fn upkeep_false_never_runs_the_script() {
+            let (engine, _project, dir) = engine();
+            let marker = dir.path().join("probed");
+            bee_script(dir.path(), &format!("touch {}; exit 0", marker.display()));
+            std::fs::write(dir.path().join(".waggledance.toml"), "upkeep = false\n").unwrap();
+            let dispatcher = Recording::default();
+            let report =
+                pass(&engine, &BeeProber, &dispatcher, at("2026-11-22T10:05:00Z")).unwrap();
+            assert_eq!(report.projects[0].outcome, "opted-out");
+            assert!(!marker.exists());
+            assert!(dispatcher.calls.borrow().is_empty());
+        }
+
+        #[test]
+        fn a_project_without_a_bee_script_is_no_bee() {
+            let (engine, _project, _dir) = engine();
+            let dispatcher = Recording::default();
+            let report =
+                pass(&engine, &BeeProber, &dispatcher, at("2026-11-22T10:05:00Z")).unwrap();
+            assert_eq!(report.projects[0].outcome, "no-bee");
         }
     }
 }

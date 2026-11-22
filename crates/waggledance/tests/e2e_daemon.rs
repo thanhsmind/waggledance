@@ -285,3 +285,48 @@ fn the_viewer_subcommands_are_gone() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn upkeep_run_probes_a_real_bee_script_and_status_names_the_tick() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = env!("CARGO_BIN_EXE_waggledance");
+    let home = scratch_home("upkeep");
+    std::fs::write(
+        home.join(".waggledance").join("config.toml"),
+        "[paseo]\nenabled = false\n[upkeep]\ninterval_minutes = 60\n",
+    )
+    .unwrap();
+    let project = home.join("proj");
+    let bee_dir = project.join(".bee").join("bin");
+    std::fs::create_dir_all(&bee_dir).unwrap();
+    let script = bee_dir.join("bee");
+    let set = |body: &str| {
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let run = |args: &[&str]| {
+        let out = run_with_timeout(bin, args, &home, Duration::from_secs(20))
+            .expect("waggledance did not return promptly");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let project_path = project.to_string_lossy().to_string();
+    run(&["register", &project_path, "--name", "proj"]);
+
+    set("echo bad >&2; exit 3");
+    let pass: serde_json::Value = serde_json::from_str(&run(&["upkeep", "run"])).unwrap();
+    assert_eq!(pass["projects"][0]["outcome"], "skipped", "{pass}");
+    assert!(pass["projects"][0]["detail"]
+        .as_str()
+        .unwrap()
+        .contains("exited 3"));
+
+    set("exit 0");
+    let pass: serde_json::Value = serde_json::from_str(&run(&["upkeep", "run"])).unwrap();
+    assert_eq!(pass["projects"][0]["outcome"], "nothing-due", "{pass}");
+
+    let status: serde_json::Value = serde_json::from_str(&run(&["status", "--json"])).unwrap();
+    assert_eq!(status["upkeep"]["enabled"], true, "{status}");
+    assert_eq!(status["upkeep"]["projects"][0]["outcome"], "nothing-due");
+    assert!(status["upkeep"]["last_tick"].is_string());
+}
