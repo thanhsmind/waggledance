@@ -7,11 +7,12 @@ description: Drive the real waggledance supervisor — the `waggledance` CLI, it
 
 waggledance is one Rust binary with three user surfaces, all driven here:
 
-- **CLI** — `waggledance <verb>`: registry, daemon lifecycle, the agent verbs
-  (`projects`, `state`, `runs`, `schema`, `search`, `dispatch`, `await`, `task`), `mail`.
+- **CLI** — `waggledance <verb>`: registry, daemon lifecycle, the ten agent verbs
+  (`projects`, `state`, `dispatch`, `await`, `runs`, `task`, `intake`, `upkeep`, `schema`,
+  `search`), `mail` and `hold`.
 - **Daemon** — `waggledance serve`: background loops, no HTTP listener. Liveness is
   the pid in `$HOME/.waggledance/daemon.lock`, read through `waggledance status`.
-- **MCP server** — `waggledance mcp`: JSON-RPC over stdio, seven `waggledance_*` tools.
+- **MCP server** — `waggledance mcp`: JSON-RPC over stdio, eight `waggledance_*` tools.
 
 There is no web UI. Every drive goes through one script:
 
@@ -23,7 +24,7 @@ Always invoke it as `bash <path>`, never as a bare path. bee renders this skill 
 `.claude/skills/`, `.agents/skills/` and `.opencode/skills/` without the executable
 bit (source `0755`, rendered copies `0644`), so a bare path fails with
 `Permission denied`. The `bash` prefix runs from either copy. Edit only the source
-under `.bee/verify/verify-app/`, then run `bee onboard --apply`.
+under `.bee/verify/verify-app/`, then run `bee onboard --verify-only --apply`.
 
 ## Isolation — why this is safe to run beside the user's daemon
 
@@ -103,6 +104,11 @@ bash .bee/verify/verify-app/control-waggledance drive --full [--expect-literal T
   path. It needs no network, no secret and no live agent. It takes about 10 s on a warm
   build.
 - **`--full`** drives every feature in the map. Run it for a release or an audit.
+- **Exit and per-feature lines.** A drive prints one `ok <id>` or `FAIL <id>` line per
+  feature it drove, before `result:`. It exits 0 when every check passes, 1 when any
+  fails (a failed launch or doctor marks every feature `FAIL`), and 2 for an unknown
+  entry point, flag or feature id, or a failed build. A deploy script calls `drive
+  --full` and trusts that exit code.
 - **`--expect-literal TEXT`** greps the built binary for a string only your change
   contains. A version string is not evidence that your code ran
   (`docs/knowledge/patterns/the-binary-you-ran-is-not-the-one-you-built.md`).
@@ -111,11 +117,11 @@ Feature ids (`features` prints them). Each one has a file under `features/`:
 
 | id | surface | file |
 |---|---|---|
-| `daemon-lifecycle` | `serve`, `status`, `restart`, `stop` | `features/daemon-lifecycle.md` |
-| `registry` | `register`, `list`, `projects`, `unregister` | `features/registry.md` |
+| `daemon-lifecycle` | `serve`, `status` (incl. upkeep view), `restart`, `stop` | `features/daemon-lifecycle.md` |
+| `registry` | `register`, `list [--json]`, `projects`, `unregister` | `features/registry.md` |
 | `agent-cli` | `search`, `schema`, `state`, `runs` | `features/agent-cli.md` |
 | `mcp-server` | `waggledance mcp` over stdio | `features/mcp-server.md` |
-| `leader-mail-and-dispatch` | `dispatch`, `mail send` (refusal paths) | `features/leader-mail-and-dispatch.md` |
+| `leader-mail-and-dispatch` | `dispatch` (incl. runtime override), `mail send` (refusal paths), `hold` | `features/leader-mail-and-dispatch.md` |
 
 For a cap proof on a user-facing change, drive the feature or features the change
 touches and record:

@@ -1,14 +1,22 @@
 # Agent CLI
 
-Agents use the waggledance CLI in place of, or next to, MCP. `search` finds the verb for
-a job, `schema` describes the verbs and flags as JSON, `state` rolls up bee state for
-each project, and `runs` lists dispatched runs. Output is JSON on stdout, and
-`--fields`/`--limit` trim it.
+Agents use the waggledance CLI in place of, or next to, MCP. There are ten agent verbs:
+`projects`, `state`, `dispatch`, `await`, `runs`, `task`, `intake`, `upkeep`, `schema` and
+`search`. This feature drives the read verbs: `search` finds the verb for a job, `schema`
+describes the verbs and flags as JSON, `state` rolls up bee state for each project, and
+`runs` lists dispatched runs. Output is JSON on stdout, and `--fields`/`--limit`/`--full`
+shape it. `projects` is driven in `registry`; `dispatch`, `await` and `task` in
+`leader-mail-and-dispatch`.
 
 ## Sub-features
 
 - `agentcli-search` — `search <words>` ranks verbs as `{"matches":[{"verb":…}]}`.
-- `agentcli-schema` — `schema [verb]` prints the flags and help as JSON.
+- `agentcli-schema` — `schema` prints every agent verb as `{"verbs":[{"name":…}]}`, and
+  `schema <verb>` one verb's flags and help.
+- `agentcli-intake` (not driven) — `intake run` pulls code work from anphabe; `intake
+  list` prints ledger rows. It needs the anphabe upstream.
+- `agentcli-upkeep` (not driven) — `upkeep run` asks each project's bee what upkeep is
+  due and hands it to that project's leader. It needs a project with bee and a live leader.
 - `agentcli-state` — `state` prints one summary row per project, and `state <project>`
   prints one project's digest.
 - `agentcli-fields` — `--fields a,b` keeps only those keys on each row.
@@ -19,7 +27,7 @@ each project, and `runs` lists dispatched runs. Output is JSON on stdout, and
 
 - Run `waggledance search list projects`, `waggledance schema state`, `waggledance state
   [--fields …]` or `waggledance runs [--project p]`.
-- `waggledance --help` names these as the agent verbs.
+- `waggledance --help` names the ten agent verbs.
 
 ## Driving it with control-waggledance
 
@@ -29,6 +37,7 @@ Preconditions:
   fields are null.
 
 - **Search.** Run `search list projects`. The first match is `"verb":"projects"`.
+- **Schema, all verbs.** Run `schema`. It names all ten agent verbs.
 - **Schema.** Run `schema state`. The JSON names the `fields` flag.
 - **State.** Run `state`. Stdout holds `"project_id":"repo"`.
 - **Fields.** Run `state --fields project_id,phase`. `project_id` is kept and

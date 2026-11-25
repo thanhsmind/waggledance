@@ -55,6 +55,7 @@ wd() {
 
 STEP=0
 FAILS=0
+FEAT_LINES=()
 step() {
   local name="$1"; shift
   STEP=$((STEP + 1))
@@ -201,10 +202,13 @@ feature_registry() {
   step registry-register wd register "$REPO" --name verify-scratch --json
   check "registry: register exits 0" "$(rc_is 0; echo $?)"
   check "registry: register echoes the scratch root" "$(has "$LAST_OUT" "\"root_path\":\"$REPO\""; echo $?)"
+  check "registry: register --json names the project_id" "$(has "$LAST_OUT" '"project_id":"repo"'; echo $?)"
   echo 1 > "$S/expected_projects"
   check "registry: registry.db holds the row (side effect)" "$([ "$(db "select count(*) from projects where root_path='$REPO'")" = 1 ]; echo $?)"
   step registry-list wd list
   check "registry: list shows the project" "$(has "$LAST_OUT" "$REPO"; echo $?)"
+  step registry-list-json wd list --json
+  check "registry: list --json wraps the rows in projects" "$(has "$LAST_OUT" '"projects":\[' && has "$LAST_OUT" '"id":"repo"'; echo $?)"
   step registry-projects-json wd projects
   check "registry: projects JSON names verify-scratch" "$(has "$LAST_OUT" '"name":"verify-scratch"'; echo $?)"
   step registry-status wd status
@@ -221,6 +225,7 @@ feature_daemon_lifecycle() {
   echo "== daemon-lifecycle" >> "$E/transcript.md"
   step lifecycle-status-json wd status --json
   check "lifecycle: status --json reports running" "$(has "$LAST_OUT" '"running":true'; echo $?)"
+  check "lifecycle: status --json carries the upkeep view" "$(has "$LAST_OUT" '"upkeep":'; echo $?)"
   local before; before=$(lock_pid)
   step lifecycle-second-serve wd serve
   check "lifecycle: a second serve says already running and exits 0" "$(rc_is 0 && has "$LAST_OUT" 'already running'; echo $?)"
@@ -249,6 +254,8 @@ feature_agent_cli() {
   check "agent-cli: search ranks projects first" "$(head -c 200 "$LAST_OUT" | grep -q '"verb":"projects"'; echo $?)"
   step agentcli-schema wd schema state
   check "agent-cli: schema state is JSON naming --fields" "$(has "$LAST_OUT" 'fields'; echo $?)"
+  step agentcli-schema-all wd schema
+  check "agent-cli: schema lists all ten agent verbs" "$(for v in projects state dispatch await runs task intake upkeep schema search; do has "$LAST_OUT" "\"name\":\"$v\"" || exit 1; done; echo 0)"
   step agentcli-state wd state
   check "agent-cli: state rolls up the scratch project" "$(has "$LAST_OUT" '"project_id":"repo"'; echo $?)"
   step agentcli-state-fields wd state --fields project_id,phase
@@ -268,6 +275,8 @@ mcp_session() {
     echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"waggledance_projects","arguments":{}}}'
     echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"waggledance_ask_state","arguments":{"project":"repo"}}}'
     echo '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"waggledance_no_such_tool","arguments":{}}}'
+    echo '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"waggledance_bee_config","arguments":{"action":"show"}}}'
+    echo '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"waggledance_dispatch","arguments":{"project":"repo","task":"verify-app probe","provider":"claude"}}}'
   } > "$f"
   cp "$f" "$E/mcp-request.jsonl"
   STDIN_FILE="$f" step mcp-stdio-session wd mcp
@@ -279,12 +288,14 @@ feature_mcp_server() {
   local o="$LAST_OUT"
   check "mcp: initialize answers serverInfo waggledance" "$(grep '"id":1' "$o" | grep -q '"name":"waggledance"'; echo $?)"
   local t
-  for t in waggledance_projects waggledance_ask_state waggledance_dispatch waggledance_await waggledance_runs waggledance_task waggledance_bee_upgrade; do
+  for t in waggledance_projects waggledance_ask_state waggledance_dispatch waggledance_await waggledance_runs waggledance_task waggledance_bee_upgrade waggledance_bee_config; do
     check "mcp: tools/list exposes $t" "$(grep '"id":2' "$o" | grep -q "\"name\":\"$t\""; echo $?)"
   done
   check "mcp: waggledance_projects returns the scratch project only" "$(grep '"id":3' "$o" | grep -q "1 registered project"; echo $?)"
   check "mcp: waggledance_ask_state answers for repo" "$(grep '"id":4' "$o" | grep -q '"result"'; echo $?)"
   check "mcp: an unknown tool is an error, not a crash" "$(grep '"id":5' "$o" | grep -qi 'error'; echo $?)"
+  check "mcp: dispatch provider without leader is refused" "$(grep '"id":7' "$o" | grep -q 'goes only with'; echo $?)"
+  check "mcp: waggledance_bee_config show reads the scratch global config" "$(grep '"id":6' "$o" | grep -q '"result"' && grep '"id":6' "$o" | grep -q '"exists"'; echo $?)"
 }
 
 feature_leader_mail_and_dispatch() {
@@ -293,6 +304,18 @@ feature_leader_mail_and_dispatch() {
   check "dispatch: --leader with Paseo off refuses" "$(rc_is 0 && echo 1 || echo 0)"
   check "dispatch: the refusal names Paseo" "$(cat "$LAST_OUT" "$LAST_ERR" | grep -qi 'paseo'; echo $?)"
   check "dispatch: no run row was written (side effect)" "$([ "$(db 'select count(*) from runs' || echo 0)" = 0 ] || [ -z "$(db 'select count(*) from runs')" ]; echo $?)"
+  step dispatch-provider-without-leader wd dispatch --project repo --provider claude --task "verify-app probe"
+  check "dispatch: --provider without --leader is refused" "$(rc_is 0 && echo 1 || has "$LAST_ERR" '--leader'; echo $?)"
+  check "dispatch: the runtime refusal wrote no run row (side effect)" "$([ "$(db 'select count(*) from runs' || echo 0)" = 0 ] || [ -z "$(db 'select count(*) from runs')" ]; echo $?)"
+  step hold-without-leader wd hold --why "verify-app probe"
+  check "hold: outside a leader exits 2" "$(rc_is 2; echo $?)"
+  check "hold: the refusal names PASEO_AGENT_ID" "$(has "$LAST_ERR" 'PASEO_AGENT_ID'; echo $?)"
+  step hold-set env -i HOME="$H" PATH="$SAFE_PATH" LANG=C.UTF-8 TERM=dumb PASEO_AGENT_ID=verify-leader "$BIN" hold --why "verify-app probe" --minutes 5
+  check "hold: set prints the hold" "$(rc_is 0 && has "$LAST_OUT" '"hold":' && has "$LAST_OUT" 'verify-leader'; echo $?)"
+  check "hold: leader_holds holds the row (side effect)" "$([ "$(db "select count(*) from leader_holds where leader_id='verify-leader'")" = 1 ]; echo $?)"
+  step hold-release env -i HOME="$H" PATH="$SAFE_PATH" LANG=C.UTF-8 TERM=dumb PASEO_AGENT_ID=verify-leader "$BIN" hold --release
+  check "hold: release reports released" "$(rc_is 0 && has "$LAST_OUT" '"released":true'; echo $?)"
+  check "hold: leader_holds no longer holds the row (side effect)" "$([ "$(db "select count(*) from leader_holds where leader_id='verify-leader'")" = 0 ]; echo $?)"
   printf 'Done: x\n' > "$S/mail-body.txt"
   STDIN_FILE="$S/mail-body.txt" step mail-send-unknown-corr wd mail send --to wd --corr no-such-corr --kind result
   check "mail: unknown corr exits 2" "$(rc_is 2; echo $?)"
@@ -347,6 +370,7 @@ drive() {
   echo "▸ launch $run"
   if ! launch "$run" > /dev/null; then
     check "launch: daemon reports running" 1
+    for f in "${feats[@]}"; do FEAT_LINES+=("FAIL $f"); done
     cleanup; summarize "$scope" "${feats[*]}"; return 1
   fi
   echo "▸ doctor"
@@ -356,12 +380,16 @@ drive() {
   if [ "$drc" = 0 ]; then
     for f in "${feats[@]}"; do
       echo "▸ $f"
+      local before=$FAILS
       "feature_${f//-/_}"
+      if [ "$FAILS" = "$before" ]; then FEAT_LINES+=("ok $f"); else FEAT_LINES+=("FAIL $f"); fi
     done
     echo "▸ doctor after drive"
     d=$(doctor); drc=$?
     echo "$d" | tee -a "$E/transcript.md"
     check "doctor after drive" "$drc"
+  else
+    for f in "${feats[@]}"; do FEAT_LINES+=("FAIL $f"); done
   fi
   cleanup
   summarize "$scope" "${feats[*]}"
@@ -372,6 +400,7 @@ summarize() {
   local pass; pass=$(grep -c '^PASS' "$E/verdict.txt")
   local result=green; [ "$FAILS" = 0 ] || result=red
   {
+    printf '%s\n' "${FEAT_LINES[@]}"
     echo "result: $result"
     echo "scope: $1"
     echo "features: $2"

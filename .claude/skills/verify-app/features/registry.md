@@ -7,16 +7,18 @@ files.
 ## Sub-features
 
 - `registry-empty` — `list` on an empty registry exits 0.
-- `registry-register` — `register <path> --name <n> --json` prints the id, the name and
-  `root_path`, and writes a row.
-- `registry-list` — `list` shows the root path, `projects` prints `{"projects":[…]}`, and
-  `status` counts the project.
-- `registry-unregister` — `unregister <id>` removes the row and leaves the repo on disk.
+- `registry-register` — `register <path> --name <n> --json` prints `project_id`, the name
+  and `root_path`, and writes a row. Registering a root that is already registered
+  returns the existing row and ignores `--name`.
+- `registry-list` — `list` shows the root path, `list --json` and `projects` print
+  `{"projects":[…]}`, and `status` counts the project.
+- `registry-unregister` — `unregister <id>` removes the project row with its runs, inbox,
+  permission requests and tasks, and leaves the repo on disk.
 
 ## How to get to it (user POV)
 
 - Run `waggledance register ~/code/app [--name app] [--json]`.
-- Run `waggledance list` (human) or `waggledance projects` (JSON).
+- Run `waggledance list` (human), `waggledance list --json` or `waggledance projects` (JSON).
 - Run `waggledance unregister <id>`.
 - Agents reach the same list through the MCP tool `waggledance_projects` (see `mcp-server`).
 
@@ -28,9 +30,10 @@ Preconditions:
 
 - **Empty list.** Run `list`. It exits 0.
 - **Register.** Run `register <repo> --name verify-scratch --json`. Exit 0, and stdout holds
-  `"root_path":"<repo>"`. A second view, `select count(*) from projects where
+  `"root_path":"<repo>"` and `"project_id":"repo"`. A second view, `select count(*) from projects where
   root_path='<repo>'` in `registry.db`, returns `1`.
-- **List.** `list` shows `<repo>`, `projects` shows `"name":"verify-scratch"`, and `status`
+- **List.** `list` shows `<repo>`, `list --json` holds `"projects":[` with `"id":"repo"`,
+  `projects` shows `"name":"verify-scratch"`, and `status`
   shows `projects: 1`.
 - **Unregister.** Run `unregister repo`. Exit 0, `registry.db` holds 0 rows, and
   `<repo>/.git` still exists.
@@ -43,5 +46,7 @@ Preconditions:
 - The id comes from the directory name (`repo`), not from `--name`. Unregister by id.
 - A scratch daemon that can reach Paseo fills the registry with the user's real projects.
   Doctor's project-count check catches it.
-- Paths inside `/tmp` or equal to `$HOME` are not eligible for discovery. Explicit
-  `register` still accepts them.
+- Paseo discovery registers a workspace only when its root has a `.git` directory (a
+  linked worktree's `.git` file fails), is not `/`, not inside `/tmp`, not `$HOME`, is a
+  local non-archived workspace, and does not nest with a registered root. Explicit
+  `register` skips those rules.
