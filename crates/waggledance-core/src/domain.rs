@@ -59,6 +59,19 @@ pub struct LeaderRun {
     pub follow_up_of: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaderRuntime {
+    pub provider: Option<String>,
+    pub mode: Option<String>,
+    pub thinking: Option<String>,
+}
+
+impl LeaderRuntime {
+    pub fn is_empty(&self) -> bool {
+        self.provider.is_none() && self.mode.is_none() && self.thinking.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxMessage {
     pub seq: i64,

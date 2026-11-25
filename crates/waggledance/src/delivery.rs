@@ -591,8 +591,25 @@ impl Delivery {
         for warning in warnings {
             tracing::warn!("delivery for {name}: {warning}");
         }
+        let runtime = self.engine.run_leader_runtime(&run.id).unwrap_or_else(|e| {
+            tracing::warn!(
+                "delivery could not read run {}'s runtime override: {e}",
+                run.id
+            );
+            Default::default()
+        });
+        let mut paseo_settings = settings.paseo.clone();
+        if let Some(provider) = runtime.provider.as_ref() {
+            paseo_settings.provider = Some(provider.clone());
+        }
+        if let Some(mode) = runtime.mode.as_ref() {
+            paseo_settings.mode = Some(mode.clone());
+        }
+        if let Some(thinking) = runtime.thinking.as_ref() {
+            paseo_settings.thinking = Some(thinking.clone());
+        }
         let wd = matches!(self.engine.run_caller(&run.id), Ok(Some(c)) if c == paseo::WD_CALLER);
-        let mode = paseo::leader_mode(config, &settings.paseo);
+        let mode = paseo::leader_mode(config, &paseo_settings);
         let handoff = self.engine.run_is_handoff(&run.id).unwrap_or(false);
         let mut note = None;
         let mut olds = Vec::new();
@@ -604,13 +621,19 @@ impl Delivery {
                 None
             }
             Ok(Some(of)) => self.follow_up_of(run, &of),
-            Ok(None) => wd.then(|| self.follow_up(run)).flatten().map(Route::Follow),
+            Ok(None) => (wd && runtime.is_empty())
+                .then(|| self.follow_up(run))
+                .flatten()
+                .map(Route::Follow),
             Err(e) => {
                 tracing::warn!(
                     "delivery could not read run {}'s follow-up link: {e}",
                     run.id
                 );
-                wd.then(|| self.follow_up(run)).flatten().map(Route::Follow)
+                (wd && runtime.is_empty())
+                    .then(|| self.follow_up(run))
+                    .flatten()
+                    .map(Route::Follow)
             }
         };
         let prompt = match route {
@@ -654,7 +677,7 @@ impl Delivery {
         let start = match paseo::resolve_leader(
             self.paseo.as_ref(),
             config,
-            &settings.paseo,
+            &paseo_settings,
             &project,
             &run.id,
             wd,
@@ -3043,5 +3066,180 @@ mod tests {
         r.sweep_at(clock(NOW)).await;
         assert_eq!(r.transcript("run-1"), "first");
         assert!(mails_to(&r, "cl-1").is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_runtime_override_wins_over_project_and_global_and_checks_overridden_mode() {
+        let mut config = Config::default();
+        config.paseo.provider = "claude".into();
+        config.paseo.mode = "bypassPermissions".into();
+        config.paseo.thinking = "low".into();
+        let r = rig_with(config);
+
+        let p1 = r.engine.get_project("proj-1").unwrap().unwrap();
+        std::fs::write(
+            p1.root_path.join(".waggledance.toml"),
+            "[paseo]\nprovider = \"claude\"\nmode = \"acceptEdits\"\nthinking = \"medium\"\n",
+        )
+        .unwrap();
+        r.fake.add_workspace("wks-1", "local", &p1.root_path);
+        r.fake
+            .script_modes("agent-1", &[Some("acceptEdits")], false);
+
+        let run1 = Run {
+            id: "run-rt-1".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "build it".into(),
+            baseline: "2026-10-14T14:00:00Z".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-10-14T14:00:00Z".into(),
+            updated_at: "2026-10-14T14:00:00Z".into(),
+        };
+        r.engine
+            .insert_leader_run(
+                &run1,
+                None,
+                None,
+                None,
+                false,
+                &waggledance_core::domain::LeaderRuntime {
+                    provider: Some("antigravity/gemini-4-hydrogen-medium".into()),
+                    mode: Some("full-access".into()),
+                    thinking: None,
+                },
+            )
+            .unwrap();
+        r.tick().await;
+
+        let calls = r.fake.calls();
+        let spec = calls
+            .iter()
+            .find_map(|c| match c {
+                Call::Run(spec) => Some(spec),
+                _ => None,
+            })
+            .expect("expected Call::Run");
+        let args = paseo::run_args(spec);
+        assert_eq!(spec.provider, "antigravity/gemini-4-hydrogen-medium");
+        assert_eq!(spec.mode, "full-access");
+        assert_eq!(spec.thinking, "medium");
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--provider", "antigravity/gemini-4-hydrogen-medium"]));
+        assert!(args.windows(2).any(|w| w == ["--mode", "full-access"]));
+        assert!(args.windows(2).any(|w| w == ["--thinking", "medium"]));
+        assert!(calls
+            .iter()
+            .any(|c| matches!(c, Call::SetMode(id, m) if id == "agent-1" && m == "full-access")));
+
+        let p2 = r.engine.get_project("proj-2").unwrap().unwrap();
+        r.fake.add_workspace("wks-2", "local", &p2.root_path);
+        let run2 = Run {
+            id: "run-rt-2".into(),
+            project_id: "proj-2".into(),
+            ..run1
+        };
+        r.engine
+            .insert_leader_run(
+                &run2,
+                None,
+                None,
+                None,
+                false,
+                &waggledance_core::domain::LeaderRuntime {
+                    provider: Some("codex".into()),
+                    mode: None,
+                    thinking: None,
+                },
+            )
+            .unwrap();
+        r.tick().await;
+
+        let spec2 = r
+            .fake
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Run(spec) => Some(spec),
+                _ => None,
+            })
+            .nth(1)
+            .expect("expected second Call::Run");
+        assert_eq!(spec2.provider, "codex");
+        assert_eq!(spec2.mode, "bypassPermissions");
+        assert_eq!(spec2.thinking, "low");
+    }
+
+    #[tokio::test]
+    async fn wd_run_with_runtime_override_opens_a_new_leader_instead_of_following_up() {
+        let r = rig();
+        let p1 = r.engine.get_project("proj-1").unwrap().unwrap();
+        r.fake.add_workspace("wks-1", "local", &p1.root_path);
+        r.fake.add_leader("old-lead", "idle", false);
+        r.fake
+            .add_run_leader("proj-1", "run-wd-override", "new-lead", "running");
+        r.fake.push_turn_end(TurnEnd::Completed);
+
+        r.engine
+            .insert_task("corr-9", "proj-1", "2026-10-14T13:00:00Z")
+            .unwrap();
+        r.engine
+            .mark_task_delivered("corr-9", "old-lead", "2026-10-14T13:00:00Z")
+            .unwrap();
+        let orig = Run {
+            id: "run-orig".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:old-lead".into(),
+            preset_label: None,
+            task: paseo::wd_task("corr-9", "first"),
+            baseline: "2026-10-14T13:00:00Z".into(),
+            marker: String::new(),
+            status: "done".into(),
+            created_at: "2026-10-14T13:00:00Z".into(),
+            updated_at: "2026-10-14T13:00:00Z".into(),
+        };
+        r.engine
+            .insert_run_with_request(&orig, None, Some("corr-9"), Some(paseo::WD_CALLER))
+            .unwrap();
+
+        let follow = Run {
+            id: "run-wd-override".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: paseo::wd_task("corr-9", "retry"),
+            baseline: "2026-10-14T14:00:00Z".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-10-14T14:00:00Z".into(),
+            updated_at: "2026-10-14T14:00:00Z".into(),
+        };
+        r.engine
+            .insert_leader_run(
+                &follow,
+                Some("corr-9:1"),
+                Some(paseo::WD_CALLER),
+                None,
+                false,
+                &waggledance_core::domain::LeaderRuntime {
+                    provider: Some("antigravity/gemini-4-hydrogen-medium".into()),
+                    mode: None,
+                    thinking: None,
+                },
+            )
+            .unwrap();
+        r.tick().await;
+
+        let calls = r.fake.calls();
+        assert!(calls.iter().any(|c| matches!(
+            c,
+            Call::Run(spec) if spec.provider == "antigravity/gemini-4-hydrogen-medium"
+        )));
+        assert!(!calls
+            .iter()
+            .any(|c| matches!(c, Call::SendAndWait(id, _) if id == "old-lead")));
     }
 }

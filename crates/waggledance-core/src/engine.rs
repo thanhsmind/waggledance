@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::domain::{
-    InboxMessage, LeaderHold, PermissionRequest, Project, Run, TaskOrigin, UpkeepDispatch,
-    UpkeepTick, WdTask,
+    InboxMessage, LeaderHold, LeaderRuntime, PermissionRequest, Project, Run, TaskOrigin,
+    UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -421,8 +421,32 @@ impl Engine {
             .insert_follow_up_run(run, None, request_id, caller, follow_up_of, handoff)
     }
 
+    pub fn insert_leader_run(
+        &self,
+        run: &Run,
+        request_id: Option<&str>,
+        caller: Option<&str>,
+        follow_up_of: Option<&str>,
+        handoff: bool,
+        runtime: &LeaderRuntime,
+    ) -> Result<String> {
+        self.store.insert_leader_run(
+            run,
+            None,
+            request_id,
+            caller,
+            follow_up_of,
+            handoff,
+            runtime,
+        )
+    }
+
     pub fn run_is_handoff(&self, id: &str) -> Result<bool> {
         self.store.run_is_handoff(id)
+    }
+
+    pub fn run_leader_runtime(&self, id: &str) -> Result<LeaderRuntime> {
+        self.store.run_leader_runtime(id)
     }
 
     pub fn runs_on_pane(&self, pane_id: &str) -> Result<Vec<Run>> {
