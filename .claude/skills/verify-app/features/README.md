@@ -48,7 +48,23 @@ Each feature file has an H1, one paragraph, and four H2s in this order:
   unregistering.
 - [Agent CLI](./agent-cli.md) covers verb search, schema, the state rollup with field
   selection, and runs.
-- [MCP server](./mcp-server.md) covers the stdio handshake, the seven tools and the error
+- [MCP server](./mcp-server.md) covers the stdio handshake, the eight tools and the error
   for an unknown tool.
 - [Leader mail and dispatch](./leader-mail-and-dispatch.md) covers the refusals of
-  dispatch and mail. The live leader path is a named skip.
+  dispatch (including the per-run leader runtime override) and mail, and the leader hold.
+  The live leader path is a named skip.
+
+## Not mapped yet
+
+These verbs reach users but have no feature file. Each is a known gap, not a covered path:
+
+- `doctor`, `setup` — `doctor --fix` and `setup` edit the user's Claude Code wiring.
+- `config`, `bee` (incl. `bee config`, `bee upgrade`), `version`.
+- `intake run|list` and `upkeep run` are listed in `agent-cli` as not driven.
+
+## Upkeep log
+
+- 2026-11-25 — changed. Source wave over all five features; live `drive --full` green.
+  Fixed: MCP tool count (eight, adds `waggledance_bee_config`), agent verb list (ten),
+  registry `project_id`/`list --json`/unregister cascade/discovery rules, status `upkeep`
+  view, dispatch runtime override and `hold`. Added per-feature `ok`/`FAIL` lines to `drive`.
