@@ -296,7 +296,7 @@ fn dispatch_schema() -> Value {
     other work passes `handoff: false`. \
     With `leader: true`, optional `provider`, `mode`, and `thinking` override the project and \
     global `[paseo]` settings for that new leader (`provider` takes a Paseo provider or \
-    provider/model such as `antigravity/gemini-4-hydrogen-medium`); they are refused with \
+    provider/model such as `antigravity/gemini-4-hydrogen`); they are refused with \
     `preset`, `pane_id`, `steer: true`, or a plain `follow_up_of` without `handoff: true`. \
     Returns a `run_id` immediately; poll completion with `waggledance_await`.",
         "inputSchema": {
@@ -311,7 +311,7 @@ fn dispatch_schema() -> Value {
                 "follow_up_of": { "type": "string", "description": "With leader: true only — the run_id or request_id of a run in this project whose leader should take this task as a follow-up instead of a new leader" },
                 "handoff": { "type": "boolean", "description": "With leader: true and follow_up_of — true starts a fresh leader that takes over that run's family and retires the older leader; false opts out of the automatic handoff" },
                 "steer": { "type": "boolean", "description": "With leader: true and follow_up_of — true sends the task to that run's leader as a context-only note about nearby work, never as work to build; never with handoff: true" },
-                "provider": { "type": "string", "description": "With leader: true only (not steer or plain follow_up_of) — Paseo provider or provider/model such as antigravity/gemini-4-hydrogen-medium; overrides .waggledance.toml and global [paseo]" },
+                "provider": { "type": "string", "description": "With leader: true only (not steer or plain follow_up_of) — Paseo provider or provider/model such as antigravity/gemini-4-hydrogen; overrides .waggledance.toml and global [paseo]" },
                 "mode": { "type": "string", "description": "With leader: true only (not steer or plain follow_up_of) — Paseo mode for this leader (for example, full-access or bypassPermissions); overrides .waggledance.toml and global [paseo]" },
                 "thinking": { "type": "string", "description": "With leader: true only (not steer or plain follow_up_of) — Paseo thinking level for this leader; overrides .waggledance.toml and global [paseo]" }
             },
@@ -3986,7 +3986,7 @@ mod tests {
             handoff_args(
                 &project,
                 json!({
-                    "provider": "antigravity/gemini-4-hydrogen-medium",
+                    "provider": "antigravity/gemini-4-hydrogen",
                     "mode": "full-access",
                     "thinking": "high"
                 }),
@@ -3999,7 +3999,7 @@ mod tests {
         assert_eq!(
             engine.run_leader_runtime(run_id).unwrap(),
             LeaderRuntime {
-                provider: Some("antigravity/gemini-4-hydrogen-medium".into()),
+                provider: Some("antigravity/gemini-4-hydrogen".into()),
                 mode: Some("full-access".into()),
                 thinking: Some("high".into()),
             }

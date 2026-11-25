@@ -3106,7 +3106,7 @@ mod tests {
                 None,
                 false,
                 &waggledance_core::domain::LeaderRuntime {
-                    provider: Some("antigravity/gemini-4-hydrogen-medium".into()),
+                    provider: Some("antigravity/gemini-4-hydrogen".into()),
                     mode: Some("full-access".into()),
                     thinking: None,
                 },
@@ -3123,12 +3123,12 @@ mod tests {
             })
             .expect("expected Call::Run");
         let args = paseo::run_args(spec);
-        assert_eq!(spec.provider, "antigravity/gemini-4-hydrogen-medium");
+        assert_eq!(spec.provider, "antigravity/gemini-4-hydrogen");
         assert_eq!(spec.mode, "full-access");
         assert_eq!(spec.thinking, "medium");
         assert!(args
             .windows(2)
-            .any(|w| w == ["--provider", "antigravity/gemini-4-hydrogen-medium"]));
+            .any(|w| w == ["--provider", "antigravity/gemini-4-hydrogen"]));
         assert!(args.windows(2).any(|w| w == ["--mode", "full-access"]));
         assert!(args.windows(2).any(|w| w == ["--thinking", "medium"]));
         assert!(calls
@@ -3225,7 +3225,7 @@ mod tests {
                 None,
                 false,
                 &waggledance_core::domain::LeaderRuntime {
-                    provider: Some("antigravity/gemini-4-hydrogen-medium".into()),
+                    provider: Some("antigravity/gemini-4-hydrogen".into()),
                     mode: None,
                     thinking: None,
                 },
@@ -3236,7 +3236,7 @@ mod tests {
         let calls = r.fake.calls();
         assert!(calls.iter().any(|c| matches!(
             c,
-            Call::Run(spec) if spec.provider == "antigravity/gemini-4-hydrogen-medium"
+            Call::Run(spec) if spec.provider == "antigravity/gemini-4-hydrogen"
         )));
         assert!(!calls
             .iter()

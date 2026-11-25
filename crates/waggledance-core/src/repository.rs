@@ -2508,7 +2508,7 @@ mod tests {
         s.upsert_project(&sample_project()).unwrap();
         let r1 = queued_leader_run("r-rt-1", "p1", "2026-01-01T00:00:00Z");
         let rt1 = LeaderRuntime {
-            provider: Some("antigravity/gemini-4-hydrogen-medium".into()),
+            provider: Some("antigravity/gemini-4-hydrogen".into()),
             mode: Some("full-access".into()),
             thinking: Some("high".into()),
         };

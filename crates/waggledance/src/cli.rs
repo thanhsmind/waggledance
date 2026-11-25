@@ -153,7 +153,7 @@ pub enum Command {
         #[arg(
             long,
             requires = "leader",
-            help = "Paseo provider or provider/model for the leader (e.g. antigravity/gemini-4-hydrogen-medium)"
+            help = "Paseo provider or provider/model for the leader (e.g. antigravity/gemini-4-hydrogen)"
         )]
         provider: Option<String>,
         #[arg(

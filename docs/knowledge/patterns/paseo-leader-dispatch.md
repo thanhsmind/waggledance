@@ -166,11 +166,11 @@ once the daemon runs.
 `leader: true` (`--provider`, `--mode`, `--thinking` on `waggledance dispatch --leader`):
 
 ```sh
-waggledance dispatch --project <id> --leader --provider antigravity/gemini-4-hydrogen-medium --mode full-access --task-file <path>
+waggledance dispatch --project <id> --leader --provider antigravity/gemini-4-hydrogen --thinking medium --mode full-access --task-file <path>
 ```
 
 `provider` takes a Paseo provider or `provider/model` such as
-`antigravity/gemini-4-hydrogen-medium`. Precedence is per-run override > project
+`antigravity/gemini-4-hydrogen`. Precedence is per-run override > project
 `.waggledance.toml` `[paseo]` > global `[paseo]`; any unset field falls back down that chain,
 and the [leader mode check](#leader-mode-check) checks the overridden `mode`. A run with an
 override never takes the `wd` automatic follow-up route and always starts a new leader.

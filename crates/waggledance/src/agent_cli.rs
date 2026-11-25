@@ -696,7 +696,7 @@ mod tests {
             "p",
             "--leader",
             "--provider",
-            "antigravity/gemini-4-hydrogen-medium",
+            "antigravity/gemini-4-hydrogen",
             "--mode",
             "full-access",
             "--thinking",
@@ -711,7 +711,7 @@ mod tests {
                 "project": "p",
                 "task": "do it",
                 "leader": true,
-                "provider": "antigravity/gemini-4-hydrogen-medium",
+                "provider": "antigravity/gemini-4-hydrogen",
                 "mode": "full-access",
                 "thinking": "high"
             })
