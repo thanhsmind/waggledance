@@ -141,6 +141,9 @@ fn build(command: &Command) -> Result<Call> {
             handoff,
             no_handoff,
             steer,
+            provider,
+            mode,
+            thinking,
         } => {
             let mut args = json!({ "project": project, "task": read_task(task, task_file)? });
             put(&mut args, "leader", leader.then(|| json!(true)));
@@ -168,6 +171,9 @@ fn build(command: &Command) -> Result<Call> {
                 },
             );
             put(&mut args, "steer", steer.then(|| json!(true)));
+            put(&mut args, "provider", provider.as_ref().map(|v| json!(v)));
+            put(&mut args, "mode", mode.as_ref().map(|v| json!(v)));
+            put(&mut args, "thinking", thinking.as_ref().map(|v| json!(v)));
             Call {
                 tool: "waggledance_dispatch",
                 args,
@@ -680,6 +686,47 @@ mod tests {
                 "follow_up_of": "run-9", "handoff": false, "steer": true
             })
         );
+    }
+
+    #[test]
+    fn dispatch_maps_runtime_flags_and_requires_leader() {
+        let call = build(&parse(&[
+            "dispatch",
+            "--project",
+            "p",
+            "--leader",
+            "--provider",
+            "antigravity/gemini-4-hydrogen",
+            "--mode",
+            "full-access",
+            "--thinking",
+            "high",
+            "--task",
+            "do it",
+        ]))
+        .unwrap();
+        assert_eq!(
+            call.args,
+            json!({
+                "project": "p",
+                "task": "do it",
+                "leader": true,
+                "provider": "antigravity/gemini-4-hydrogen",
+                "mode": "full-access",
+                "thinking": "high"
+            })
+        );
+        assert!(crate::cli::Cli::try_parse_from([
+            "waggledance",
+            "dispatch",
+            "--project",
+            "p",
+            "--provider",
+            "codex",
+            "--task",
+            "do it",
+        ])
+        .is_err());
     }
 
     #[test]

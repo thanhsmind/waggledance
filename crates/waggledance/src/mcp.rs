@@ -16,7 +16,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use waggledance_core::bee;
 use waggledance_core::config::{registry_db_path, resolve_data_dir};
-use waggledance_core::domain::{Project, Run, TaskOrigin};
+use waggledance_core::domain::{LeaderRuntime, Project, Run, TaskOrigin};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
 use waggledance_core::{Config, Engine, SqliteStore};
@@ -294,6 +294,10 @@ fn dispatch_schema() -> Value {
     `handoff` without `follow_up_of` is refused, `handoff: false` opts out of the automatic \
     handoff a leader's own dispatch otherwise becomes — a leader opening a new leader for \
     other work passes `handoff: false`. \
+    With `leader: true`, optional `provider`, `mode`, and `thinking` override the project and \
+    global `[paseo]` settings for that new leader (`provider` takes a Paseo provider or \
+    provider/model such as `antigravity/gemini-4-hydrogen`); they are refused with \
+    `preset`, `pane_id`, `steer: true`, or a plain `follow_up_of` without `handoff: true`. \
     Returns a `run_id` immediately; poll completion with `waggledance_await`.",
         "inputSchema": {
             "type": "object",
@@ -306,7 +310,10 @@ fn dispatch_schema() -> Value {
                 "request_id": { "type": "string", "description": "Caller-chosen id for this request — pass one on every call so a retry never sends twice" },
                 "follow_up_of": { "type": "string", "description": "With leader: true only — the run_id or request_id of a run in this project whose leader should take this task as a follow-up instead of a new leader" },
                 "handoff": { "type": "boolean", "description": "With leader: true and follow_up_of — true starts a fresh leader that takes over that run's family and retires the older leader; false opts out of the automatic handoff" },
-                "steer": { "type": "boolean", "description": "With leader: true and follow_up_of — true sends the task to that run's leader as a context-only note about nearby work, never as work to build; never with handoff: true" }
+                "steer": { "type": "boolean", "description": "With leader: true and follow_up_of — true sends the task to that run's leader as a context-only note about nearby work, never as work to build; never with handoff: true" },
+                "provider": { "type": "string", "description": "With leader: true only (not steer or plain follow_up_of) — Paseo provider or provider/model such as antigravity/gemini-4-hydrogen; overrides .waggledance.toml and global [paseo]" },
+                "mode": { "type": "string", "description": "With leader: true only (not steer or plain follow_up_of) — Paseo mode for this leader (for example, full-access or bypassPermissions); overrides .waggledance.toml and global [paseo]" },
+                "thinking": { "type": "string", "description": "With leader: true only (not steer or plain follow_up_of) — Paseo thinking level for this leader; overrides .waggledance.toml and global [paseo]" }
             },
             "required": ["project", "task"]
         }
@@ -1258,6 +1265,55 @@ fn handle_dispatch(
              \"handoff\"",
         );
     }
+    let provider = match optional_runtime_field(args, "provider") {
+        Ok(v) => v,
+        Err(msg) => return tool_error(id, &msg),
+    };
+    let mode = match optional_runtime_field(args, "mode") {
+        Ok(v) => v,
+        Err(msg) => return tool_error(id, &msg),
+    };
+    let thinking = match optional_runtime_field(args, "thinking") {
+        Ok(v) => v,
+        Err(msg) => return tool_error(id, &msg),
+    };
+    for (field, value) in [
+        ("provider", &provider),
+        ("mode", &mode),
+        ("thinking", &thinking),
+    ] {
+        if value.is_some() {
+            if !leader || preset_label.is_some() || pane_id_arg.is_some() {
+                return tool_error(
+                    id,
+                    &format!(
+                        "\"{field}\" goes only with \"leader\": true, never with \"preset\" or \"pane_id\""
+                    ),
+                );
+            }
+            if steer {
+                return tool_error(
+                    id,
+                    &format!(
+                        "\"{field}\" cannot be used with \"steer\": true — a steer note goes to an existing leader"
+                    ),
+                );
+            }
+            if follow_up_of.is_some() && handoff_arg != Some(true) {
+                return tool_error(
+                    id,
+                    &format!(
+                        "\"{field}\" cannot be used with \"follow_up_of\" unless \"handoff\": true — a plain follow-up reuses the existing leader"
+                    ),
+                );
+            }
+        }
+    }
+    let runtime = LeaderRuntime {
+        provider,
+        mode,
+        thinking,
+    };
     match [preset_label.is_some(), pane_id_arg.is_some(), leader]
         .iter()
         .filter(|t| **t)
@@ -1326,6 +1382,7 @@ fn handle_dispatch(
                 steer,
                 note: follow.warning,
                 origin,
+                runtime,
             },
             &resolve_data_dir(None),
         );
@@ -1470,6 +1527,17 @@ fn follow_up_target(engine: &Engine, project: &Project, of: &str) -> Result<Run,
     }
 }
 
+fn optional_runtime_field(args: &Value, field: &str) -> Result<Option<String>, String> {
+    match args.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.trim().is_empty() => {
+            Err(format!("\"{field}\" must not be empty"))
+        }
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("\"{field}\" must be a string")),
+    }
+}
+
 struct LeaderRequest<'a> {
     request_id: Option<&'a str>,
     caller: Option<&'a str>,
@@ -1478,6 +1546,7 @@ struct LeaderRequest<'a> {
     steer: bool,
     note: Option<String>,
     origin: Option<TaskOrigin>,
+    runtime: LeaderRuntime,
 }
 
 struct ResolvedFollowUp {
@@ -1552,6 +1621,7 @@ fn dispatch_to_leader(
         steer,
         note,
         origin,
+        runtime,
     } = request;
     let steered;
     let task = match steer {
@@ -1588,8 +1658,14 @@ fn dispatch_to_leader(
         created_at: now.clone(),
         updated_at: now,
     };
-    let stored = match engine.insert_follow_up_run(&run, request_id, caller, follow_up_of, handoff)
-    {
+    let stored = match engine.insert_leader_run(
+        &run,
+        request_id,
+        caller,
+        follow_up_of,
+        handoff,
+        &runtime,
+    ) {
         Ok(stored) => stored,
         Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
     };
@@ -1727,6 +1803,7 @@ async fn task_action(
                     steer: false,
                     note: None,
                     origin: None,
+                    runtime: LeaderRuntime::default(),
                 },
                 data_dir,
             );
@@ -3568,6 +3645,7 @@ mod tests {
                 steer: false,
                 note: None,
                 origin: None,
+                runtime: LeaderRuntime::default(),
             },
             data_dir,
         )
@@ -3876,6 +3954,85 @@ mod tests {
     }
 
     #[test]
+    fn runtime_overrides_store_on_leader_and_refuse_invalid_combinations() {
+        let (engine, project, data_dir) = leader_engine("runtime-opt", true, true, true);
+        beat(&data_dir, 0);
+        let first = leader_call(&engine, &project, &data_dir, "build it", Some("sup-1"));
+        let first_id = first["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        for field in ["provider", "mode", "thinking"] {
+            for args in [
+                handoff_args(&project, json!({ field: "" })),
+                handoff_args(&project, json!({ field: "   " })),
+                json!({ "project": project.id, "task": "go", "preset": "p", field: "x" }),
+                json!({ "project": project.id, "task": "go", "pane_id": "pane-1", field: "x" }),
+                handoff_args(&project, json!({ "follow_up_of": first_id, "steer": true, field: "x" })),
+                handoff_args(&project, json!({ "follow_up_of": first_id, field: "x" })),
+                handoff_args(&project, json!({ "follow_up_of": first_id, "handoff": false, field: "x" })),
+            ] {
+                let resp = call_tool(&engine, "waggledance_dispatch", args);
+                assert_eq!(resp["result"]["isError"], true, "{field}: {resp}");
+                assert!(text_of(&resp).contains(field), "{field}: {resp}");
+            }
+        }
+        assert_eq!(engine.list_runs(&project.id, 10).unwrap().len(), 1);
+
+        let resp = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            handoff_args(
+                &project,
+                json!({
+                    "provider": "antigravity/gemini-4-hydrogen",
+                    "mode": "full-access",
+                    "thinking": "high"
+                }),
+            ),
+        );
+        assert!(resp["result"]["isError"].is_null(), "{resp}");
+        let run_id = resp["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            engine.run_leader_runtime(run_id).unwrap(),
+            LeaderRuntime {
+                provider: Some("antigravity/gemini-4-hydrogen".into()),
+                mode: Some("full-access".into()),
+                thinking: Some("high".into()),
+            }
+        );
+
+        let handoff_resp = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            handoff_args(
+                &project,
+                json!({
+                    "follow_up_of": first_id,
+                    "handoff": true,
+                    "provider": "codex"
+                }),
+            ),
+        );
+        assert!(handoff_resp["result"]["isError"].is_null(), "{handoff_resp}");
+        let handoff_id = handoff_resp["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            engine.run_leader_runtime(handoff_id).unwrap(),
+            LeaderRuntime {
+                provider: Some("codex".into()),
+                mode: None,
+                thinking: None,
+            }
+        );
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
     fn a_steer_without_follow_up_of_or_with_handoff_is_refused_and_stores_nothing() {
         let (engine, project, data_dir) = leader_engine("steer-refused", true, true, true);
         beat(&data_dir, 0);
@@ -4095,6 +4252,7 @@ mod tests {
                 steer: false,
                 note: None,
                 origin: None,
+                runtime: LeaderRuntime::default(),
             },
             &data_dir,
         );
@@ -4152,6 +4310,7 @@ mod tests {
                     steer: false,
                     note: None,
                     origin,
+                    runtime: LeaderRuntime::default(),
                 },
                 &data_dir,
             );
@@ -4178,6 +4337,7 @@ mod tests {
                     steer: false,
                     note: None,
                     origin,
+                    runtime: LeaderRuntime::default(),
                 },
                 &data_dir,
             )
@@ -4213,6 +4373,7 @@ mod tests {
                     steer: false,
                     note: None,
                     origin: None,
+                    runtime: LeaderRuntime::default(),
                 },
                 &data_dir,
             )

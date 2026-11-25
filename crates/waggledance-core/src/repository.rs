@@ -2,8 +2,8 @@
 //! Behind a `Mutex<Connection>` so it is Send+Sync for the async daemon.
 
 use crate::domain::{
-    InboxMessage, LeaderHold, LeaderRun, PermissionRequest, Project, Run, TaskOrigin,
-    UpkeepDispatch, UpkeepTick, WdTask,
+    InboxMessage, LeaderHold, LeaderRun, LeaderRuntime, PermissionRequest, Project, Run,
+    TaskOrigin, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -148,10 +148,32 @@ impl SqliteStore {
         follow_up_of: Option<&str>,
         handoff: bool,
     ) -> Result<String> {
+        self.insert_leader_run(
+            r,
+            feature,
+            request_id,
+            caller,
+            follow_up_of,
+            handoff,
+            &LeaderRuntime::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_leader_run(
+        &self,
+        r: &Run,
+        feature: Option<&str>,
+        request_id: Option<&str>,
+        caller: Option<&str>,
+        follow_up_of: Option<&str>,
+        handoff: bool,
+        runtime: &LeaderRuntime,
+    ) -> Result<String> {
         let c = self.conn.lock().unwrap();
         let inserted = c.execute(
-            "INSERT INTO runs(id,project_id,pane_id,preset_label,task,baseline,marker,status,created_at,updated_at,feature,request_id,caller,follow_up_of,handoff)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+            "INSERT INTO runs(id,project_id,pane_id,preset_label,task,baseline,marker,status,created_at,updated_at,feature,request_id,caller,follow_up_of,handoff,leader_provider,leader_mode,leader_thinking)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
              ON CONFLICT(project_id,request_id) WHERE request_id IS NOT NULL DO NOTHING",
             params![
                 r.id,
@@ -168,7 +190,10 @@ impl SqliteStore {
                 request_id,
                 caller,
                 follow_up_of,
-                handoff
+                handoff,
+                runtime.provider,
+                runtime.mode,
+                runtime.thinking
             ],
         )?;
         if inserted == 1 {
@@ -209,6 +234,22 @@ impl SqliteStore {
             .next()?
             .and_then(|r| r.get::<_, i64>(0).ok())
             .is_some_and(|h| h != 0))
+    }
+
+    pub fn run_leader_runtime(&self, id: &str) -> Result<LeaderRuntime> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT leader_provider, leader_mode, leader_thinking FROM runs WHERE id=?1",
+        )?;
+        let mut rows = stmt.query(params![id])?;
+        match rows.next()? {
+            Some(r) => Ok(LeaderRuntime {
+                provider: r.get(0)?,
+                mode: r.get(1)?,
+                thinking: r.get(2)?,
+            }),
+            None => Ok(LeaderRuntime::default()),
+        }
     }
 
     pub fn runs_on_pane(&self, pane_id: &str) -> Result<Vec<Run>> {
@@ -1120,10 +1161,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (15, migration_15_intake_items),
     (16, migration_16_tasks_origin),
     (17, migration_17_upkeep),
+    (18, migration_18_runs_leader_runtime),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1140,6 +1182,22 @@ fn migrate(conn: &Connection) -> Result<()> {
         step(conn)?;
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
+    }
+    Ok(())
+}
+
+fn migration_18_runs_leader_runtime(conn: &Connection) -> Result<()> {
+    let runs: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get(0),
+    )?;
+    if runs == 1 {
+        for col in ["leader_provider", "leader_mode", "leader_thinking"] {
+            if !has_column(conn, "runs", col)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {col} TEXT"), [])?;
+            }
+        }
     }
     Ok(())
 }
@@ -2414,6 +2472,63 @@ mod tests {
             })
             .unwrap();
         assert_eq!(handoff, 0);
+    }
+
+    #[test]
+    fn migrate_adds_the_leader_runtime_columns_to_a_v17_database_keeping_its_runs() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task TEXT NOT NULL);
+             INSERT INTO runs(id, project_id, task) VALUES ('r-old', 'p1', 'old task');
+             PRAGMA user_version = 17;",
+        )
+        .unwrap();
+        super::migrate(&conn).unwrap();
+        super::migrate(&conn).unwrap();
+        for col in ["leader_provider", "leader_mode", "leader_thinking"] {
+            assert!(has_column(&conn, "runs", col).unwrap());
+        }
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let row: (Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT leader_provider, leader_mode, leader_thinking FROM runs WHERE id='r-old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (None, None, None));
+    }
+
+    #[test]
+    fn leader_runtime_round_trips() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        let r1 = queued_leader_run("r-rt-1", "p1", "2026-01-01T00:00:00Z");
+        let rt1 = LeaderRuntime {
+            provider: Some("antigravity/gemini-4-hydrogen".into()),
+            mode: Some("full-access".into()),
+            thinking: Some("high".into()),
+        };
+        s.insert_leader_run(&r1, None, None, None, None, false, &rt1)
+            .unwrap();
+        assert_eq!(s.run_leader_runtime("r-rt-1").unwrap(), rt1);
+
+        let r2 = queued_leader_run("r-rt-2", "p1", "2026-01-01T00:00:01Z");
+        let rt2 = LeaderRuntime {
+            provider: Some("codex".into()),
+            mode: None,
+            thinking: None,
+        };
+        s.insert_leader_run(&r2, None, None, None, None, false, &rt2)
+            .unwrap();
+        assert_eq!(s.run_leader_runtime("r-rt-2").unwrap(), rt2);
+        assert_eq!(
+            s.run_leader_runtime("missing").unwrap(),
+            LeaderRuntime::default()
+        );
     }
 
     #[test]

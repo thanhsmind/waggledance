@@ -150,6 +150,24 @@ pub enum Command {
             help = "Send the task to the follow-up's leader as a context-only note"
         )]
         steer: bool,
+        #[arg(
+            long,
+            requires = "leader",
+            help = "Paseo provider or provider/model for the leader (e.g. antigravity/gemini-4-hydrogen)"
+        )]
+        provider: Option<String>,
+        #[arg(
+            long,
+            requires = "leader",
+            help = "Paseo mode for the leader (overrides .waggledance.toml and global [paseo])"
+        )]
+        mode: Option<String>,
+        #[arg(
+            long,
+            requires = "leader",
+            help = "Paseo thinking level for the leader (overrides .waggledance.toml and global [paseo])"
+        )]
+        thinking: Option<String>,
     },
     #[command(
         about = "Wait for a dispatched run to finish or block; prints its status and transcript tail."

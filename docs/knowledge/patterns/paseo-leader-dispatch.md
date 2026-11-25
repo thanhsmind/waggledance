@@ -160,6 +160,25 @@ or older than 30 seconds, `warnings` holds "paused — waggledance daemon not ru
 (start it with `waggledance serve`)" (D8). The request is still stored and is delivered
 once the daemon runs.
 
+### Per-dispatch runtime
+
+`waggledance_dispatch` accepts optional `provider`, `mode`, and `thinking` strings with
+`leader: true` (`--provider`, `--mode`, `--thinking` on `waggledance dispatch --leader`):
+
+```sh
+waggledance dispatch --project <id> --leader --provider antigravity/gemini-4-hydrogen --thinking medium --mode full-access --task-file <path>
+```
+
+`provider` takes a Paseo provider or `provider/model` such as
+`antigravity/gemini-4-hydrogen`. Precedence is per-run override > project
+`.waggledance.toml` `[paseo]` > global `[paseo]`; any unset field falls back down that chain,
+and the [leader mode check](#leader-mode-check) checks the overridden `mode`. A run with an
+override never takes the `wd` automatic follow-up route and always starts a new leader.
+
+An empty string is refused, and any override field is refused (naming the field) when paired
+with `preset` or `pane_id` (or without `leader: true`), with `steer: true`, or with
+`follow_up_of` unless `handoff: true`.
+
 ### request_id
 
 `request_id` is exact on the leader path and sequential on the herdr path (D7).
