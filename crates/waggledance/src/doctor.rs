@@ -885,6 +885,18 @@ mod service_tests {
         assert_eq!(c.status, Status::Warn);
         assert!(c.detail.contains("RestartPreventExitStatus=75"));
     }
+
+    #[test]
+    fn loaded_unit_with_no_running_daemon_is_warn_naming_systemctl_start() {
+        let c = service_verdict(Some(&unit(0, true)), None);
+        assert_eq!(c.name, "service");
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail.contains("systemctl --user start waggledance.service"),
+            "{}",
+            c.detail
+        );
+    }
 }
 
 #[cfg(test)]

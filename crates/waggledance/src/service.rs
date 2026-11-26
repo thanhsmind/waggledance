@@ -310,4 +310,40 @@ RestartPreventExitStatus=1 2 750
         .unwrap();
         assert!(!unit.prevents_75);
     }
+
+    #[test]
+    fn missing_load_state_returns_none() {
+        let show = "\
+MainPID=4242
+Environment=HOME=/home/alice
+RestartPreventExitStatus=75
+";
+        assert!(resolve_managed(
+            "waggledance.service".into(),
+            show,
+            "/home/alice",
+            None,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn loaded_unit_with_zero_main_pid_yields_unit_with_main_pid_zero() {
+        let show = "\
+LoadState=loaded
+MainPID=0
+Environment=HOME=/home/alice
+RestartPreventExitStatus=75
+";
+        let unit = resolve_managed(
+            "waggledance.service".into(),
+            show,
+            "/home/alice",
+            None,
+        )
+        .expect("loaded unit with MainPID=0 should still be managed");
+        assert_eq!(unit.name, "waggledance.service");
+        assert_eq!(unit.main_pid, 0);
+        assert!(unit.prevents_75);
+    }
 }

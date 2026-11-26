@@ -71,14 +71,26 @@ fn wait_for_lock(home: &Path, timeout: Duration) -> serde_json::Value {
 }
 
 fn run_with_timeout(bin: &str, args: &[&str], home: &Path, timeout: Duration) -> Option<Output> {
-    let mut child = Command::new(bin)
-        .args(args)
+    run_with_timeout_env(bin, args, home, &[], timeout)
+}
+
+fn run_with_timeout_env(
+    bin: &str,
+    args: &[&str],
+    home: &Path,
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> Option<Output> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
         .env("HOME", home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn waggledance");
+        .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn waggledance");
 
     let deadline = Instant::now() + timeout;
     loop {
@@ -338,4 +350,95 @@ fn upkeep_run_probes_a_real_bee_script_and_status_names_the_tick() {
     assert_eq!(status["upkeep"]["enabled"], true, "{status}");
     assert_eq!(status["upkeep"]["projects"][0]["outcome"], "nothing-due");
     assert!(status["upkeep"]["last_tick"].is_string());
+}
+
+struct StopOnDrop<'a> {
+    bin: &'a str,
+    home: PathBuf,
+    unit: &'a str,
+}
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        if lock_path(&self.home).exists() {
+            let _ = run_with_timeout_env(
+                self.bin,
+                &["stop"],
+                &self.home,
+                &[("WAGGLEDANCE_SYSTEMD_UNIT", self.unit)],
+                Duration::from_secs(5),
+            );
+        }
+    }
+}
+
+#[test]
+fn restart_and_stop_keep_non_systemd_behavior_when_unit_does_not_exist() {
+    let bin = env!("CARGO_BIN_EXE_waggledance");
+    let home = scratch_home("nonexistent-unit");
+    let unit = "waggledance-test-nonexistent-unit.service";
+    let envs = [("WAGGLEDANCE_SYSTEMD_UNIT", unit)];
+    let _guard = StopOnDrop {
+        bin,
+        home: home.clone(),
+        unit,
+    };
+
+    let restart = run_with_timeout_env(bin, &["restart"], &home, &envs, Duration::from_secs(10))
+        .expect("waggledance restart did not return promptly");
+    assert!(
+        restart.status.success(),
+        "restart failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&restart.stdout),
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    let restart_stdout = String::from_utf8_lossy(&restart.stdout);
+    assert!(
+        restart_stdout.contains("Started daemon"),
+        "expected 'Started daemon', got: {restart_stdout}"
+    );
+
+    let lock = wait_for_lock(&home, Duration::from_secs(5));
+    let lock_pid = lock["pid"].as_u64().expect("lock pid must be an integer");
+    assert!(lock_pid > 0);
+
+    let status = run_with_timeout_env(
+        bin,
+        &["status", "--json"],
+        &home,
+        &envs,
+        Duration::from_secs(5),
+    )
+    .expect("waggledance status did not return promptly");
+    assert!(status.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["running"], true, "{status}");
+    assert_eq!(status["pid"], lock_pid, "{status}");
+
+    let stop = run_with_timeout_env(bin, &["stop"], &home, &envs, Duration::from_secs(5))
+        .expect("waggledance stop did not return promptly");
+    assert!(
+        stop.status.success(),
+        "stop failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&stop.stdout),
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    let stop_stdout = String::from_utf8_lossy(&stop.stdout);
+    assert!(
+        stop_stdout.contains("Stopped daemon"),
+        "expected 'Stopped daemon', got: {stop_stdout}"
+    );
+    assert!(!lock_path(&home).exists());
+
+    let after = run_with_timeout_env(
+        bin,
+        &["status", "--json"],
+        &home,
+        &envs,
+        Duration::from_secs(5),
+    )
+    .expect("waggledance status did not return promptly");
+    assert!(after.status.success());
+    let after: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(after["running"], false, "{after}");
 }
