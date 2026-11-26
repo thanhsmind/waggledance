@@ -8,8 +8,8 @@ bee:
   id: supervisor-daemon
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance/src/daemon.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/runtime.rs, crates/waggledance/src/cli.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/intake.rs, crates/waggledance/src/upkeep.rs, crates/waggledance/src/main.rs, crates/waggledance/src/watcher.rs, crates/waggledance-core/src/repository.rs, crates/waggledance-core/src/intake.rs, crates/waggledance-core/src/config.rs, crates/waggledance-core/src/bee_global_config.rs]
-  sources: [docs/history/headless-supervisor/CONTEXT.md, docs/history/headless-supervisor/plan.md, docs/history/agent-cli/CONTEXT.md, docs/history/agent-cli/plan.md, docs/history/anphabe-intake/CONTEXT.md, docs/history/anphabe-intake/plan.md, docs/history/upkeep-tick/CONTEXT.md]
+  anchors: [crates/waggledance/src/daemon.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/runtime.rs, crates/waggledance/src/cli.rs, crates/waggledance/src/service.rs, crates/waggledance/src/doctor.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/intake.rs, crates/waggledance/src/upkeep.rs, crates/waggledance/src/main.rs, crates/waggledance/src/watcher.rs, crates/waggledance-core/src/repository.rs, crates/waggledance-core/src/intake.rs, crates/waggledance-core/src/config.rs, crates/waggledance-core/src/bee_global_config.rs]
+  sources: [docs/history/headless-supervisor/CONTEXT.md, docs/history/headless-supervisor/plan.md, docs/history/agent-cli/CONTEXT.md, docs/history/agent-cli/plan.md, docs/history/anphabe-intake/CONTEXT.md, docs/history/anphabe-intake/plan.md, docs/history/upkeep-tick/CONTEXT.md, docs/history/systemd-single-owner/CONTEXT.md]
 ---
 
 # The supervisor daemon is headless and MCP serves eight tools
@@ -102,3 +102,12 @@ Read when: a bee setting should apply to every project, `waggledance bee config`
 - `crates/waggledance-core/src/bee_global_config.rs` — path resolver, `KeyPath`, forbidden-key check, load/set/unset/save, `explain`, `prune`.
 - `crates/waggledance/src/cli.rs` — `BeeConfigAction` and `cmd_bee_config`.
 - `crates/waggledance/src/mcp.rs` — `bee_config_schema` and `handle_bee_config`.
+
+## Systemd unit ownership
+
+Read when: `waggledance restart` or `waggledance stop` spawns or kills a daemon outside `waggledance.service`, `serve` loops on `already running`, or `waggledance doctor` flags a `service` split.
+
+- When a systemd user unit (`WAGGLEDANCE_SYSTEMD_UNIT`, default `waggledance.service`) is `LoadState=loaded` and its `HOME` (from `Environment`, else `systemctl --user show-environment`) matches the CLI's `HOME`, systemd is the sole owner of the daemon (`service.rs`, systemd-single-owner D1–D5). Scratch-`HOME` runs fail the `HOME` match and leave the owner's unit untouched.
+- `restart` stops any stray lock holder whose pid differs from `MainPID` first, then delegates to `systemctl --user restart <unit>` and waits for lock pid == `MainPID`; `stop` runs `systemctl --user stop <unit>` then stops any stray lock holder.
+- `serve` on a held lock prints the holding pid to stderr and exits `75` (`EX_TEMPFAIL`) so a unit configured with `Restart=always` and `RestartPreventExitStatus=75` stops retrying instead of looping. Recommended unit lines (not shipped by this repo, D6): `Restart=always` and `RestartPreventExitStatus=75`.
+- `doctor` runs a `service` check (`Skip` when unmanaged, `Manual` on lock/MainPID split, `Warn` when `RestartPreventExitStatus` lacks `75`, `Ok` when aligned).

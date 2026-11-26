@@ -252,6 +252,15 @@ fn serve_writes_the_lock_status_reports_it_running_and_stop_ends_it() {
     assert_eq!(status["running"], true, "{status}");
     assert_eq!(status["pid"], guard.0.id(), "{status}");
 
+    let second = run_with_timeout(bin, &["serve"], &home, Duration::from_secs(5))
+        .expect("second waggledance serve did not return promptly");
+    assert_eq!(second.status.code(), Some(75));
+    let second_stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        second_stderr.contains(&guard.0.id().to_string()),
+        "expected holding pid on stderr, got: {second_stderr}"
+    );
+
     let output = run_with_timeout(bin, &["stop"], &home, Duration::from_secs(5))
         .expect("waggledance stop did not return promptly against a live daemon");
     assert!(output.status.success());
