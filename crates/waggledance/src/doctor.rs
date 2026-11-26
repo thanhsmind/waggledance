@@ -1,6 +1,7 @@
 //! `waggledance doctor` — diagnose & auto-fix integration (PRD FR-33). Idempotent.
 
 use crate::runtime;
+use crate::service;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -49,6 +50,7 @@ pub fn run(as_json: bool, dry_run: bool, fix: bool) -> Result<()> {
     checks.push(check_config(dry_run));
     let daemon = check_daemon();
     checks.push(daemon);
+    checks.push(check_service());
     checks.push(check_mcp_claude(dry_run, fix));
     checks.push(check_mcp_codex(dry_run, fix));
     checks.push(check_mcp_antigravity(dry_run, fix));
@@ -163,6 +165,58 @@ fn check_config(dry_run: bool) -> Check {
                 detail: format!("could not create config: {e}"),
             },
         }
+    }
+}
+
+fn check_service() -> Check {
+    service_verdict(service::managed().as_ref(), runtime::running_daemon().as_ref())
+}
+
+fn service_verdict(unit: Option<&service::Unit>, daemon: Option<&runtime::DaemonInfo>) -> Check {
+    let name = "service".to_string();
+    let Some(u) = unit else {
+        return Check {
+            name,
+            status: Status::Skip,
+            detail: "not managed by a systemd user unit — skipped".into(),
+        };
+    };
+    if let Some(d) = daemon {
+        if d.pid != u.main_pid {
+            return Check {
+                name,
+                status: Status::Manual,
+                detail: format!(
+                    "lock pid {} does not match {} MainPID {} — stop pid {} and run `systemctl --user restart {}`",
+                    d.pid, u.name, u.main_pid, d.pid, u.name
+                ),
+            };
+        }
+    }
+    if !u.prevents_75 {
+        return Check {
+            name,
+            status: Status::Warn,
+            detail: format!(
+                "{} lacks RestartPreventExitStatus=75 — add it so `serve` does not loop on a held lock",
+                u.name
+            ),
+        };
+    }
+    match daemon {
+        Some(d) => Check {
+            name,
+            status: Status::Ok,
+            detail: format!("{} (MainPID {}, RestartPreventExitStatus=75)", u.name, d.pid),
+        },
+        None => Check {
+            name,
+            status: Status::Warn,
+            detail: format!(
+                "{} is loaded but no daemon is running — start with `systemctl --user start {}`",
+                u.name, u.name
+            ),
+        },
     }
 }
 
@@ -775,6 +829,73 @@ mod daemon_version_tests {
         let (status, detail) = daemon_version_verdict("running on x", None, "0.6.0");
         assert_eq!(status, Status::Manual);
         assert!(detail.contains("waggledance restart"), "got: {detail}");
+    }
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::*;
+
+    fn unit(main_pid: u32, prevents_75: bool) -> service::Unit {
+        service::Unit {
+            name: "waggledance.service".into(),
+            main_pid,
+            prevents_75,
+        }
+    }
+
+    fn daemon(pid: u32) -> runtime::DaemonInfo {
+        runtime::DaemonInfo {
+            pid,
+            started_at: "2026-11-26T00:00:00Z".into(),
+            version: None,
+        }
+    }
+
+    #[test]
+    fn unmanaged_skips() {
+        let c = service_verdict(None, None);
+        assert_eq!(c.name, "service");
+        assert_eq!(c.status, Status::Skip);
+    }
+
+    #[test]
+    fn matching_pid_with_prevents_75_is_ok() {
+        let c = service_verdict(Some(&unit(42, true)), Some(&daemon(42)));
+        assert_eq!(c.status, Status::Ok);
+        assert!(c.detail.contains("42"));
+    }
+
+    #[test]
+    fn stray_lock_holder_is_manual_naming_both_pids_and_remedy() {
+        let c = service_verdict(Some(&unit(10, true)), Some(&daemon(99)));
+        assert_eq!(c.status, Status::Manual);
+        assert!(c.detail.contains("99"), "{}", c.detail);
+        assert!(c.detail.contains("10"), "{}", c.detail);
+        assert!(
+            c.detail.contains("systemctl --user restart waggledance.service"),
+            "{}",
+            c.detail
+        );
+    }
+
+    #[test]
+    fn missing_prevents_75_is_warn() {
+        let c = service_verdict(Some(&unit(42, false)), Some(&daemon(42)));
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("RestartPreventExitStatus=75"));
+    }
+
+    #[test]
+    fn loaded_unit_with_no_running_daemon_is_warn_naming_systemctl_start() {
+        let c = service_verdict(Some(&unit(0, true)), None);
+        assert_eq!(c.name, "service");
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail.contains("systemctl --user start waggledance.service"),
+            "{}",
+            c.detail
+        );
     }
 }
 

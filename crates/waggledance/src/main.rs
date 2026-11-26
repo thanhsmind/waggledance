@@ -18,6 +18,7 @@ mod panes;
 mod paseo;
 mod reaper;
 mod runtime;
+mod service;
 mod setup;
 mod supervisor;
 mod trigger;

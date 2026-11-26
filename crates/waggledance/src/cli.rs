@@ -725,9 +725,12 @@ fn render_upgrade_text(report: &UpgradeReport) -> String {
 }
 
 fn cmd_serve() -> Result<()> {
-    if runtime::running_daemon().is_some() {
-        println!("A waggledance daemon is already running.");
-        return Ok(());
+    if let Some(info) = runtime::running_daemon() {
+        eprintln!(
+            "A waggledance daemon is already running (pid {}).",
+            info.pid
+        );
+        std::process::exit(75);
     }
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(crate::daemon::serve())
@@ -854,11 +857,51 @@ fn restart_stop_message(outcome: Option<(u32, bool)>) -> String {
 }
 
 fn cmd_stop() -> Result<()> {
+    if let Some(unit) = crate::service::managed() {
+        crate::service::stop_unit(&unit.name)?;
+        if runtime::running_daemon().is_some() {
+            println!("{}", stop_outcome_message(stop_daemon()));
+        } else {
+            runtime::remove_lock();
+            println!("Stopped {}.", unit.name);
+        }
+        return Ok(());
+    }
     println!("{}", stop_outcome_message(stop_daemon()));
     Ok(())
 }
 
 fn cmd_restart() -> Result<()> {
+    if let Some(unit) = crate::service::managed() {
+        if let Some(info) = runtime::running_daemon() {
+            if info.pid != unit.main_pid {
+                println!("{}", restart_stop_message(stop_daemon()));
+                for _ in 0..30 {
+                    if runtime::running_daemon().is_none() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                if runtime::running_daemon().is_none() {
+                    runtime::remove_lock();
+                }
+            }
+        }
+        crate::service::restart_unit(&unit.name)?;
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if let (Some(updated), Some(info)) =
+                (crate::service::managed(), runtime::running_daemon())
+            {
+                if updated.main_pid > 0 && info.pid == updated.main_pid {
+                    println!("Started daemon (pid {}).", info.pid);
+                    return Ok(());
+                }
+            }
+        }
+        println!("Started daemon; not yet confirmed up (check `waggledance status`).");
+        return Ok(());
+    }
     println!("{}", restart_stop_message(stop_daemon()));
     // Wait for the old process to actually exit so the lock is free.
     for _ in 0..30 {
