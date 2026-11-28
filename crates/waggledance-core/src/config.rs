@@ -21,6 +21,16 @@ pub struct Config {
     pub worktree_sweep: WorktreeSweepConfig,
     pub intake: IntakeConfig,
     pub upkeep: Option<UpkeepConfig>,
+    #[serde(default)]
+    pub reply_routes: Vec<ReplyRouteConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReplyRouteConfig {
+    pub id: String,
+    pub token_sha256: String,
+    pub command: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -812,6 +822,23 @@ mod tests {
         let loaded = Config::load_from(&p);
         assert_eq!(loaded.server.port, 9999);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reply_routes_defaults_empty_and_roundtrips_toml() {
+        let absent: Config = toml::from_str("").unwrap();
+        assert!(absent.reply_routes.is_empty());
+
+        let mut cfg = Config::default();
+        cfg.reply_routes.push(ReplyRouteConfig {
+            id: "dot-a".into(),
+            token_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            command: vec!["/bin/echo".into(), "hi".into()],
+        });
+        let encoded = toml::to_string(&cfg).unwrap();
+        assert!(encoded.contains("[[reply_routes]]"));
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.reply_routes, cfg.reply_routes);
     }
 
     #[test]

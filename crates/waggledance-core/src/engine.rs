@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::domain::{
-    InboxMessage, LeaderHold, LeaderRuntime, PermissionRequest, Project, Run, TaskOrigin,
-    UpkeepDispatch, UpkeepTick, WdTask,
+    InboxMessage, LeaderHold, LeaderRuntime, PermissionRequest, Project, ReplyDelivery, ReplyEvent,
+    RouteId, Run, TaskOrigin, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -542,6 +542,53 @@ impl Engine {
 
     pub fn list_leader_waits(&self, lost_since: &str) -> Result<Vec<Run>> {
         self.store.list_leader_waits(lost_since)
+    }
+
+    pub fn set_run_reply_route(&self, run_id: &str, route: &RouteId) -> Result<bool> {
+        self.store.set_run_reply_route(run_id, route)
+    }
+
+    pub fn run_reply_route(&self, run_id: &str) -> Result<Option<String>> {
+        self.store.run_reply_route(run_id)
+    }
+
+    pub fn accept_reply_event(&self, event: &ReplyEvent, now: &str) -> Result<bool> {
+        self.store.accept_reply_event(event, now)
+    }
+
+    pub fn due_reply_deliveries(&self, now: &str, limit: usize) -> Result<Vec<ReplyDelivery>> {
+        self.store.due_reply_deliveries(now, limit)
+    }
+
+    pub fn mark_reply_delivered(&self, event_id: &str, now: &str) -> Result<bool> {
+        self.store.mark_reply_delivered(event_id, now)
+    }
+
+    pub fn fail_reply_delivery(
+        &self,
+        event_id: &str,
+        attempts: i64,
+        next_at: &str,
+        err: &str,
+    ) -> Result<bool> {
+        self.store
+            .fail_reply_delivery(event_id, attempts, next_at, err)
+    }
+
+    pub fn mark_reply_dead(&self, event_id: &str, err: &str) -> Result<bool> {
+        self.store.mark_reply_dead(event_id, err)
+    }
+
+    pub fn mark_reply_route_error(&self, event_id: &str, err: &str) -> Result<bool> {
+        self.store.mark_reply_route_error(event_id, err)
+    }
+
+    pub fn reply_delivery_counts(&self) -> Result<(i64, i64, i64, i64)> {
+        self.store.reply_delivery_counts()
+    }
+
+    pub fn reply_events_for_run(&self, run_id: &str) -> Result<Vec<ReplyDelivery>> {
+        self.store.reply_events_for_run(run_id)
     }
 }
 

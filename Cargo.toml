@@ -30,6 +30,7 @@ clap = { version = "4", features = ["derive"] }
 async-trait = "0.1"
 interprocess = { version = "2.4.2", features = ["tokio"] }
 rand = "0.8"
+sha2 = "0.10"
 
 # platform
 libc = "0.2"

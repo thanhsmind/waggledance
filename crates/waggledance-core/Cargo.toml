@@ -22,6 +22,7 @@ libc.workspace = true
 # on this crate at the workspace level. Not an async runtime, so it does not
 # touch the `no_web_framework_dependency_declared` guard below.
 rand.workspace = true
+sha2.workspace = true
 # board-visibility (bi-1): the `.bee/human-mailbox/` letters carry a YAML
 # frontmatter block whose key set bee owns and has frozen. bee JSON-quotes
 # every scalar it emits precisely so "the consuming inbox's real parser" can

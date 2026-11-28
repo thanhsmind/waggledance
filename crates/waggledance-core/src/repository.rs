@@ -2,8 +2,9 @@
 //! Behind a `Mutex<Connection>` so it is Send+Sync for the async daemon.
 
 use crate::domain::{
-    InboxMessage, LeaderHold, LeaderRun, LeaderRuntime, PermissionRequest, Project, Run,
-    TaskOrigin, UpkeepDispatch, UpkeepTick, WdTask,
+    DeliveryState, InboxMessage, LeaderHold, LeaderRun, LeaderRuntime, PermissionRequest, Project,
+    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, TaskOrigin, UpkeepDispatch, UpkeepTick,
+    WdTask,
 };
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -92,6 +93,11 @@ impl SqliteStore {
 
     pub fn delete_project(&self, id: &str) -> Result<()> {
         let c = self.conn.lock().unwrap();
+        c.execute(
+            "DELETE FROM reply_deliveries WHERE event_id IN (SELECT event_id FROM reply_events WHERE project_id=?1)",
+            params![id],
+        )?;
+        c.execute("DELETE FROM reply_events WHERE project_id=?1", params![id])?;
         c.execute("DELETE FROM runs WHERE project_id=?1", params![id])?;
         c.execute("DELETE FROM inbox WHERE project_id=?1", params![id])?;
         c.execute(
@@ -1130,6 +1136,178 @@ impl SqliteStore {
         )?;
         Ok(tasks + requests)
     }
+
+    pub fn set_run_reply_route(&self, run_id: &str, route: &RouteId) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute(
+            "UPDATE runs SET reply_route=?2 WHERE id=?1 AND reply_route IS NULL",
+            params![run_id, route.as_str()],
+        )? == 1)
+    }
+
+    pub fn run_reply_route(&self, run_id: &str) -> Result<Option<String>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare("SELECT reply_route FROM runs WHERE id=?1")?;
+        let mut rows = stmt.query(params![run_id])?;
+        Ok(rows
+            .next()?
+            .and_then(|r| r.get::<_, Option<String>>(0).ok())
+            .flatten())
+    }
+
+    pub fn accept_reply_event(&self, event: &ReplyEvent, now: &str) -> Result<bool> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO reply_events(event_id, route_id, project_id, run_id, kind, status, text, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                event.event_id,
+                event.route_id,
+                event.project_id,
+                event.run_id,
+                event.kind.as_str(),
+                event.status,
+                event.text,
+                event.created_at,
+            ],
+        )?;
+        if inserted == 1 {
+            tx.execute(
+                "INSERT INTO reply_deliveries(event_id, state, attempts, next_at)
+                 VALUES(?1, 'pending', 0, ?2)",
+                params![event.event_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(inserted == 1)
+    }
+
+    pub fn due_reply_deliveries(&self, now: &str, limit: usize) -> Result<Vec<ReplyDelivery>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT e.event_id, e.route_id, e.project_id, e.run_id, e.kind, e.status, e.text, e.created_at,
+                    d.state, d.attempts, d.next_at, d.last_error, d.delivered_at
+             FROM reply_deliveries d
+             JOIN reply_events e ON e.event_id = d.event_id
+             WHERE d.state = 'pending' AND d.next_at <= ?1
+             ORDER BY d.next_at ASC, d.event_id ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![now, limit as i64], row_to_reply_delivery)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn mark_reply_delivered(&self, event_id: &str, now: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute(
+            "UPDATE reply_deliveries
+             SET state='delivered', delivered_at=?2, last_error=NULL
+             WHERE event_id=?1 AND state='pending'",
+            params![event_id, now],
+        )? == 1)
+    }
+
+    pub fn fail_reply_delivery(
+        &self,
+        event_id: &str,
+        attempts: i64,
+        next_at: &str,
+        err: &str,
+    ) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute(
+            "UPDATE reply_deliveries
+             SET attempts=?2, next_at=?3, last_error=?4
+             WHERE event_id=?1 AND state='pending'",
+            params![event_id, attempts, next_at, err],
+        )? == 1)
+    }
+
+    pub fn mark_reply_dead(&self, event_id: &str, err: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute(
+            "UPDATE reply_deliveries
+             SET state='dead', attempts=attempts+1, last_error=?2
+             WHERE event_id=?1 AND state='pending'",
+            params![event_id, err],
+        )? == 1)
+    }
+
+    pub fn mark_reply_route_error(&self, event_id: &str, err: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute(
+            "UPDATE reply_deliveries
+             SET state='route_error', last_error=?2
+             WHERE event_id=?1 AND state='pending'",
+            params![event_id, err],
+        )? == 1)
+    }
+
+    pub fn reply_delivery_counts(&self) -> Result<(i64, i64, i64, i64)> {
+        let c = self.conn.lock().unwrap();
+        let row = c.query_row(
+            "SELECT
+                 COALESCE(SUM(CASE WHEN state='pending' THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN state='delivered' THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN state='dead' THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN state='route_error' THEN 1 ELSE 0 END), 0)
+             FROM reply_deliveries",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        Ok(row)
+    }
+
+    pub fn reply_events_for_run(&self, run_id: &str) -> Result<Vec<ReplyDelivery>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT e.event_id, e.route_id, e.project_id, e.run_id, e.kind, e.status, e.text, e.created_at,
+                    d.state, d.attempts, d.next_at, d.last_error, d.delivered_at
+             FROM reply_events e
+             JOIN reply_deliveries d ON d.event_id = e.event_id
+             WHERE e.run_id = ?1
+             ORDER BY e.created_at ASC, e.event_id ASC",
+        )?;
+        let rows = stmt.query_map(params![run_id], row_to_reply_delivery)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+fn row_to_reply_delivery(r: &rusqlite::Row) -> rusqlite::Result<ReplyDelivery> {
+    let kind_raw: String = r.get(4)?;
+    let kind = ReplyKind::parse(&kind_raw).map_err(|msg| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)),
+        )
+    })?;
+    let state_raw: String = r.get(8)?;
+    let state = DeliveryState::parse(&state_raw).map_err(|msg| {
+        rusqlite::Error::FromSqlConversionFailure(
+            8,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)),
+        )
+    })?;
+    Ok(ReplyDelivery {
+        event: ReplyEvent {
+            event_id: r.get(0)?,
+            route_id: r.get(1)?,
+            project_id: r.get(2)?,
+            run_id: r.get(3)?,
+            kind,
+            status: r.get(5)?,
+            text: r.get(6)?,
+            created_at: r.get(7)?,
+        },
+        state,
+        attempts: r.get(9)?,
+        next_at: r.get(10)?,
+        last_error: r.get(11)?,
+        delivered_at: r.get(12)?,
+    })
 }
 
 /// Ordered, append-only migration steps.
@@ -1162,10 +1340,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (16, migration_16_tasks_origin),
     (17, migration_17_upkeep),
     (18, migration_18_runs_leader_runtime),
+    (19, migration_19_reply_routes),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1183,6 +1362,38 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
     }
+    Ok(())
+}
+
+fn migration_19_reply_routes(conn: &Connection) -> Result<()> {
+    let runs: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get(0),
+    )?;
+    if runs == 1 && !has_column(conn, "runs", "reply_route")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN reply_route TEXT", [])?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS reply_events (
+             event_id TEXT PRIMARY KEY,
+             route_id TEXT NOT NULL,
+             project_id TEXT NOT NULL,
+             run_id TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             status TEXT NOT NULL,
+             text TEXT NOT NULL,
+             created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS reply_deliveries (
+             event_id TEXT PRIMARY KEY REFERENCES reply_events(event_id),
+             state TEXT NOT NULL,
+             attempts INTEGER NOT NULL DEFAULT 0,
+             next_at TEXT NOT NULL,
+             last_error TEXT,
+             delivered_at TEXT
+         );",
+    )?;
     Ok(())
 }
 
@@ -3168,5 +3379,112 @@ mod tests {
         assert!(s.get_task("c-2").unwrap().is_some());
         assert!(s.permission_request_ids("c-1").unwrap().is_empty());
         assert_eq!(s.permission_request_ids("c-2").unwrap(), vec!["q-2"]);
+    }
+
+    #[test]
+    fn migration_19_adds_null_reply_route_to_existing_runs_and_creates_reply_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO runs(id, project_id, pane_id, task, baseline, marker, status, created_at, updated_at)
+             VALUES('r-old', 'p1', 'pane-1', 't', '', 'm', 'done', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+
+        let s = SqliteStore::from_conn(conn).unwrap();
+        let version: i64 = s
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(s.run_reply_route("r-old").unwrap(), None);
+        assert_eq!(s.reply_delivery_counts().unwrap(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn set_run_reply_route_writes_once_and_refuses_to_overwrite() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        s.insert_run(&sample_run(), None).unwrap();
+
+        let route_a = RouteId::parse("dot-a").unwrap();
+        let route_b = RouteId::parse("dot-b").unwrap();
+
+        assert!(s.set_run_reply_route("r1", &route_a).unwrap());
+        assert!(!s.set_run_reply_route("r1", &route_b).unwrap());
+        assert_eq!(s.run_reply_route("r1").unwrap().as_deref(), Some("dot-a"));
+    }
+
+    #[test]
+    fn accept_reply_event_replays_return_false_and_leave_one_delivery_row() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        let ev = ReplyEvent {
+            event_id: "r1:completed".into(),
+            route_id: "dot-a".into(),
+            project_id: "p1".into(),
+            run_id: "r1".into(),
+            kind: ReplyKind::Completed,
+            status: "done".into(),
+            text: "finished".into(),
+            created_at: "2026-11-28T12:00:00Z".into(),
+        };
+        assert!(s.accept_reply_event(&ev, "2026-11-28T12:00:00Z").unwrap());
+        assert!(!s.accept_reply_event(&ev, "2026-11-28T12:00:05Z").unwrap());
+
+        assert_eq!(s.reply_delivery_counts().unwrap(), (1, 0, 0, 0));
+        let for_run = s.reply_events_for_run("r1").unwrap();
+        assert_eq!(for_run.len(), 1);
+        assert_eq!(for_run[0].event, ev);
+        assert_eq!(for_run[0].state, DeliveryState::Pending);
+        assert_eq!(for_run[0].attempts, 0);
+    }
+
+    #[test]
+    fn reply_delivery_lifecycle_and_delete_project() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        let ev1 = ReplyEvent {
+            event_id: "r1:needs_input:1".into(),
+            route_id: "dot-a".into(),
+            project_id: "p1".into(),
+            run_id: "r1".into(),
+            kind: ReplyKind::NeedsInput,
+            status: "working".into(),
+            text: "q1".into(),
+            created_at: "2026-11-28T12:00:00Z".into(),
+        };
+        let ev2 = ReplyEvent {
+            event_id: "r2:completed".into(),
+            route_id: "dot-a".into(),
+            project_id: "p2".into(),
+            run_id: "r2".into(),
+            kind: ReplyKind::Completed,
+            status: "done".into(),
+            text: "ok".into(),
+            created_at: "2026-11-28T12:00:01Z".into(),
+        };
+        s.accept_reply_event(&ev1, "2026-11-28T12:00:00Z").unwrap();
+        s.accept_reply_event(&ev2, "2026-11-28T12:00:10Z").unwrap();
+
+        let due = s.due_reply_deliveries("2026-11-28T12:00:05Z", 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].event.event_id, "r1:needs_input:1");
+
+        assert!(s
+            .fail_reply_delivery("r1:needs_input:1", 1, "2026-11-28T12:00:30Z", "err1")
+            .unwrap());
+        assert!(s
+            .mark_reply_delivered("r1:needs_input:1", "2026-11-28T12:00:31Z")
+            .unwrap());
+        assert!(!s.mark_reply_dead("r1:needs_input:1", "late").unwrap());
+        assert_eq!(s.reply_delivery_counts().unwrap(), (1, 1, 0, 0));
+
+        s.delete_project("p1").unwrap();
+        assert!(s.reply_events_for_run("r1").unwrap().is_empty());
+        assert_eq!(s.reply_events_for_run("r2").unwrap().len(), 1);
+        assert_eq!(s.reply_delivery_counts().unwrap(), (1, 0, 0, 0));
     }
 }
