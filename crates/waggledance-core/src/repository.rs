@@ -1272,6 +1272,20 @@ impl SqliteStore {
         let rows = stmt.query_map(params![run_id], row_to_reply_delivery)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    pub fn failed_reply_deliveries(&self) -> Result<Vec<ReplyDelivery>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT e.event_id, e.route_id, e.project_id, e.run_id, e.kind, e.status, e.text, e.created_at,
+                    d.state, d.attempts, d.next_at, d.last_error, d.delivered_at
+             FROM reply_deliveries d
+             JOIN reply_events e ON e.event_id = d.event_id
+             WHERE d.state IN ('dead', 'route_error')
+             ORDER BY e.created_at ASC, e.event_id ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_reply_delivery)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 fn row_to_reply_delivery(r: &rusqlite::Row) -> rusqlite::Result<ReplyDelivery> {

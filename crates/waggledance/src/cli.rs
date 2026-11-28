@@ -778,6 +778,7 @@ fn cmd_status(json: bool) -> Result<()> {
     let daemon = runtime::running_daemon();
     let projects = engine.list_projects()?;
     let upkeep = crate::upkeep::status(&engine)?;
+    let reply_routes = crate::reply::status(&engine)?;
     if json {
         println!(
             "{}",
@@ -787,6 +788,7 @@ fn cmd_status(json: bool) -> Result<()> {
                 "version": env!("CARGO_PKG_VERSION"),
                 "project_count": projects.len(),
                 "upkeep": upkeep,
+                "reply_routes": reply_routes,
             })
         );
     } else {
@@ -798,6 +800,7 @@ fn cmd_status(json: bool) -> Result<()> {
         for line in crate::upkeep::status_lines(&upkeep) {
             println!("{line}");
         }
+        println!("{}", crate::reply::format_status_line(&reply_routes));
     }
     Ok(())
 }

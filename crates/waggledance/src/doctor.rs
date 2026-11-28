@@ -58,6 +58,7 @@ pub fn run(as_json: bool, dry_run: bool, fix: bool) -> Result<()> {
     checks.push(check_legacy_viewer_skill(dry_run, fix));
     checks.push(check_supervisor_skill(dry_run, fix));
     checks.push(check_leader_idle_close());
+    checks.push(check_reply_outbox());
 
     if as_json {
         let arr: Vec<Value> = checks
@@ -86,6 +87,50 @@ pub fn run(as_json: bool, dry_run: bool, fix: bool) -> Result<()> {
 
 fn check_leader_idle_close() -> Check {
     leader_idle_close(&Config::load())
+}
+
+fn check_reply_outbox() -> Check {
+    match runtime::build_engine() {
+        Ok(engine) => reply_outbox_check(&engine),
+        Err(e) => Check {
+            name: "reply outbox".into(),
+            status: Status::Warn,
+            detail: format!("could not open registry: {e}"),
+        },
+    }
+}
+
+fn reply_outbox_check(engine: &waggledance_core::Engine) -> Check {
+    let name = "reply outbox".to_string();
+    let status = match crate::reply::status(engine) {
+        Ok(s) => s,
+        Err(e) => {
+            return Check {
+                name,
+                status: Status::Warn,
+                detail: format!("could not read reply outbox: {e}"),
+            };
+        }
+    };
+    let line = crate::reply::format_status_line(&status);
+    if status.dead > 0 || status.route_errors > 0 {
+        let ids: Vec<String> = engine
+            .failed_reply_deliveries()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.event.event_id)
+            .collect();
+        return Check {
+            name,
+            status: Status::Warn,
+            detail: format!("{line}; failed event ids: {}", ids.join(", ")),
+        };
+    }
+    Check {
+        name,
+        status: Status::Ok,
+        detail: line,
+    }
 }
 
 fn leader_idle_close(config: &Config) -> Check {
@@ -1454,5 +1499,69 @@ mod mcp_register_tests {
         assert!(ok.detail.contains("close after 30 min"), "{}", ok.detail);
         config.paseo.leader_idle_minutes = 0;
         assert_eq!(leader_idle_close(&config).status, Status::Warn);
+    }
+
+    #[test]
+    fn reply_outbox_check_reports_counts_and_warns_with_event_ids() {
+        use waggledance_core::domain::{ReplyEvent, ReplyKind, Run};
+        use waggledance_core::{Engine, SqliteStore};
+
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        let ok = reply_outbox_check(&engine);
+        assert_eq!(ok.status, Status::Ok);
+        assert_eq!(
+            ok.detail,
+            "reply routes: 0 registered; outbox pending 0, delivered 0, dead 0, route errors 0"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = engine.register(dir.path(), Some("p1")).unwrap();
+        for id in ["r1", "r2"] {
+            engine
+                .insert_run(
+                    &Run {
+                        id: id.into(),
+                        project_id: project.id.clone(),
+                        pane_id: "pane-1".into(),
+                        preset_label: None,
+                        task: "t".into(),
+                        baseline: String::new(),
+                        marker: String::new(),
+                        status: "done".into(),
+                        created_at: "2026-11-28T12:00:00Z".into(),
+                        updated_at: "2026-11-28T12:00:00Z".into(),
+                    },
+                    None,
+                )
+                .unwrap();
+        }
+        for (ev_id, run_id) in [("r1:completed", "r1"), ("r2:completed", "r2")] {
+            engine
+                .accept_reply_event(
+                    &ReplyEvent {
+                        event_id: ev_id.into(),
+                        route_id: "dot-a".into(),
+                        project_id: project.id.clone(),
+                        run_id: run_id.into(),
+                        kind: ReplyKind::Completed,
+                        status: "done".into(),
+                        text: "ok".into(),
+                        created_at: "2026-11-28T12:00:00Z".into(),
+                    },
+                    "2026-11-28T12:00:00Z",
+                )
+                .unwrap();
+        }
+        engine.mark_reply_dead("r1:completed", "boom").unwrap();
+        engine
+            .mark_reply_route_error("r2:completed", "route dot-a is not registered")
+            .unwrap();
+
+        let warn = reply_outbox_check(&engine);
+        assert_eq!(warn.status, Status::Warn);
+        assert!(warn.detail.contains("dead 1, route errors 1"), "{}", warn.detail);
+        assert!(warn.detail.contains("r1:completed"), "{}", warn.detail);
+        assert!(warn.detail.contains("r2:completed"), "{}", warn.detail);
+        assert!(!warn.detail.contains("waggledance runs"), "{}", warn.detail);
     }
 }

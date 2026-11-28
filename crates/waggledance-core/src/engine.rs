@@ -590,6 +590,10 @@ impl Engine {
     pub fn reply_events_for_run(&self, run_id: &str) -> Result<Vec<ReplyDelivery>> {
         self.store.reply_events_for_run(run_id)
     }
+
+    pub fn failed_reply_deliveries(&self) -> Result<Vec<ReplyDelivery>> {
+        self.store.failed_reply_deliveries()
+    }
 }
 
 #[cfg(test)]
