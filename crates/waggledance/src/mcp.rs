@@ -1711,17 +1711,11 @@ fn dispatch_to_leader(
         created_at: now.clone(),
         updated_at: now,
     };
-    let stored = match engine.insert_leader_run(
-        &run,
-        request_id,
-        caller,
-        follow_up_of,
-        handoff,
-        &runtime,
-    ) {
-        Ok(stored) => stored,
-        Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
-    };
+    let stored =
+        match engine.insert_leader_run(&run, request_id, caller, follow_up_of, handoff, &runtime) {
+            Ok(stored) => stored,
+            Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
+        };
     if stored != run.id {
         return match engine.get_run(&stored) {
             Ok(Some(existing)) => duplicate(id, &existing),
@@ -4041,9 +4035,15 @@ mod tests {
                 handoff_args(&project, json!({ field: "   " })),
                 json!({ "project": project.id, "task": "go", "preset": "p", field: "x" }),
                 json!({ "project": project.id, "task": "go", "pane_id": "pane-1", field: "x" }),
-                handoff_args(&project, json!({ "follow_up_of": first_id, "steer": true, field: "x" })),
+                handoff_args(
+                    &project,
+                    json!({ "follow_up_of": first_id, "steer": true, field: "x" }),
+                ),
                 handoff_args(&project, json!({ "follow_up_of": first_id, field: "x" })),
-                handoff_args(&project, json!({ "follow_up_of": first_id, "handoff": false, field: "x" })),
+                handoff_args(
+                    &project,
+                    json!({ "follow_up_of": first_id, "handoff": false, field: "x" }),
+                ),
             ] {
                 let resp = call_tool(&engine, "waggledance_dispatch", args);
                 assert_eq!(resp["result"]["isError"], true, "{field}: {resp}");
@@ -4089,7 +4089,10 @@ mod tests {
                 }),
             ),
         );
-        assert!(handoff_resp["result"]["isError"].is_null(), "{handoff_resp}");
+        assert!(
+            handoff_resp["result"]["isError"].is_null(),
+            "{handoff_resp}"
+        );
         let handoff_id = handoff_resp["result"]["structuredContent"]["run_id"]
             .as_str()
             .unwrap();

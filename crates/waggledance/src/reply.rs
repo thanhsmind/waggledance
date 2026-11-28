@@ -31,7 +31,9 @@ impl RouteRunner for CommandRunner {
             return Err("route command is empty".into());
         };
         if !Path::new(program).is_absolute() {
-            return Err(format!("route command `{program}` must be an absolute path"));
+            return Err(format!(
+                "route command `{program}` must be an absolute path"
+            ));
         }
         let mut child = tokio::process::Command::new(program)
             .args(&argv[1..])

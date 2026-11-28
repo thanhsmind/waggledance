@@ -2095,7 +2095,10 @@ mod tests {
             task.contains("waggledance mail send --to route --corr run-42 --kind result"),
             "{task}"
         );
-        assert!(task.contains("Never paste transcripts or secrets."), "{task}");
+        assert!(
+            task.contains("Never paste transcripts or secrets."),
+            "{task}"
+        );
         assert!(task.ends_with("\n\ncheck tests"), "{task}");
         assert_eq!(task_body(&task), "check tests");
     }

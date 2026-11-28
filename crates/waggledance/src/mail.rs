@@ -306,7 +306,10 @@ mod tests {
             ("error", "2026-10-22T10:03:00Z"),
             ("result", "2026-10-22T10:04:00Z"),
         ] {
-            send(&e, "wd", "c-7", kind, FULL, at).unwrap().unwrap().seq();
+            send(&e, "wd", "c-7", kind, FULL, at)
+                .unwrap()
+                .unwrap()
+                .seq();
             let t = e.get_task("c-7").unwrap().unwrap();
             assert_eq!(t.last_mail_at.as_deref(), Some(at), "{kind}");
             assert_eq!(t.changed_at, at, "{kind}");

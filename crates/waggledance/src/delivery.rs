@@ -1136,7 +1136,10 @@ impl Delivery {
         let reply_route = match self.engine.run_reply_route(&run.id) {
             Ok(route) => route,
             Err(e) => {
-                tracing::warn!("delivery could not read reply route for run {}: {e}", run.id);
+                tracing::warn!(
+                    "delivery could not read reply route for run {}: {e}",
+                    run.id
+                );
                 None
             }
         };
@@ -1181,7 +1184,10 @@ impl Delivery {
                     created_at: now.clone(),
                 };
                 if let Err(e) = self.engine.accept_reply_event(&ev, &now) {
-                    tracing::warn!("delivery could not accept reply event for run {}: {e}", run.id);
+                    tracing::warn!(
+                        "delivery could not accept reply event for run {}: {e}",
+                        run.id
+                    );
                 }
             }
             None
@@ -1203,13 +1209,10 @@ impl Delivery {
         let notice = notice
             .as_ref()
             .map(|(text, until)| (text.as_str(), until.as_str()));
-        if let Err(e) = self.engine.finish_run(
-            &run.id,
-            status,
-            &now,
-            transcript.as_deref(),
-            notice,
-        ) {
+        if let Err(e) = self
+            .engine
+            .finish_run(&run.id, status, &now, transcript.as_deref(), notice)
+        {
             tracing::warn!("delivery could not end run {}: {e}", run.id);
         }
     }
@@ -3345,8 +3348,13 @@ mod tests {
         let r = rig();
         r.queue("proj-1", "run-unrouted", "task", Some("caller-1"));
         let run = r.engine.get_run("run-unrouted").unwrap().unwrap();
-        r.delivery.end("proj-1", &run, "done", Some("ok"), Some("lead-1"));
-        assert!(r.engine.reply_events_for_run("run-unrouted").unwrap().is_empty());
+        r.delivery
+            .end("proj-1", &run, "done", Some("ok"), Some("lead-1"));
+        assert!(r
+            .engine
+            .reply_events_for_run("run-unrouted")
+            .unwrap()
+            .is_empty());
         assert_eq!(r.engine.pending_notices().unwrap().len(), 1);
     }
 

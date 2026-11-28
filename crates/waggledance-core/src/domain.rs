@@ -382,7 +382,11 @@ mod tests {
         assert!(nid.starts_with("run-1:needs_input:"));
         assert_eq!(nid.len(), "run-1:needs_input:".len() + 16);
         assert_eq!(
-            reply_event_id("run-1", ReplyKind::ApprovalRequired, Some("2026-01-01T00:00:00Z")),
+            reply_event_id(
+                "run-1",
+                ReplyKind::ApprovalRequired,
+                Some("2026-01-01T00:00:00Z")
+            ),
             "run-1:approval_required:2026-01-01T00:00:00Z"
         );
     }

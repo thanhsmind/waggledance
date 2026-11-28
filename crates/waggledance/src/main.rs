@@ -1318,11 +1318,13 @@ mod terminal_background_tests {
         let fake = Arc::new(FakeHerdr::new());
         let mut config = waggledance_core::Config::default();
         config.paseo.enabled = Some(false);
-        config.reply_routes.push(waggledance_core::config::ReplyRouteConfig {
-            id: "dot-a".into(),
-            token_sha256: "0".repeat(64),
-            command: vec!["/bin/true".into()],
-        });
+        config
+            .reply_routes
+            .push(waggledance_core::config::ReplyRouteConfig {
+                id: "dot-a".into(),
+                token_sha256: "0".repeat(64),
+                command: vec!["/bin/true".into()],
+            });
         let routed_engine = Arc::new(waggledance_core::Engine::new(
             waggledance_core::SqliteStore::open_in_memory().unwrap(),
             config,
@@ -1335,7 +1337,10 @@ mod terminal_background_tests {
             None,
             Some(routed_engine),
         );
-        assert!(bg.reply_running(), "registered reply route starts the outbox");
+        assert!(
+            bg.reply_running(),
+            "registered reply route starts the outbox"
+        );
 
         bg.reconcile(
             &TerminalConfig::default(),

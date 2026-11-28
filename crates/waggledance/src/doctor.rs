@@ -214,7 +214,10 @@ fn check_config(dry_run: bool) -> Check {
 }
 
 fn check_service() -> Check {
-    service_verdict(service::managed().as_ref(), runtime::running_daemon().as_ref())
+    service_verdict(
+        service::managed().as_ref(),
+        runtime::running_daemon().as_ref(),
+    )
 }
 
 fn service_verdict(unit: Option<&service::Unit>, daemon: Option<&runtime::DaemonInfo>) -> Check {
@@ -252,7 +255,10 @@ fn service_verdict(unit: Option<&service::Unit>, daemon: Option<&runtime::Daemon
         Some(d) => Check {
             name,
             status: Status::Ok,
-            detail: format!("{} (MainPID {}, RestartPreventExitStatus=75)", u.name, d.pid),
+            detail: format!(
+                "{} (MainPID {}, RestartPreventExitStatus=75)",
+                u.name, d.pid
+            ),
         },
         None => Check {
             name,
@@ -918,7 +924,8 @@ mod service_tests {
         assert!(c.detail.contains("99"), "{}", c.detail);
         assert!(c.detail.contains("10"), "{}", c.detail);
         assert!(
-            c.detail.contains("systemctl --user restart waggledance.service"),
+            c.detail
+                .contains("systemctl --user restart waggledance.service"),
             "{}",
             c.detail
         );
@@ -937,7 +944,8 @@ mod service_tests {
         assert_eq!(c.name, "service");
         assert_eq!(c.status, Status::Warn);
         assert!(
-            c.detail.contains("systemctl --user start waggledance.service"),
+            c.detail
+                .contains("systemctl --user start waggledance.service"),
             "{}",
             c.detail
         );
@@ -1559,7 +1567,11 @@ mod mcp_register_tests {
 
         let warn = reply_outbox_check(&engine);
         assert_eq!(warn.status, Status::Warn);
-        assert!(warn.detail.contains("dead 1, route errors 1"), "{}", warn.detail);
+        assert!(
+            warn.detail.contains("dead 1, route errors 1"),
+            "{}",
+            warn.detail
+        );
         assert!(warn.detail.contains("r1:completed"), "{}", warn.detail);
         assert!(warn.detail.contains("r2:completed"), "{}", warn.detail);
         assert!(!warn.detail.contains("waggledance runs"), "{}", warn.detail);
