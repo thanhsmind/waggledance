@@ -298,7 +298,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RouteRunner for SpyRunner {
-        async fn run(&self, argv: &[String], stdin: &[u8], timeout: Duration) -> Result<(), String> {
+        async fn run(
+            &self,
+            argv: &[String],
+            stdin: &[u8],
+            timeout: Duration,
+        ) -> Result<(), String> {
             self.inner.calls.lock().unwrap().push(RecordedCall {
                 argv: argv.to_vec(),
                 stdin: stdin.to_vec(),
@@ -318,10 +323,7 @@ mod tests {
             reply_routes: routes,
             ..Default::default()
         };
-        let engine = Arc::new(Engine::new(
-            SqliteStore::open_in_memory().unwrap(),
-            config,
-        ));
+        let engine = Arc::new(Engine::new(SqliteStore::open_in_memory().unwrap(), config));
         let dir = tempfile::tempdir().unwrap();
         let project = engine.register(dir.path(), Some("proj-1")).unwrap();
         for run_id in ["run-1", "run-2"] {
@@ -376,7 +378,9 @@ mod tests {
         let routes = vec![route_cfg("dot-a", vec!["/bin/dot-a", "--send"])];
         let (engine, _dir, pid) = setup_engine(routes.clone());
         let ev = sample_event("run-1:completed", "dot-a", &pid, "run-1");
-        engine.accept_reply_event(&ev, "2026-11-28T12:00:00Z").unwrap();
+        engine
+            .accept_reply_event(&ev, "2026-11-28T12:00:00Z")
+            .unwrap();
 
         let spy = Arc::new(FakeRunner::new(vec![Ok(())]));
         let outbox = Outbox::new(
@@ -417,7 +421,9 @@ mod tests {
         let routes = vec![route_cfg("dot-a", vec!["/bin/dot-a"])];
         let (engine, _dir, pid) = setup_engine(routes.clone());
         let ev = sample_event("run-1:completed", "dot-a", &pid, "run-1");
-        engine.accept_reply_event(&ev, "2026-11-28T12:00:00Z").unwrap();
+        engine
+            .accept_reply_event(&ev, "2026-11-28T12:00:00Z")
+            .unwrap();
 
         let spy = Arc::new(FakeRunner::new(vec![
             Err("e1".into()),
@@ -459,7 +465,9 @@ mod tests {
         let routes = vec![route_cfg("dot-a", vec!["/bin/dot-a"])];
         let (engine, _dir, pid) = setup_engine(routes.clone());
         let ev = sample_event("run-1:completed", "dot-missing", &pid, "run-1");
-        engine.accept_reply_event(&ev, "2026-11-28T12:00:00Z").unwrap();
+        engine
+            .accept_reply_event(&ev, "2026-11-28T12:00:00Z")
+            .unwrap();
 
         let spy = Arc::new(FakeRunner::new(vec![]));
         let outbox = Outbox::new(
@@ -556,6 +564,255 @@ mod tests {
             .await
             .unwrap_err();
         let tail = err.split(": ").nth(1).unwrap_or("");
-        assert!(tail.chars().count() <= 300, "stderr too long: {}", tail.len());
+        assert!(
+            tail.chars().count() <= 300,
+            "stderr too long: {}",
+            tail.len()
+        );
+    }
+
+    fn outbox_with(
+        engine: &Arc<Engine>,
+        routes: Vec<ReplyRouteConfig>,
+        spy: &Arc<FakeRunner>,
+    ) -> Outbox {
+        Outbox::new(
+            engine.clone(),
+            routes,
+            Box::new(SpyRunner { inner: spy.clone() }),
+        )
+    }
+
+    #[tokio::test]
+    async fn restart_never_resends_a_delivered_event_and_keeps_backoff() {
+        let routes = vec![route_cfg("dot-a", vec!["/bin/dot-a"])];
+        let (engine, _dir, pid) = setup_engine(routes.clone());
+        engine
+            .accept_reply_event(
+                &sample_event("run-1:completed", "dot-a", &pid, "run-1"),
+                "2026-11-28T12:00:00Z",
+            )
+            .unwrap();
+        engine
+            .accept_reply_event(
+                &sample_event("run-2:completed", "dot-a", &pid, "run-2"),
+                "2026-11-28T12:00:00Z",
+            )
+            .unwrap();
+
+        let first = Arc::new(FakeRunner::new(vec![Ok(()), Err("down".into())]));
+        outbox_with(&engine, routes.clone(), &first)
+            .tick(ts("2026-11-28T12:00:01Z"))
+            .await;
+        assert_eq!(first.calls.lock().unwrap().len(), 2);
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (1, 1, 0, 0));
+
+        let second = Arc::new(FakeRunner::new(vec![]));
+        let restarted = outbox_with(&engine, routes.clone(), &second);
+        restarted.tick(ts("2026-11-28T12:00:11Z")).await;
+        assert!(second.calls.lock().unwrap().is_empty());
+
+        restarted.tick(ts("2026-11-28T12:00:31Z")).await;
+        {
+            let calls = second.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            let p: serde_json::Value = serde_json::from_slice(&calls[0].stdin).unwrap();
+            assert_eq!(p["event_id"], "run-2:completed");
+        }
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (0, 2, 0, 0));
+
+        let third = Arc::new(FakeRunner::new(vec![]));
+        outbox_with(&engine, routes, &third)
+            .tick(ts("2026-11-28T13:00:00Z"))
+            .await;
+        assert!(third.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replayed_accept_is_delivered_once() {
+        let routes = vec![route_cfg("dot-a", vec!["/bin/dot-a"])];
+        let (engine, _dir, pid) = setup_engine(routes.clone());
+        let ev = sample_event("run-1:completed", "dot-a", &pid, "run-1");
+        assert!(engine
+            .accept_reply_event(&ev, "2026-11-28T12:00:00Z")
+            .unwrap());
+        assert!(!engine
+            .accept_reply_event(&ev, "2026-11-28T12:00:00Z")
+            .unwrap());
+
+        let spy = Arc::new(FakeRunner::new(vec![]));
+        let outbox = outbox_with(&engine, routes, &spy);
+        outbox.tick(ts("2026-11-28T12:00:01Z")).await;
+        assert!(!engine
+            .accept_reply_event(&ev, "2026-11-28T12:00:02Z")
+            .unwrap());
+        outbox.tick(ts("2026-11-28T12:00:03Z")).await;
+        outbox.tick(ts("2026-11-28T12:05:00Z")).await;
+
+        assert_eq!(spy.calls.lock().unwrap().len(), 1);
+        assert_eq!(engine.reply_events_for_run("run-1").unwrap().len(), 1);
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (0, 1, 0, 0));
+    }
+
+    struct ShortTimeoutRunner(Duration);
+
+    #[async_trait::async_trait]
+    impl RouteRunner for ShortTimeoutRunner {
+        async fn run(
+            &self,
+            argv: &[String],
+            stdin: &[u8],
+            _timeout: Duration,
+        ) -> Result<(), String> {
+            CommandRunner.run(argv, stdin, self.0).await
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_counts_as_a_failure_and_kills_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let late = dir.path().join("late");
+        let script = format!("sleep 1; touch '{}'", late.display());
+        let routes = vec![route_cfg("dot-a", vec!["/bin/sh", "-c", &script])];
+        let (engine, _edir, pid) = setup_engine(routes.clone());
+        engine
+            .accept_reply_event(
+                &sample_event("run-1:completed", "dot-a", &pid, "run-1"),
+                "2026-11-28T12:00:00Z",
+            )
+            .unwrap();
+
+        let outbox = Outbox::new(
+            engine.clone(),
+            routes,
+            Box::new(ShortTimeoutRunner(Duration::from_millis(100))),
+        );
+        outbox.tick(ts("2026-11-28T12:00:01Z")).await;
+
+        let rows = engine.reply_events_for_run("run-1").unwrap();
+        assert_eq!(rows[0].state, DeliveryState::Pending);
+        assert_eq!(rows[0].attempts, 1);
+        assert_eq!(rows[0].next_at, "2026-11-28T12:00:31Z");
+        let err = rows[0].last_error.as_deref().unwrap_or("");
+        assert!(err.contains("timed out"), "unexpected err: {err}");
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (1, 0, 0, 0));
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!late.exists(), "timed-out route command kept running");
+    }
+
+    #[tokio::test]
+    async fn dot_a_and_dot_b_fixture_commands_receive_only_their_own_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let a_file = dir.path().join("dot-a.jsonl");
+        let b_file = dir.path().join("dot-b.jsonl");
+        let sink = |path: &std::path::Path| ReplyRouteConfig {
+            id: String::new(),
+            token_sha256: "0".repeat(64),
+            command: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "cat >> \"$1\"; echo >> \"$1\"".into(),
+                "sh".into(),
+                path.to_string_lossy().into_owned(),
+            ],
+        };
+        let routes = vec![
+            ReplyRouteConfig {
+                id: "dot-a".into(),
+                ..sink(&a_file)
+            },
+            ReplyRouteConfig {
+                id: "dot-b".into(),
+                ..sink(&b_file)
+            },
+        ];
+        let (engine, _edir, pid) = setup_engine(routes.clone());
+        for (event_id, route, run) in [
+            ("run-1:completed", "dot-a", "run-1"),
+            ("run-2:completed", "dot-b", "run-2"),
+            ("run-1:needs_input:aaaa", "dot-a", "run-1"),
+        ] {
+            engine
+                .accept_reply_event(
+                    &sample_event(event_id, route, &pid, run),
+                    "2026-11-28T12:00:00Z",
+                )
+                .unwrap();
+        }
+
+        let outbox = Outbox::new(engine.clone(), routes, Box::new(CommandRunner));
+        outbox.tick(ts("2026-11-28T12:00:01Z")).await;
+        outbox.tick(ts("2026-11-28T12:00:03Z")).await;
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (0, 3, 0, 0));
+
+        let read = |path: &std::path::Path| -> Vec<serde_json::Value> {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+        let a = read(&a_file);
+        let b = read(&b_file);
+        let ids = |v: &[serde_json::Value]| -> BTreeSet<String> {
+            v.iter()
+                .map(|p| p["event_id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(a.len(), 2);
+        assert_eq!(b.len(), 1);
+        assert!(a.iter().all(|p| p["route_id"] == "dot-a"));
+        assert!(b.iter().all(|p| p["route_id"] == "dot-b"));
+        assert_eq!(
+            ids(&a),
+            ["run-1:completed", "run-1:needs_input:aaaa"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
+        assert_eq!(
+            ids(&b),
+            ["run-2:completed".to_string()].into_iter().collect()
+        );
+    }
+
+    #[tokio::test]
+    async fn route_removed_between_accept_and_tick_is_route_error_for_good() {
+        let routes = vec![
+            route_cfg("dot-a", vec!["/bin/dot-a"]),
+            route_cfg("dot-b", vec!["/bin/dot-b"]),
+        ];
+        let (engine, _dir, pid) = setup_engine(routes.clone());
+        engine
+            .accept_reply_event(
+                &sample_event("run-1:completed", "dot-a", &pid, "run-1"),
+                "2026-11-28T12:00:00Z",
+            )
+            .unwrap();
+
+        let without_a = vec![route_cfg("dot-b", vec!["/bin/dot-b"])];
+        let spy = Arc::new(FakeRunner::new(vec![]));
+        outbox_with(&engine, without_a, &spy)
+            .tick(ts("2026-11-28T12:00:01Z"))
+            .await;
+
+        assert!(spy.calls.lock().unwrap().is_empty());
+        let rows = engine.reply_events_for_run("run-1").unwrap();
+        assert_eq!(rows[0].state, DeliveryState::RouteError);
+        assert_eq!(rows[0].attempts, 0);
+        assert_eq!(
+            rows[0].last_error.as_deref(),
+            Some("route dot-a is not registered")
+        );
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (0, 0, 0, 1));
+
+        let restored = Arc::new(FakeRunner::new(vec![]));
+        outbox_with(&engine, routes, &restored)
+            .tick(ts("2026-11-28T12:10:00Z"))
+            .await;
+        assert!(restored.calls.lock().unwrap().is_empty());
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (0, 0, 0, 1));
     }
 }
