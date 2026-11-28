@@ -2,12 +2,32 @@ use anyhow::{Context, Result};
 use std::io::Read;
 use std::path::Path;
 
+use waggledance_core::domain::{reply_event_id, ReplyEvent, ReplyKind};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::Engine;
 
 const RECIPIENT: &str = "wd";
+const ROUTE_RECIPIENT: &str = "route";
+const ROUTE_TEXT_LIMIT: usize = 4000;
 const LEADER_KINDS: [&str; 4] = ["result", "question", "progress", "error"];
+const ROUTE_KINDS: [&str; 2] = ["question", "result"];
 const DONE_PARTS: [&str; 4] = ["Done", "Proof", "Left", "Where"];
+
+#[derive(Debug)]
+enum MailOutcome {
+    Wd(i64),
+    Route { event_id: String, accepted: bool },
+}
+
+#[cfg(test)]
+impl MailOutcome {
+    fn seq(self) -> i64 {
+        match self {
+            MailOutcome::Wd(seq) => seq,
+            MailOutcome::Route { .. } => panic!("expected wd seq"),
+        }
+    }
+}
 
 pub fn run(action: crate::cli::MailAction) -> Result<()> {
     match action {
@@ -20,8 +40,15 @@ pub fn run(action: crate::cli::MailAction) -> Result<()> {
             let body = read_body(body_file.as_deref())?;
             let engine = crate::runtime::build_engine()?;
             match send(&engine, &to, &corr, &kind, &body, &now_rfc3339())? {
-                Ok(seq) => {
+                Ok(MailOutcome::Wd(seq)) => {
                     println!("{}", serde_json::json!({ "seq": seq }));
+                    Ok(())
+                }
+                Ok(MailOutcome::Route { event_id, accepted }) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "event_id": event_id, "accepted": accepted })
+                    );
                     Ok(())
                 }
                 Err(problems) => {
@@ -50,6 +77,13 @@ fn read_body(file: Option<&Path>) -> Result<String> {
     }
 }
 
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((idx, _)) => text[..idx].to_string(),
+        None => text.to_string(),
+    }
+}
+
 fn send(
     engine: &Engine,
     to: &str,
@@ -57,11 +91,61 @@ fn send(
     kind: &str,
     body: &str,
     now: &str,
-) -> Result<Result<i64, Vec<String>>> {
+) -> Result<Result<MailOutcome, Vec<String>>> {
     let mut problems = Vec::new();
+    if to == ROUTE_RECIPIENT {
+        if !ROUTE_KINDS.contains(&kind) {
+            problems.push(format!(
+                "kind `{kind}` is not accepted for --to route; accepted kinds: {}",
+                ROUTE_KINDS.join(", ")
+            ));
+        }
+        let run = engine.get_run(corr)?;
+        let route_id = match run.as_ref() {
+            Some(_) => engine.run_reply_route(corr)?,
+            None => None,
+        };
+        if route_id.is_none() {
+            problems.push(format!("run {corr} has no reply route"));
+        }
+        if body.trim().is_empty() {
+            problems.push("the body is empty".to_string());
+        } else if kind == "result" {
+            let missing = missing_parts(body);
+            if !missing.is_empty() {
+                problems.push(format!(
+                    "the result body is missing the done-report parts: {}",
+                    missing.join(", ")
+                ));
+            }
+        }
+        return match (run, route_id) {
+            (Some(run), Some(route_id)) if problems.is_empty() => {
+                let (reply_kind, status, discriminator) = match kind {
+                    "question" => (ReplyKind::NeedsInput, "working", Some(body)),
+                    _ => (ReplyKind::Completed, "done", None),
+                };
+                let event_id = reply_event_id(corr, reply_kind, discriminator);
+                let event = ReplyEvent {
+                    event_id: event_id.clone(),
+                    route_id,
+                    project_id: run.project_id,
+                    run_id: corr.to_string(),
+                    kind: reply_kind,
+                    status: status.to_string(),
+                    text: truncate_chars(body, ROUTE_TEXT_LIMIT),
+                    created_at: now.to_string(),
+                };
+                let accepted = engine.accept_reply_event(&event, now)?;
+                Ok(Ok(MailOutcome::Route { event_id, accepted }))
+            }
+            _ => Ok(Err(problems)),
+        };
+    }
+
     if to != RECIPIENT {
         problems.push(format!(
-            "recipient `{to}` is not accepted; the only recipient is {RECIPIENT}"
+            "recipient `{to}` is not accepted; accepted recipients: {RECIPIENT}, {ROUTE_RECIPIENT}"
         ));
     }
     if !LEADER_KINDS.contains(&kind) {
@@ -94,7 +178,7 @@ fn send(
                     engine.release_hold(&leader)?;
                 }
             }
-            Ok(Ok(seq))
+            Ok(Ok(MailOutcome::Wd(seq)))
         }
         _ => Ok(Err(problems)),
     }
@@ -187,7 +271,7 @@ mod tests {
             .unwrap();
     }
 
-    fn refused(out: Result<Result<i64, Vec<String>>>) -> String {
+    fn refused<T: std::fmt::Debug>(out: Result<Result<T, Vec<String>>>) -> String {
         out.unwrap().expect_err("mail should be refused").join("\n")
     }
 
@@ -195,7 +279,10 @@ mod tests {
     fn a_valid_result_inserts_one_row_and_returns_its_seq() {
         let e = engine();
         run_at(&e, "r1", "proj-1", "c-7", NOW);
-        let seq = send(&e, "wd", "c-7", "result", FULL, NOW).unwrap().unwrap();
+        let seq = send(&e, "wd", "c-7", "result", FULL, NOW)
+            .unwrap()
+            .unwrap()
+            .seq();
         let msg = e.next_inbox_message("wd").unwrap().unwrap();
         assert_eq!(msg.seq, seq);
         assert_eq!(msg.project_id, "proj-1");
@@ -219,7 +306,7 @@ mod tests {
             ("error", "2026-10-22T10:03:00Z"),
             ("result", "2026-10-22T10:04:00Z"),
         ] {
-            send(&e, "wd", "c-7", kind, FULL, at).unwrap().unwrap();
+            send(&e, "wd", "c-7", kind, FULL, at).unwrap().unwrap().seq();
             let t = e.get_task("c-7").unwrap().unwrap();
             assert_eq!(t.last_mail_at.as_deref(), Some(at), "{kind}");
             assert_eq!(t.changed_at, at, "{kind}");
@@ -236,9 +323,13 @@ mod tests {
         e.set_hold("lead-2", "other", Some(30), NOW).unwrap();
         send(&e, "wd", "c-7", "progress", FULL, NOW)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .seq();
         assert!(e.live_hold("lead-1", NOW).unwrap().is_some());
-        send(&e, "wd", "c-7", "result", FULL, NOW).unwrap().unwrap();
+        send(&e, "wd", "c-7", "result", FULL, NOW)
+            .unwrap()
+            .unwrap()
+            .seq();
         assert!(e.live_hold("lead-1", NOW).unwrap().is_none());
         assert!(e.live_hold("lead-2", NOW).unwrap().is_some());
     }
@@ -313,10 +404,78 @@ mod tests {
         run_at(&e, "r3", "proj-1", "c-77", "2026-10-22T09:45:00Z");
         send(&e, "wd", "c-7", "progress", "half way", NOW)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .seq();
         assert_eq!(
             e.next_inbox_message("wd").unwrap().unwrap().project_id,
             "proj-2"
         );
+    }
+
+    #[test]
+    fn route_mail_on_unrouted_run_is_refused() {
+        let e = engine();
+        run_at(&e, "r-plain", "proj-1", "c-plain", NOW);
+        let why = refused(send(&e, "route", "r-plain", "question", "which db?", NOW));
+        assert!(why.contains("run r-plain has no reply route"), "{why}");
+        let why_missing = refused(send(&e, "route", "r-missing", "question", "hi", NOW));
+        assert!(
+            why_missing.contains("run r-missing has no reply route"),
+            "{why_missing}"
+        );
+    }
+
+    #[test]
+    fn route_mail_question_and_result_accept_events_and_replay_is_false() {
+        let e = engine();
+        run_at(&e, "r-routed", "proj-1", "c-routed", NOW);
+        let route_a = waggledance_core::domain::RouteId::parse("dot-a").unwrap();
+        assert!(e.set_run_reply_route("r-routed", &route_a).unwrap());
+
+        let q = send(&e, "route", "r-routed", "question", "which port?", NOW)
+            .unwrap()
+            .unwrap();
+        match q {
+            MailOutcome::Route { event_id, accepted } => {
+                assert!(event_id.starts_with("r-routed:needs_input:"));
+                assert!(accepted);
+            }
+            MailOutcome::Wd(_) => panic!("expected route outcome"),
+        }
+
+        let r1 = send(&e, "route", "r-routed", "result", FULL, NOW)
+            .unwrap()
+            .unwrap();
+        match r1 {
+            MailOutcome::Route { event_id, accepted } => {
+                assert_eq!(event_id, "r-routed:completed");
+                assert!(accepted);
+            }
+            MailOutcome::Wd(_) => panic!("expected route outcome"),
+        }
+
+        let r2 = send(&e, "route", "r-routed", "result", FULL, NOW)
+            .unwrap()
+            .unwrap();
+        match r2 {
+            MailOutcome::Route { event_id, accepted } => {
+                assert_eq!(event_id, "r-routed:completed");
+                assert!(!accepted);
+            }
+            MailOutcome::Wd(_) => panic!("expected route outcome"),
+        }
+
+        let events = e.reply_events_for_run("r-routed").unwrap();
+        assert_eq!(events.len(), 2);
+        let needs_input = events
+            .iter()
+            .find(|ev| ev.event.kind == ReplyKind::NeedsInput)
+            .unwrap();
+        assert_eq!(needs_input.event.status, "working");
+        let completed = events
+            .iter()
+            .find(|ev| ev.event.kind == ReplyKind::Completed)
+            .unwrap();
+        assert_eq!(completed.event.status, "done");
     }
 }

@@ -287,6 +287,22 @@ pub fn wd_corr(task: &str) -> Option<&str> {
         .strip_suffix(" from wd.")
 }
 
+pub fn route_task(run_id: &str, task: &str) -> String {
+    format!(
+        "Task waggledance run {run_id} reports back to the conversation that asked for it.\n\n\
+         When you need the owner's input, run `waggledance mail send --to route --corr {run_id} --kind question` with the question on stdin.\n\
+         When done, run `waggledance mail send --to route --corr {run_id} --kind result` with the body on stdin, carrying four parts: `Done:`, `Proof:`, `Left:`, `Where:`.\n\
+         Never paste transcripts or secrets.\n\n{task}"
+    )
+}
+
+pub fn route_run_id(task: &str) -> Option<&str> {
+    task.lines()
+        .next()?
+        .strip_prefix("Task waggledance run ")?
+        .strip_suffix(" reports back to the conversation that asked for it.")
+}
+
 pub const STEER_MARKER: &str = "[waggledance steer] Context only, not new work: do not build \
                                 it, claim cells for it, or reply with a plan.";
 
@@ -338,13 +354,15 @@ pub fn task_body(task: &str) -> &str {
     let task = task
         .strip_suffix(&format!("\n\n{HOLD_LINE}"))
         .unwrap_or(task);
-    match wd_corr(task) {
-        Some(corr) => {
-            let preamble = wd_task(corr, "");
-            task.strip_prefix(preamble.as_str()).unwrap_or(task)
-        }
-        None => task,
+    if let Some(corr) = wd_corr(task) {
+        let preamble = wd_task(corr, "");
+        return task.strip_prefix(preamble.as_str()).unwrap_or(task);
     }
+    if let Some(run_id) = route_run_id(task) {
+        let preamble = route_task(run_id, "");
+        return task.strip_prefix(preamble.as_str()).unwrap_or(task);
+    }
+    task
 }
 
 pub fn is_steer(task: &str) -> bool {
@@ -2058,6 +2076,28 @@ mod tests {
             labelled(leaders_args("proj-1"), WD_LABEL)[6..],
             ["--label", "waggledance.via=wd", "--json"]
         );
+    }
+
+    #[test]
+    fn route_task_carries_run_id_and_mail_instructions() {
+        let task = route_task("run-42", "check tests");
+        assert!(
+            task.starts_with(
+                "Task waggledance run run-42 reports back to the conversation that asked for it.\n\n"
+            ),
+            "{task}"
+        );
+        assert!(
+            task.contains("waggledance mail send --to route --corr run-42 --kind question"),
+            "{task}"
+        );
+        assert!(
+            task.contains("waggledance mail send --to route --corr run-42 --kind result"),
+            "{task}"
+        );
+        assert!(task.contains("Never paste transcripts or secrets."), "{task}");
+        assert!(task.ends_with("\n\ncheck tests"), "{task}");
+        assert_eq!(task_body(&task), "check tests");
     }
 
     #[test]

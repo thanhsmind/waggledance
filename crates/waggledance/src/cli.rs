@@ -71,7 +71,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    #[command(about = "Send one message to wd's inbox (leaders use this to report back).")]
+    #[command(about = "Send one message to wd's inbox or a reply route (leaders use this to report back).")]
     Mail {
         #[command(subcommand)]
         action: MailAction,
@@ -297,7 +297,7 @@ pub enum TaskVerb {
 
 #[derive(Subcommand)]
 pub enum MailAction {
-    #[command(about = "Queue one message for wd; the body is read from --body-file or stdin.")]
+    #[command(about = "Queue one message for wd or a reply route; the body is read from --body-file or stdin.")]
     Send {
         #[arg(long)]
         to: String,
