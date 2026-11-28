@@ -41,6 +41,8 @@ at wd's main session: what wd writes on Telegram is wd's own turn.
 The corr is the task id `t-<6 hex>` that `handoff` mints when none is given. It is the
 dispatch `request_id`, so a retried hand-off returns the same run.
 
+Runs handed in with a `WAGGLEDANCE_ROUTE_TOKEN` bypass the `wd` inbox and wake path entirely; see [origin-reply-routes](origin-reply-routes.md).
+
 ## Hand-off and leaders
 
 `handle_dispatch` stores the caller `openclaw:wd` when `PASEO_AGENT_ID` is empty and

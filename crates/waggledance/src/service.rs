@@ -208,13 +208,8 @@ MainPID=4242
 Environment=FOO=bar HOME=/home/alice
 RestartPreventExitStatus=75
 ";
-        let unit = resolve_managed(
-            "waggledance.service".into(),
-            show,
-            "/home/alice",
-            None,
-        )
-        .expect("should be managed");
+        let unit = resolve_managed("waggledance.service".into(), show, "/home/alice", None)
+            .expect("should be managed");
         assert_eq!(unit.name, "waggledance.service");
         assert_eq!(unit.main_pid, 4242);
         assert!(unit.prevents_75);
@@ -283,13 +278,8 @@ MainPID=99
 Environment=\"HOME=/tmp/my home\" OTHER=1
 RestartPreventExitStatus=
 ";
-        let unit = resolve_managed(
-            "waggledance.service".into(),
-            show,
-            "/tmp/my home",
-            None,
-        )
-        .expect("should parse quoted HOME");
+        let unit = resolve_managed("waggledance.service".into(), show, "/tmp/my home", None)
+            .expect("should parse quoted HOME");
         assert!(!unit.prevents_75);
     }
 
@@ -301,13 +291,8 @@ MainPID=10
 Environment=HOME=/home/alice
 RestartPreventExitStatus=1 2 750
 ";
-        let unit = resolve_managed(
-            "waggledance.service".into(),
-            show,
-            "/home/alice",
-            None,
-        )
-        .unwrap();
+        let unit =
+            resolve_managed("waggledance.service".into(), show, "/home/alice", None).unwrap();
         assert!(!unit.prevents_75);
     }
 
@@ -318,13 +303,9 @@ MainPID=4242
 Environment=HOME=/home/alice
 RestartPreventExitStatus=75
 ";
-        assert!(resolve_managed(
-            "waggledance.service".into(),
-            show,
-            "/home/alice",
-            None,
-        )
-        .is_none());
+        assert!(
+            resolve_managed("waggledance.service".into(), show, "/home/alice", None,).is_none()
+        );
     }
 
     #[test]
@@ -335,13 +316,8 @@ MainPID=0
 Environment=HOME=/home/alice
 RestartPreventExitStatus=75
 ";
-        let unit = resolve_managed(
-            "waggledance.service".into(),
-            show,
-            "/home/alice",
-            None,
-        )
-        .expect("loaded unit with MainPID=0 should still be managed");
+        let unit = resolve_managed("waggledance.service".into(), show, "/home/alice", None)
+            .expect("loaded unit with MainPID=0 should still be managed");
         assert_eq!(unit.name, "waggledance.service");
         assert_eq!(unit.main_pid, 0);
         assert!(unit.prevents_75);

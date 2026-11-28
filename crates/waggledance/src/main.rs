@@ -17,6 +17,7 @@ mod orchestrate;
 mod panes;
 mod paseo;
 mod reaper;
+mod reply;
 mod runtime;
 mod service;
 mod setup;
@@ -101,6 +102,7 @@ pub struct TerminalBackground {
     notify_store: delivery::NotifySlot,
     delivery: Mutex<Option<JoinHandle<()>>>,
     wake: Mutex<Option<JoinHandle<()>>>,
+    reply: Mutex<Option<JoinHandle<()>>>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
     sweep: Mutex<Option<JoinHandle<()>>>,
     intake: Mutex<Option<JoinHandle<()>>>,
@@ -246,6 +248,7 @@ impl TerminalBackground {
                 .filter(|e| paseo::paseo_available(&e.config.paseo)),
         );
         self.reconcile_wake(engine.clone().filter(|e| wake::enabled(e)));
+        self.reconcile_reply(engine.clone().filter(|e| reply::enabled(e)));
         self.reconcile_heartbeat(
             engine
                 .clone()
@@ -356,6 +359,25 @@ impl TerminalBackground {
     #[cfg(test)]
     fn wake_running(&self) -> bool {
         self.wake.lock().unwrap().is_some()
+    }
+
+    fn reconcile_reply(&self, engine: Option<Arc<waggledance_core::Engine>>) {
+        let mut slot = self.reply.lock().unwrap();
+        match (engine, slot.take()) {
+            (Some(_), Some(running)) => *slot = Some(running),
+            (Some(engine), None) => {
+                let routes = engine.config.reply_routes.clone();
+                let task = reply::Outbox::new(engine, routes, Box::new(reply::CommandRunner));
+                *slot = Some(tokio::spawn(task.run()));
+            }
+            (None, Some(running)) => running.abort(),
+            (None, None) => {}
+        }
+    }
+
+    #[cfg(test)]
+    fn reply_running(&self) -> bool {
+        self.reply.lock().unwrap().is_some()
     }
 
     fn reconcile_heartbeat(&self, engine: Option<Arc<waggledance_core::Engine>>) {
@@ -1288,6 +1310,49 @@ mod terminal_background_tests {
             Some(engine()),
         );
         assert!(!bg.wake_running(), "no agent_id stops the wake");
+    }
+
+    #[tokio::test]
+    async fn reply_routes_or_pending_deliveries_start_the_reply_outbox() {
+        let bg = TerminalBackground::new();
+        let fake = Arc::new(FakeHerdr::new());
+        let mut config = waggledance_core::Config::default();
+        config.paseo.enabled = Some(false);
+        config
+            .reply_routes
+            .push(waggledance_core::config::ReplyRouteConfig {
+                id: "dot-a".into(),
+                token_sha256: "0".repeat(64),
+                command: vec!["/bin/true".into()],
+            });
+        let routed_engine = Arc::new(waggledance_core::Engine::new(
+            waggledance_core::SqliteStore::open_in_memory().unwrap(),
+            config,
+        ));
+
+        bg.reconcile(
+            &TerminalConfig::default(),
+            fake.clone(),
+            store(),
+            None,
+            Some(routed_engine),
+        );
+        assert!(
+            bg.reply_running(),
+            "registered reply route starts the outbox"
+        );
+
+        bg.reconcile(
+            &TerminalConfig::default(),
+            fake,
+            store(),
+            None,
+            Some(engine()),
+        );
+        assert!(
+            !bg.reply_running(),
+            "no reply routes and no pending deliveries stops the outbox"
+        );
     }
 
     #[tokio::test]

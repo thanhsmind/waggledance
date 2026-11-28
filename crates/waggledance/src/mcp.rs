@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use waggledance_core::bee;
-use waggledance_core::config::{registry_db_path, resolve_data_dir};
-use waggledance_core::domain::{LeaderRuntime, Project, Run, TaskOrigin};
+use waggledance_core::config::{registry_db_path, resolve_data_dir, ReplyRouteConfig};
+use waggledance_core::domain::{LeaderRuntime, Project, RouteId, Run, TaskOrigin};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
 use waggledance_core::{Config, Engine, SqliteStore};
@@ -1346,11 +1346,20 @@ fn handle_dispatch(
             Err(e) => return tool_error(id, &format!("request lookup failed: {e}")),
         }
     }
+    let route_token = std::env::var("WAGGLEDANCE_ROUTE_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty());
     if leader {
         let caller = dispatch_caller(
             std::env::var("PASEO_AGENT_ID").ok(),
             std::env::var("WAGGLEDANCE_CALLER").ok(),
         );
+        if caller.as_deref() == Some(paseo::WD_CALLER) && route_token.is_some() {
+            return tool_error(
+                id,
+                "a wd caller cannot also carry a reply route: one return path per run",
+            );
+        }
         let origin = match hand_off_origin(
             request_id,
             caller.as_deref(),
@@ -1369,6 +1378,11 @@ fn handle_dispatch(
             Ok(follow) => follow,
             Err(refusal) => return tool_error(id, &refusal),
         };
+        let reply_route =
+            match dispatch_route(&engine.config.reply_routes, route_token, follow.reply_route) {
+                Ok(route) => route,
+                Err(refusal) => return tool_error(id, &refusal),
+            };
         return dispatch_to_leader(
             id,
             engine,
@@ -1382,10 +1396,14 @@ fn handle_dispatch(
                 steer,
                 note: follow.warning,
                 origin,
+                reply_route: reply_route.as_ref(),
                 runtime,
             },
             &resolve_data_dir(None),
         );
+    }
+    if route_token.is_some() {
+        return tool_error(id, "reply routes go only with \"leader\": true");
     }
     if !engine.config.terminal.enabled {
         return tool_error(
@@ -1538,6 +1556,26 @@ fn optional_runtime_field(args: &Value, field: &str) -> Result<Option<String>, S
     }
 }
 
+fn dispatch_route(
+    routes: &[ReplyRouteConfig],
+    token: Option<String>,
+    inherited: Option<String>,
+) -> std::result::Result<Option<RouteId>, String> {
+    match (token, inherited) {
+        (None, None) => Ok(None),
+        (None, Some(route)) => RouteId::parse(&route).map(Some),
+        (Some(token), inherited) => {
+            let resolved = waggledance_core::domain::route_for_token(routes, &token)?;
+            if let Some(inh) = inherited {
+                if resolved.as_str() != inh {
+                    return Err("a follow-up keeps its original reply route".to_string());
+                }
+            }
+            Ok(Some(resolved))
+        }
+    }
+}
+
 struct LeaderRequest<'a> {
     request_id: Option<&'a str>,
     caller: Option<&'a str>,
@@ -1546,6 +1584,7 @@ struct LeaderRequest<'a> {
     steer: bool,
     note: Option<String>,
     origin: Option<TaskOrigin>,
+    reply_route: Option<&'a RouteId>,
     runtime: LeaderRuntime,
 }
 
@@ -1553,6 +1592,7 @@ struct ResolvedFollowUp {
     follow_up_of: Option<String>,
     handoff: bool,
     warning: Option<String>,
+    reply_route: Option<String>,
 }
 
 fn resolve_follow_up(
@@ -1564,10 +1604,14 @@ fn resolve_follow_up(
 ) -> Result<ResolvedFollowUp, String> {
     if let Some(of) = follow_up_of {
         let run = follow_up_target(engine, project, of)?;
+        let reply_route = engine
+            .run_reply_route(&run.id)
+            .map_err(|e| format!("reply route lookup failed: {e}"))?;
         return Ok(ResolvedFollowUp {
             follow_up_of: Some(run.id),
             handoff: handoff == Some(true),
             warning: None,
+            reply_route,
         });
     }
     let leading = match (handoff, caller) {
@@ -1584,14 +1628,20 @@ fn resolve_follow_up(
         }
     };
     match leading {
-        Some((caller, run_id)) => Ok(ResolvedFollowUp {
-            warning: Some(format!(
-                "leader {caller} dispatched a new leader without follow_up_of; treated as a \
-                 handoff of run {run_id} — pass follow_up_of with handoff: true"
-            )),
-            follow_up_of: Some(run_id),
-            handoff: true,
-        }),
+        Some((caller, run_id)) => {
+            let reply_route = engine
+                .run_reply_route(&run_id)
+                .map_err(|e| format!("reply route lookup failed: {e}"))?;
+            Ok(ResolvedFollowUp {
+                warning: Some(format!(
+                    "leader {caller} dispatched a new leader without follow_up_of; treated as a \
+                     handoff of run {run_id} — pass follow_up_of with handoff: true"
+                )),
+                follow_up_of: Some(run_id),
+                handoff: true,
+                reply_route,
+            })
+        }
         None if handoff == Some(true) => Err(
             "\"handoff\": true needs \"follow_up_of\" — name the run whose family the new \
              leader takes over"
@@ -1601,6 +1651,7 @@ fn resolve_follow_up(
             follow_up_of: None,
             handoff: false,
             warning: None,
+            reply_route: None,
         }),
     }
 }
@@ -1621,6 +1672,7 @@ fn dispatch_to_leader(
         steer,
         note,
         origin,
+        reply_route,
         runtime,
     } = request;
     let steered;
@@ -1639,12 +1691,13 @@ fn dispatch_to_leader(
     }
     let now = now_rfc3339();
     let run_id = format!("run-{:016x}", rand::random::<u64>());
-    let task = match caller == Some(paseo::WD_CALLER) {
-        true => {
-            let corr = request_id.unwrap_or(&run_id);
-            paseo::wd_task(corr.split_once(':').map_or(corr, |(c, _)| c), task)
-        }
-        false => task.to_string(),
+    let task = if caller == Some(paseo::WD_CALLER) {
+        let corr = request_id.unwrap_or(&run_id);
+        paseo::wd_task(corr.split_once(':').map_or(corr, |(c, _)| c), task)
+    } else if reply_route.is_some() {
+        paseo::route_task(&run_id, task)
+    } else {
+        task.to_string()
     };
     let run = Run {
         id: run_id,
@@ -1658,23 +1711,22 @@ fn dispatch_to_leader(
         created_at: now.clone(),
         updated_at: now,
     };
-    let stored = match engine.insert_leader_run(
-        &run,
-        request_id,
-        caller,
-        follow_up_of,
-        handoff,
-        &runtime,
-    ) {
-        Ok(stored) => stored,
-        Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
-    };
+    let stored =
+        match engine.insert_leader_run(&run, request_id, caller, follow_up_of, handoff, &runtime) {
+            Ok(stored) => stored,
+            Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
+        };
     if stored != run.id {
         return match engine.get_run(&stored) {
             Ok(Some(existing)) => duplicate(id, &existing),
             Ok(None) => tool_error(id, &format!("run {stored} vanished")),
             Err(e) => tool_error(id, &format!("run lookup failed: {e}")),
         };
+    }
+    if let Some(route) = reply_route {
+        if let Err(e) = engine.set_run_reply_route(&run.id, route) {
+            return tool_error(id, &format!("reply route persistence failed: {e}"));
+        }
     }
     let mut warnings: Vec<String> = if delivery_paused(data_dir) {
         vec![DELIVERY_PAUSED.to_string()]
@@ -1788,6 +1840,18 @@ async fn task_action(
         Err(e) => return tool_error(id, &format!("project lookup failed: {e}")),
     };
     if !prefix.is_empty() {
+        let inherited_route = match engine.run_by_request(&project.id, corr) {
+            Ok(Some(parent)) => match engine.run_reply_route(&parent.id) {
+                Ok(Some(raw)) => match RouteId::parse(&raw) {
+                    Ok(route) => Some(route),
+                    Err(e) => return tool_error(id, &format!("invalid stored reply route: {e}")),
+                },
+                Ok(None) => None,
+                Err(e) => return tool_error(id, &format!("reply route lookup failed: {e}")),
+            },
+            Ok(None) => None,
+            Err(e) => return tool_error(id, &format!("request lookup failed: {e}")),
+        };
         let body = format!("{prefix}\n{}", text.unwrap_or_default());
         for n in 1.. {
             let resp = dispatch_to_leader(
@@ -1803,6 +1867,7 @@ async fn task_action(
                     steer: false,
                     note: None,
                     origin: None,
+                    reply_route: inherited_route.as_ref(),
                     runtime: LeaderRuntime::default(),
                 },
                 data_dir,
@@ -3645,6 +3710,7 @@ mod tests {
                 steer: false,
                 note: None,
                 origin: None,
+                reply_route: None,
                 runtime: LeaderRuntime::default(),
             },
             data_dir,
@@ -3969,9 +4035,15 @@ mod tests {
                 handoff_args(&project, json!({ field: "   " })),
                 json!({ "project": project.id, "task": "go", "preset": "p", field: "x" }),
                 json!({ "project": project.id, "task": "go", "pane_id": "pane-1", field: "x" }),
-                handoff_args(&project, json!({ "follow_up_of": first_id, "steer": true, field: "x" })),
+                handoff_args(
+                    &project,
+                    json!({ "follow_up_of": first_id, "steer": true, field: "x" }),
+                ),
                 handoff_args(&project, json!({ "follow_up_of": first_id, field: "x" })),
-                handoff_args(&project, json!({ "follow_up_of": first_id, "handoff": false, field: "x" })),
+                handoff_args(
+                    &project,
+                    json!({ "follow_up_of": first_id, "handoff": false, field: "x" }),
+                ),
             ] {
                 let resp = call_tool(&engine, "waggledance_dispatch", args);
                 assert_eq!(resp["result"]["isError"], true, "{field}: {resp}");
@@ -4017,7 +4089,10 @@ mod tests {
                 }),
             ),
         );
-        assert!(handoff_resp["result"]["isError"].is_null(), "{handoff_resp}");
+        assert!(
+            handoff_resp["result"]["isError"].is_null(),
+            "{handoff_resp}"
+        );
         let handoff_id = handoff_resp["result"]["structuredContent"]["run_id"]
             .as_str()
             .unwrap();
@@ -4252,6 +4327,7 @@ mod tests {
                 steer: false,
                 note: None,
                 origin: None,
+                reply_route: None,
                 runtime: LeaderRuntime::default(),
             },
             &data_dir,
@@ -4310,6 +4386,7 @@ mod tests {
                     steer: false,
                     note: None,
                     origin,
+                    reply_route: None,
                     runtime: LeaderRuntime::default(),
                 },
                 &data_dir,
@@ -4337,6 +4414,7 @@ mod tests {
                     steer: false,
                     note: None,
                     origin,
+                    reply_route: None,
                     runtime: LeaderRuntime::default(),
                 },
                 &data_dir,
@@ -4373,6 +4451,7 @@ mod tests {
                     steer: false,
                     note: None,
                     origin: None,
+                    reply_route: None,
                     runtime: LeaderRuntime::default(),
                 },
                 &data_dir,
@@ -4816,5 +4895,331 @@ mod tests {
         );
         assert!(text_of(&resp).contains("unknown task t-x"), "{resp}");
         std::fs::remove_dir_all(&pa.root_path).ok();
+    }
+
+    const TOK_A_SHA256: &str = "4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe";
+    const TOK_B_SHA256: &str = "efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773";
+
+    #[test]
+    fn dispatch_route_table_covers_none_inherited_match_mismatch_and_unknown() {
+        let routes = vec![
+            ReplyRouteConfig {
+                id: "dot-a".into(),
+                token_sha256: TOK_A_SHA256.into(),
+                command: vec!["/bin/true".into()],
+            },
+            ReplyRouteConfig {
+                id: "dot-b".into(),
+                token_sha256: TOK_B_SHA256.into(),
+                command: vec!["/bin/true".into()],
+            },
+        ];
+        assert_eq!(dispatch_route(&routes, None, None), Ok(None));
+        assert_eq!(
+            dispatch_route(&routes, None, Some("dot-a".into()))
+                .unwrap()
+                .map(|r| r.as_str().to_string()),
+            Some("dot-a".to_string())
+        );
+        assert_eq!(
+            dispatch_route(&routes, Some("tok-a".into()), Some("dot-a".into()))
+                .unwrap()
+                .map(|r| r.as_str().to_string()),
+            Some("dot-a".to_string())
+        );
+        assert_eq!(
+            dispatch_route(&routes, Some("tok-b".into()), Some("dot-a".into())),
+            Err("a follow-up keeps its original reply route".to_string())
+        );
+        assert!(dispatch_route(&routes, Some("bogus".into()), None).is_err());
+    }
+
+    #[test]
+    fn routed_and_unrouted_leader_dispatches_and_follow_ups_persist_route() {
+        let (mut engine, project, data_dir) = leader_engine("route-persist", true, true, true);
+        beat(&data_dir, 0);
+        engine.config.reply_routes = vec![
+            ReplyRouteConfig {
+                id: "dot-a".into(),
+                token_sha256: TOK_A_SHA256.into(),
+                command: vec!["/bin/true".into()],
+            },
+            ReplyRouteConfig {
+                id: "dot-b".into(),
+                token_sha256: TOK_B_SHA256.into(),
+                command: vec!["/bin/true".into()],
+            },
+        ];
+        let route_a = RouteId::parse("dot-a").unwrap();
+
+        let routed = dispatch_to_leader(
+            Some(json!(1)),
+            &engine,
+            &project,
+            "check status",
+            LeaderRequest {
+                request_id: Some("req-a"),
+                caller: None,
+                follow_up_of: None,
+                handoff: false,
+                steer: false,
+                note: None,
+                origin: None,
+                reply_route: Some(&route_a),
+                runtime: LeaderRuntime::default(),
+            },
+            &data_dir,
+        );
+        let run_a = routed["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            engine.run_reply_route(&run_a).unwrap().as_deref(),
+            Some("dot-a")
+        );
+        let stored_a = engine.get_run(&run_a).unwrap().unwrap();
+        assert_eq!(stored_a.task, paseo::route_task(&run_a, "check status"));
+
+        let unrouted = dispatch_to_leader(
+            Some(json!(2)),
+            &engine,
+            &project,
+            "plain task",
+            LeaderRequest {
+                request_id: Some("req-plain"),
+                caller: None,
+                follow_up_of: None,
+                handoff: false,
+                steer: false,
+                note: None,
+                origin: None,
+                reply_route: None,
+                runtime: LeaderRuntime::default(),
+            },
+            &data_dir,
+        );
+        let run_plain = unrouted["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(engine.run_reply_route(run_plain).unwrap(), None);
+
+        let follow = resolve_follow_up(&engine, &project, Some(&run_a), None, None).unwrap();
+        assert_eq!(follow.reply_route.as_deref(), Some("dot-a"));
+        let inherited =
+            dispatch_route(&engine.config.reply_routes, None, follow.reply_route).unwrap();
+        let followed = dispatch_to_leader(
+            Some(json!(3)),
+            &engine,
+            &project,
+            "follow up",
+            LeaderRequest {
+                request_id: None,
+                caller: None,
+                follow_up_of: follow.follow_up_of.as_deref(),
+                handoff: follow.handoff,
+                steer: false,
+                note: follow.warning,
+                origin: None,
+                reply_route: inherited.as_ref(),
+                runtime: LeaderRuntime::default(),
+            },
+            &data_dir,
+        );
+        let run_follow = followed["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            engine.run_reply_route(run_follow).unwrap().as_deref(),
+            Some("dot-a")
+        );
+
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    const ROUTE_CHILD_MARKER: &str = "WAGGLEDANCE_TEST_ROUTE_INGRESS_CHILD";
+    const ROUTE_ENV: [&str; 5] = [
+        "WAGGLEDANCE_ROUTE_TOKEN",
+        "WAGGLEDANCE_CALLER",
+        "WAGGLEDANCE_ORIGIN",
+        "PASEO_AGENT_ID",
+        ROUTE_CHILD_MARKER,
+    ];
+
+    #[test]
+    fn route_token_ingress_runs_in_a_child_with_its_own_env() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        for key in ROUTE_ENV {
+            cmd.env_remove(key);
+        }
+        let out = cmd
+            .env("HOME", home.path())
+            .env(ROUTE_CHILD_MARKER, "1")
+            .args([
+                "--exact",
+                "mcp::tests::route_token_ingress_child",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}\n{stderr}");
+    }
+
+    fn set_route_env(pairs: &[(&str, &str)]) {
+        for key in ROUTE_ENV.iter().filter(|k| **k != ROUTE_CHILD_MARKER) {
+            std::env::remove_var(key);
+        }
+        for (key, value) in pairs {
+            std::env::set_var(key, value);
+        }
+    }
+
+    fn dispatched_run(resp: &Value) -> String {
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        resp["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no run_id: {resp}"))
+            .to_string()
+    }
+
+    #[test]
+    #[ignore]
+    fn route_token_ingress_child() {
+        if std::env::var(ROUTE_CHILD_MARKER).as_deref() != Ok("1") {
+            return;
+        }
+        let (mut engine, project, _) = leader_engine("route-ingress", true, true, true);
+        engine.config.reply_routes = vec![
+            ReplyRouteConfig {
+                id: "dot-a".into(),
+                token_sha256: TOK_A_SHA256.into(),
+                command: vec!["/bin/true".into()],
+            },
+            ReplyRouteConfig {
+                id: "dot-b".into(),
+                token_sha256: TOK_B_SHA256.into(),
+                command: vec!["/bin/true".into()],
+            },
+        ];
+        let runs = |engine: &Engine| engine.list_runs(&project.id, 100).unwrap().len();
+        let leader = |task: &str, request_id: &str| json!({ "project": project.id, "task": task, "leader": true, "request_id": request_id });
+
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "tok-a")]);
+        let run_a = dispatched_run(&call_tool(
+            &engine,
+            "waggledance_dispatch",
+            leader("a", "req-a"),
+        ));
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "tok-b")]);
+        let run_b = dispatched_run(&call_tool(
+            &engine,
+            "waggledance_dispatch",
+            leader("b", "req-b"),
+        ));
+        assert_eq!(
+            engine.run_reply_route(&run_a).unwrap().as_deref(),
+            Some("dot-a")
+        );
+        assert_eq!(
+            engine.run_reply_route(&run_b).unwrap().as_deref(),
+            Some("dot-b")
+        );
+        assert_eq!(
+            engine.get_run(&run_a).unwrap().unwrap().task,
+            paseo::route_task(&run_a, "a")
+        );
+
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "tok-b")]);
+        let before = runs(&engine);
+        let refused = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({ "project": project.id, "task": "more", "leader": true, "follow_up_of": run_a }),
+        );
+        assert!(
+            text_of(&refused).contains("a follow-up keeps its original reply route"),
+            "{refused}"
+        );
+        assert_eq!(runs(&engine), before);
+
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "not-a-token")]);
+        let unknown = call_tool(&engine, "waggledance_dispatch", leader("x", "req-x"));
+        assert_eq!(unknown["result"]["isError"], true, "{unknown}");
+        assert_eq!(runs(&engine), before);
+
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "tok-a")]);
+        for target in [json!({ "preset": "p" }), json!({ "pane_id": "%1" })] {
+            let mut args = json!({ "project": project.id, "task": "go" });
+            args.as_object_mut()
+                .unwrap()
+                .extend(target.as_object().unwrap().clone());
+            let resp = call_tool(&engine, "waggledance_dispatch", args);
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            assert!(
+                text_of(&resp).contains("reply routes go only with \"leader\": true"),
+                "{resp}"
+            );
+        }
+        assert_eq!(runs(&engine), before);
+
+        set_route_env(&[
+            ("WAGGLEDANCE_ROUTE_TOKEN", "tok-a"),
+            ("WAGGLEDANCE_CALLER", "wd"),
+        ]);
+        let wd = call_tool(&engine, "waggledance_dispatch", leader("wd", "t-wd"));
+        assert!(text_of(&wd).contains("one return path per run"), "{wd}");
+        assert_eq!(runs(&engine), before);
+
+        let unrouted = [
+            (
+                "telegram",
+                vec![
+                    ("WAGGLEDANCE_CALLER", "wd"),
+                    ("WAGGLEDANCE_ORIGIN", "telegram"),
+                ],
+                "t-tg",
+            ),
+            (
+                "board",
+                vec![
+                    ("WAGGLEDANCE_CALLER", "wd"),
+                    ("WAGGLEDANCE_ORIGIN", "board"),
+                ],
+                "t-board",
+            ),
+            (
+                "paseo caller",
+                vec![("PASEO_AGENT_ID", "agent-7")],
+                "req-paseo",
+            ),
+            ("tokenless", vec![], "req-cron"),
+        ];
+        for (label, env, request_id) in unrouted {
+            set_route_env(&env);
+            let run = dispatched_run(&call_tool(
+                &engine,
+                "waggledance_dispatch",
+                leader("plain", request_id),
+            ));
+            assert_eq!(engine.run_reply_route(&run).unwrap(), None, "{label}");
+            assert!(
+                !engine
+                    .get_run(&run)
+                    .unwrap()
+                    .unwrap()
+                    .task
+                    .contains("--to route"),
+                "{label}"
+            );
+        }
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (0, 0, 0, 0));
+        set_route_env(&[]);
+        std::fs::remove_dir_all(&project.root_path).ok();
     }
 }

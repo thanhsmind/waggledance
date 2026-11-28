@@ -1,6 +1,9 @@
 //! Domain types. Pure data — no dependency on Axum/Tauri/SQLite.
 
+use crate::config::ReplyRouteConfig;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// A registered project: a root directory the supervisor works in.
@@ -169,4 +172,258 @@ pub struct UpkeepDispatch {
     pub request_id: String,
     pub run_id: String,
     pub dispatched_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RouteId(String);
+
+impl RouteId {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        if value.is_empty()
+            || value.len() > 64
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        {
+            return Err(format!(
+                "invalid route id `{value}`: must match ^[a-z0-9_-]{{1,64}}$"
+            ));
+        }
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for RouteId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyKind {
+    NeedsInput,
+    ApprovalRequired,
+    Completed,
+}
+
+impl ReplyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReplyKind::NeedsInput => "needs_input",
+            ReplyKind::ApprovalRequired => "approval_required",
+            ReplyKind::Completed => "completed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "needs_input" => Ok(ReplyKind::NeedsInput),
+            "approval_required" => Ok(ReplyKind::ApprovalRequired),
+            "completed" => Ok(ReplyKind::Completed),
+            other => Err(format!(
+                "unknown reply kind `{other}`: use needs_input, approval_required or completed"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    Pending,
+    Delivered,
+    Dead,
+    RouteError,
+}
+
+impl DeliveryState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeliveryState::Pending => "pending",
+            DeliveryState::Delivered => "delivered",
+            DeliveryState::Dead => "dead",
+            DeliveryState::RouteError => "route_error",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "pending" => Ok(DeliveryState::Pending),
+            "delivered" => Ok(DeliveryState::Delivered),
+            "dead" => Ok(DeliveryState::Dead),
+            "route_error" => Ok(DeliveryState::RouteError),
+            other => Err(format!(
+                "unknown delivery state `{other}`: use pending, delivered, dead or route_error"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyEvent {
+    pub event_id: String,
+    pub route_id: String,
+    pub project_id: String,
+    pub run_id: String,
+    pub kind: ReplyKind,
+    pub status: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyDelivery {
+    pub event: ReplyEvent,
+    pub state: DeliveryState,
+    pub attempts: i64,
+    pub next_at: String,
+    pub last_error: Option<String>,
+    pub delivered_at: Option<String>,
+}
+
+fn sha256_hex(input: &[u8]) -> String {
+    let digest = Sha256::digest(input);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn route_for_token(routes: &[ReplyRouteConfig], token: &str) -> Result<RouteId, String> {
+    if token.is_empty() {
+        return Err("route token is empty".to_string());
+    }
+    let token_hash = sha256_hex(token.as_bytes());
+    let mut matched: Option<&str> = None;
+    for route in routes {
+        let expected = route.token_sha256.to_ascii_lowercase();
+        if constant_time_eq(token_hash.as_bytes(), expected.as_bytes()) && matched.is_none() {
+            matched = Some(route.id.as_str());
+        }
+    }
+    match matched {
+        Some(id) => RouteId::parse(id),
+        None => Err("unknown route token".to_string()),
+    }
+}
+
+pub fn reply_event_id(run_id: &str, kind: ReplyKind, discriminator: Option<&str>) -> String {
+    match kind {
+        ReplyKind::Completed => format!("{run_id}:completed"),
+        ReplyKind::NeedsInput => {
+            let hash = sha256_hex(discriminator.unwrap_or("").as_bytes());
+            format!("{run_id}:needs_input:{}", &hash[..16])
+        }
+        ReplyKind::ApprovalRequired => {
+            format!("{run_id}:approval_required:{}", discriminator.unwrap_or(""))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(id: &str, token: &str) -> ReplyRouteConfig {
+        ReplyRouteConfig {
+            id: id.to_string(),
+            token_sha256: sha256_hex(token.as_bytes()),
+            command: vec!["/bin/true".to_string()],
+        }
+    }
+
+    #[test]
+    fn route_for_token_picks_matching_route_and_never_echoes_token() {
+        let routes = vec![route("dot-a", "secret-a"), route("dot-b", "secret-b")];
+        assert_eq!(
+            route_for_token(&routes, "secret-a").unwrap().as_str(),
+            "dot-a"
+        );
+        assert_eq!(
+            route_for_token(&routes, "secret-b").unwrap().as_str(),
+            "dot-b"
+        );
+        let bad = "super-secret-wrong-token";
+        let err = route_for_token(&routes, bad).unwrap_err();
+        assert!(!err.contains(bad));
+        let empty_err = route_for_token(&routes, "").unwrap_err();
+        assert!(!empty_err.is_empty());
+    }
+
+    #[test]
+    fn route_id_and_reply_event_id_follow_contract() {
+        assert!(RouteId::parse("dot-a_1").is_ok());
+        assert!(RouteId::parse("").is_err());
+        assert!(RouteId::parse("Dot-A").is_err());
+        assert!(RouteId::parse(&"a".repeat(65)).is_err());
+
+        assert_eq!(
+            reply_event_id("run-1", ReplyKind::Completed, Some("ignored")),
+            "run-1:completed"
+        );
+        let nid = reply_event_id("run-1", ReplyKind::NeedsInput, Some("question?"));
+        assert!(nid.starts_with("run-1:needs_input:"));
+        assert_eq!(nid.len(), "run-1:needs_input:".len() + 16);
+        assert_eq!(
+            reply_event_id(
+                "run-1",
+                ReplyKind::ApprovalRequired,
+                Some("2026-01-01T00:00:00Z")
+            ),
+            "run-1:approval_required:2026-01-01T00:00:00Z"
+        );
+    }
+
+    #[test]
+    fn a_token_matching_route_b_never_yields_route_a_in_any_order() {
+        let a = route("dot-a", "secret-a");
+        let b = route("dot-b", "secret-b");
+        for routes in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            assert_eq!(
+                route_for_token(&routes, "secret-b").unwrap().as_str(),
+                "dot-b"
+            );
+            assert_eq!(
+                route_for_token(&routes, "secret-a").unwrap().as_str(),
+                "dot-a"
+            );
+        }
+        assert!(route_for_token(std::slice::from_ref(&a), "secret-b").is_err());
+        let mut near = a.clone();
+        near.token_sha256 = b.token_sha256.clone();
+        near.token_sha256.pop();
+        near.token_sha256.push('x');
+        assert!(route_for_token(&[near], "secret-b").is_err());
+    }
+
+    #[test]
+    fn uppercase_token_sha256_in_config_still_matches() {
+        let mut upper = route("dot-a", "secret-a");
+        upper.token_sha256 = upper.token_sha256.to_ascii_uppercase();
+        assert!(upper.token_sha256.bytes().any(|b| b.is_ascii_uppercase()));
+        let other = route("dot-b", "secret-b");
+        let routes = vec![other, upper];
+        assert_eq!(
+            route_for_token(&routes, "secret-a").unwrap().as_str(),
+            "dot-a"
+        );
+        assert!(route_for_token(&routes, "SECRET-A").is_err());
+    }
 }

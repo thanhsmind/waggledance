@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 use tokio::time::Instant;
-use waggledance_core::domain::Run;
+use waggledance_core::domain::{reply_event_id, ReplyEvent, ReplyKind, Run};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
 use waggledance_core::Engine;
@@ -1133,29 +1133,86 @@ impl Delivery {
         if let Some(store) = store {
             orchestrate::enqueue_run_notice(&store, run, status);
         }
-        let caller = match self.engine.run_caller(&run.id) {
-            Ok(Some(caller)) if Some(caller.as_str()) != leader => Some(caller),
-            _ => None,
+        let reply_route = match self.engine.run_reply_route(&run.id) {
+            Ok(route) => route,
+            Err(e) => {
+                tracing::warn!(
+                    "delivery could not read reply route for run {}: {e}",
+                    run.id
+                );
+                None
+            }
         };
-        let mailbox = caller.as_deref().and_then(|c| c.strip_prefix("openclaw:"));
-        if let (Some(to), "lost") = (mailbox, status) {
-            let leader = leader.unwrap_or("(not started)");
-            let body = format!("{name} leader {leader} lost run {}: {first}", run.id);
-            self.mail(run, to, "error", &body);
-        }
-        let caller = caller.filter(|c| !c.starts_with("openclaw:"));
-        let until = notice_until();
-        let notice = caller.map(|_| (notice_text(name, &run.id, status), until));
+        let now = now_rfc3339();
+        let notice = if let Some(route_id) = reply_route {
+            let event = match status {
+                "blocked" => Some((
+                    ReplyKind::ApprovalRequired,
+                    Some(run.updated_at.as_str()),
+                    format!(
+                        "{name} leader of run {} is waiting for a permission; approve or deny it in the leader's Paseo chat.",
+                        run.id
+                    ),
+                )),
+                "done" => Some((
+                    ReplyKind::Completed,
+                    None,
+                    format!(
+                        "{name} leader finished run {}; no result report was mailed.",
+                        run.id
+                    ),
+                )),
+                "lost" => Some((
+                    ReplyKind::Completed,
+                    None,
+                    format!(
+                        "{name} run {} ended without finishing (lost).",
+                        run.id
+                    ),
+                )),
+                _ => None,
+            };
+            if let Some((kind, discriminator, text)) = event {
+                let ev = ReplyEvent {
+                    event_id: reply_event_id(&run.id, kind, discriminator),
+                    route_id,
+                    project_id: run.project_id.clone(),
+                    run_id: run.id.clone(),
+                    kind,
+                    status: status.to_string(),
+                    text,
+                    created_at: now.clone(),
+                };
+                if let Err(e) = self.engine.accept_reply_event(&ev, &now) {
+                    tracing::warn!(
+                        "delivery could not accept reply event for run {}: {e}",
+                        run.id
+                    );
+                }
+            }
+            None
+        } else {
+            let caller = match self.engine.run_caller(&run.id) {
+                Ok(Some(caller)) if Some(caller.as_str()) != leader => Some(caller),
+                _ => None,
+            };
+            let mailbox = caller.as_deref().and_then(|c| c.strip_prefix("openclaw:"));
+            if let (Some(to), "lost") = (mailbox, status) {
+                let leader = leader.unwrap_or("(not started)");
+                let body = format!("{name} leader {leader} lost run {}: {first}", run.id);
+                self.mail(run, to, "error", &body);
+            }
+            let caller = caller.filter(|c| !c.starts_with("openclaw:"));
+            let until = notice_until();
+            caller.map(|_| (notice_text(name, &run.id, status), until))
+        };
         let notice = notice
             .as_ref()
             .map(|(text, until)| (text.as_str(), until.as_str()));
-        if let Err(e) = self.engine.finish_run(
-            &run.id,
-            status,
-            &now_rfc3339(),
-            transcript.as_deref(),
-            notice,
-        ) {
+        if let Err(e) = self
+            .engine
+            .finish_run(&run.id, status, &now, transcript.as_deref(), notice)
+        {
             tracing::warn!("delivery could not end run {}: {e}", run.id);
         }
     }
@@ -3241,5 +3298,181 @@ mod tests {
         assert!(!calls
             .iter()
             .any(|c| matches!(c, Call::SendAndWait(id, _) if id == "old-lead")));
+    }
+
+    #[tokio::test]
+    async fn end_on_routed_run_accepts_reply_events_for_blocked_done_lost_without_notices() {
+        let r = rig();
+        let route_a = waggledance_core::domain::RouteId::parse("dot-a").unwrap();
+
+        for (run_id, status, expected_kind, expected_text) in [
+            (
+                "run-blocked",
+                "blocked",
+                ReplyKind::ApprovalRequired,
+                "proj-1 leader of run run-blocked is waiting for a permission; approve or deny it in the leader's Paseo chat.",
+            ),
+            (
+                "run-done",
+                "done",
+                ReplyKind::Completed,
+                "proj-1 leader finished run run-done; no result report was mailed.",
+            ),
+            (
+                "run-lost",
+                "lost",
+                ReplyKind::Completed,
+                "proj-1 run run-lost ended without finishing (lost).",
+            ),
+        ] {
+            r.queue("proj-1", run_id, "task", Some("openclaw:wd"));
+            r.engine.set_run_reply_route(run_id, &route_a).unwrap();
+            let run = r.engine.get_run(run_id).unwrap().unwrap();
+            r.delivery
+                .end("proj-1", &run, status, Some("secret transcript line"), Some("lead-1"));
+
+            let events = r.engine.reply_events_for_run(run_id).unwrap();
+            assert_eq!(events.len(), 1, "{run_id}");
+            assert_eq!(events[0].event.kind, expected_kind, "{run_id}");
+            assert_eq!(events[0].event.status, status, "{run_id}");
+            assert_eq!(events[0].event.text, expected_text, "{run_id}");
+            assert!(!events[0].event.text.contains("secret transcript line"));
+        }
+
+        assert!(r.engine.pending_notices().unwrap().is_empty());
+        assert!(r.engine.next_inbox_message("wd").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn end_on_unrouted_run_accepts_no_reply_events() {
+        let r = rig();
+        r.queue("proj-1", "run-unrouted", "task", Some("caller-1"));
+        let run = r.engine.get_run("run-unrouted").unwrap().unwrap();
+        r.delivery
+            .end("proj-1", &run, "done", Some("ok"), Some("lead-1"));
+        assert!(r
+            .engine
+            .reply_events_for_run("run-unrouted")
+            .unwrap()
+            .is_empty());
+        assert_eq!(r.engine.pending_notices().unwrap().len(), 1);
+    }
+
+    fn queue_origin(
+        r: &Rig,
+        id: &str,
+        corr: Option<&str>,
+        caller: Option<&str>,
+        origin: Option<waggledance_core::domain::TaskOrigin>,
+    ) -> Run {
+        let at = "2026-10-14T14:00:00Z";
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "task".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, corr, caller)
+            .unwrap();
+        if let Some(corr) = corr {
+            r.engine
+                .insert_task_with_origin(corr, "proj-1", at, origin)
+                .unwrap();
+        }
+        r.engine.get_run(id).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn end_keeps_dot_a_and_dot_b_events_on_their_own_routes() {
+        let r = rig();
+        for (run_id, route) in [("run-dot-a", "dot-a"), ("run-dot-b", "dot-b")] {
+            r.queue("proj-1", run_id, "task", None);
+            let route = waggledance_core::domain::RouteId::parse(route).unwrap();
+            r.engine.set_run_reply_route(run_id, &route).unwrap();
+        }
+        for status in ["blocked", "done"] {
+            for run_id in ["run-dot-a", "run-dot-b"] {
+                let run = r.engine.get_run(run_id).unwrap().unwrap();
+                r.delivery
+                    .end("proj-1", &run, status, Some("transcript"), Some("lead-1"));
+            }
+        }
+
+        for (run_id, own, other) in [
+            ("run-dot-a", "dot-a", "dot-b"),
+            ("run-dot-b", "dot-b", "dot-a"),
+        ] {
+            let events = r.engine.reply_events_for_run(run_id).unwrap();
+            assert_eq!(events.len(), 2, "{run_id}: {events:?}");
+            assert!(
+                events.iter().all(|ev| ev.event.route_id == own),
+                "{run_id}: {events:?}"
+            );
+            assert!(
+                !events.iter().any(|ev| ev.event.route_id == other),
+                "{run_id}: {events:?}"
+            );
+            assert!(events.iter().all(|ev| ev.event.run_id == run_id));
+        }
+        assert_eq!(r.engine.reply_delivery_counts().unwrap(), (4, 0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn end_on_telegram_board_paseo_caller_and_tokenless_runs_accepts_no_reply_events() {
+        use waggledance_core::domain::TaskOrigin;
+        let r = rig();
+        let origins = [
+            (
+                "tg",
+                Some("t-tg"),
+                Some(crate::paseo::WD_CALLER),
+                Some(TaskOrigin::Telegram),
+            ),
+            (
+                "board",
+                Some("t-board"),
+                Some(crate::paseo::WD_CALLER),
+                Some(TaskOrigin::Board),
+            ),
+            ("paseo", None, Some("agent-7"), None),
+            ("cron", None, None, None),
+        ];
+        let mut run_ids = Vec::new();
+        for (tag, corr, caller, origin) in origins {
+            for status in ["blocked", "done", "lost"] {
+                let run_id = format!("run-{tag}-{status}");
+                let corr = corr.map(|c| format!("{c}-{status}"));
+                let run = queue_origin(&r, &run_id, corr.as_deref(), caller, origin);
+                assert_eq!(r.engine.run_reply_route(&run_id).unwrap(), None);
+                r.delivery
+                    .end("proj-1", &run, status, Some("transcript"), Some("lead-1"));
+                run_ids.push(run_id);
+            }
+        }
+
+        for run_id in &run_ids {
+            assert!(
+                r.engine.reply_events_for_run(run_id).unwrap().is_empty(),
+                "{run_id}"
+            );
+        }
+        assert_eq!(r.engine.reply_delivery_counts().unwrap(), (0, 0, 0, 0));
+        let notices = r.engine.pending_notices().unwrap();
+        assert_eq!(notices.len(), 3, "{notices:?}");
+        let mut wd_mail = 0;
+        while let Some(msg) = r.engine.next_inbox_message("wd").unwrap() {
+            r.engine
+                .ack_inbox_message(msg.seq, "2026-10-14T15:00:00Z")
+                .unwrap();
+            wd_mail += 1;
+        }
+        assert_eq!(wd_mail, 2);
     }
 }
