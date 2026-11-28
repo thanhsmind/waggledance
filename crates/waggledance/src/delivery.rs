@@ -3349,4 +3349,122 @@ mod tests {
         assert!(r.engine.reply_events_for_run("run-unrouted").unwrap().is_empty());
         assert_eq!(r.engine.pending_notices().unwrap().len(), 1);
     }
+
+    fn queue_origin(
+        r: &Rig,
+        id: &str,
+        corr: Option<&str>,
+        caller: Option<&str>,
+        origin: Option<waggledance_core::domain::TaskOrigin>,
+    ) -> Run {
+        let at = "2026-10-14T14:00:00Z";
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "task".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, corr, caller)
+            .unwrap();
+        if let Some(corr) = corr {
+            r.engine
+                .insert_task_with_origin(corr, "proj-1", at, origin)
+                .unwrap();
+        }
+        r.engine.get_run(id).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn end_keeps_dot_a_and_dot_b_events_on_their_own_routes() {
+        let r = rig();
+        for (run_id, route) in [("run-dot-a", "dot-a"), ("run-dot-b", "dot-b")] {
+            r.queue("proj-1", run_id, "task", None);
+            let route = waggledance_core::domain::RouteId::parse(route).unwrap();
+            r.engine.set_run_reply_route(run_id, &route).unwrap();
+        }
+        for status in ["blocked", "done"] {
+            for run_id in ["run-dot-a", "run-dot-b"] {
+                let run = r.engine.get_run(run_id).unwrap().unwrap();
+                r.delivery
+                    .end("proj-1", &run, status, Some("transcript"), Some("lead-1"));
+            }
+        }
+
+        for (run_id, own, other) in [
+            ("run-dot-a", "dot-a", "dot-b"),
+            ("run-dot-b", "dot-b", "dot-a"),
+        ] {
+            let events = r.engine.reply_events_for_run(run_id).unwrap();
+            assert_eq!(events.len(), 2, "{run_id}: {events:?}");
+            assert!(
+                events.iter().all(|ev| ev.event.route_id == own),
+                "{run_id}: {events:?}"
+            );
+            assert!(
+                !events.iter().any(|ev| ev.event.route_id == other),
+                "{run_id}: {events:?}"
+            );
+            assert!(events.iter().all(|ev| ev.event.run_id == run_id));
+        }
+        assert_eq!(r.engine.reply_delivery_counts().unwrap(), (4, 0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn end_on_telegram_board_paseo_caller_and_tokenless_runs_accepts_no_reply_events() {
+        use waggledance_core::domain::TaskOrigin;
+        let r = rig();
+        let origins = [
+            (
+                "tg",
+                Some("t-tg"),
+                Some(crate::paseo::WD_CALLER),
+                Some(TaskOrigin::Telegram),
+            ),
+            (
+                "board",
+                Some("t-board"),
+                Some(crate::paseo::WD_CALLER),
+                Some(TaskOrigin::Board),
+            ),
+            ("paseo", None, Some("agent-7"), None),
+            ("cron", None, None, None),
+        ];
+        let mut run_ids = Vec::new();
+        for (tag, corr, caller, origin) in origins {
+            for status in ["blocked", "done", "lost"] {
+                let run_id = format!("run-{tag}-{status}");
+                let corr = corr.map(|c| format!("{c}-{status}"));
+                let run = queue_origin(&r, &run_id, corr.as_deref(), caller, origin);
+                assert_eq!(r.engine.run_reply_route(&run_id).unwrap(), None);
+                r.delivery
+                    .end("proj-1", &run, status, Some("transcript"), Some("lead-1"));
+                run_ids.push(run_id);
+            }
+        }
+
+        for run_id in &run_ids {
+            assert!(
+                r.engine.reply_events_for_run(run_id).unwrap().is_empty(),
+                "{run_id}"
+            );
+        }
+        assert_eq!(r.engine.reply_delivery_counts().unwrap(), (0, 0, 0, 0));
+        let notices = r.engine.pending_notices().unwrap();
+        assert_eq!(notices.len(), 3, "{notices:?}");
+        let mut wd_mail = 0;
+        while let Some(msg) = r.engine.next_inbox_message("wd").unwrap() {
+            r.engine
+                .ack_inbox_message(msg.seq, "2026-10-14T15:00:00Z")
+                .unwrap();
+            wd_mail += 1;
+        }
+        assert_eq!(wd_mail, 2);
+    }
 }

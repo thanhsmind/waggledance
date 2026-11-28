@@ -5031,15 +5031,192 @@ mod tests {
             Some("dot-a")
         );
 
-        let wd_with_token = match (
-            Some(paseo::WD_CALLER) == Some(paseo::WD_CALLER),
-            Some("tok-a").is_some(),
-        ) {
-            (true, true) => Err::<(), &str>("a wd caller cannot also carry a reply route"),
-            _ => Ok(()),
-        };
-        assert!(wd_with_token.is_err());
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
 
+    const ROUTE_CHILD_MARKER: &str = "WAGGLEDANCE_TEST_ROUTE_INGRESS_CHILD";
+    const ROUTE_ENV: [&str; 5] = [
+        "WAGGLEDANCE_ROUTE_TOKEN",
+        "WAGGLEDANCE_CALLER",
+        "WAGGLEDANCE_ORIGIN",
+        "PASEO_AGENT_ID",
+        ROUTE_CHILD_MARKER,
+    ];
+
+    #[test]
+    fn route_token_ingress_runs_in_a_child_with_its_own_env() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        for key in ROUTE_ENV {
+            cmd.env_remove(key);
+        }
+        let out = cmd
+            .env("HOME", home.path())
+            .env(ROUTE_CHILD_MARKER, "1")
+            .args([
+                "--exact",
+                "mcp::tests::route_token_ingress_child",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}\n{stderr}");
+    }
+
+    fn set_route_env(pairs: &[(&str, &str)]) {
+        for key in ROUTE_ENV.iter().filter(|k| **k != ROUTE_CHILD_MARKER) {
+            std::env::remove_var(key);
+        }
+        for (key, value) in pairs {
+            std::env::set_var(key, value);
+        }
+    }
+
+    fn dispatched_run(resp: &Value) -> String {
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        resp["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no run_id: {resp}"))
+            .to_string()
+    }
+
+    #[test]
+    #[ignore]
+    fn route_token_ingress_child() {
+        if std::env::var(ROUTE_CHILD_MARKER).as_deref() != Ok("1") {
+            return;
+        }
+        let (mut engine, project, _) = leader_engine("route-ingress", true, true, true);
+        engine.config.reply_routes = vec![
+            ReplyRouteConfig {
+                id: "dot-a".into(),
+                token_sha256: TOK_A_SHA256.into(),
+                command: vec!["/bin/true".into()],
+            },
+            ReplyRouteConfig {
+                id: "dot-b".into(),
+                token_sha256: TOK_B_SHA256.into(),
+                command: vec!["/bin/true".into()],
+            },
+        ];
+        let runs = |engine: &Engine| engine.list_runs(&project.id, 100).unwrap().len();
+        let leader = |task: &str, request_id: &str| json!({ "project": project.id, "task": task, "leader": true, "request_id": request_id });
+
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "tok-a")]);
+        let run_a = dispatched_run(&call_tool(
+            &engine,
+            "waggledance_dispatch",
+            leader("a", "req-a"),
+        ));
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "tok-b")]);
+        let run_b = dispatched_run(&call_tool(
+            &engine,
+            "waggledance_dispatch",
+            leader("b", "req-b"),
+        ));
+        assert_eq!(
+            engine.run_reply_route(&run_a).unwrap().as_deref(),
+            Some("dot-a")
+        );
+        assert_eq!(
+            engine.run_reply_route(&run_b).unwrap().as_deref(),
+            Some("dot-b")
+        );
+        assert_eq!(
+            engine.get_run(&run_a).unwrap().unwrap().task,
+            paseo::route_task(&run_a, "a")
+        );
+
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "tok-b")]);
+        let before = runs(&engine);
+        let refused = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({ "project": project.id, "task": "more", "leader": true, "follow_up_of": run_a }),
+        );
+        assert!(
+            text_of(&refused).contains("a follow-up keeps its original reply route"),
+            "{refused}"
+        );
+        assert_eq!(runs(&engine), before);
+
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "not-a-token")]);
+        let unknown = call_tool(&engine, "waggledance_dispatch", leader("x", "req-x"));
+        assert_eq!(unknown["result"]["isError"], true, "{unknown}");
+        assert_eq!(runs(&engine), before);
+
+        set_route_env(&[("WAGGLEDANCE_ROUTE_TOKEN", "tok-a")]);
+        for target in [json!({ "preset": "p" }), json!({ "pane_id": "%1" })] {
+            let mut args = json!({ "project": project.id, "task": "go" });
+            args.as_object_mut()
+                .unwrap()
+                .extend(target.as_object().unwrap().clone());
+            let resp = call_tool(&engine, "waggledance_dispatch", args);
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            assert!(
+                text_of(&resp).contains("reply routes go only with \"leader\": true"),
+                "{resp}"
+            );
+        }
+        assert_eq!(runs(&engine), before);
+
+        set_route_env(&[
+            ("WAGGLEDANCE_ROUTE_TOKEN", "tok-a"),
+            ("WAGGLEDANCE_CALLER", "wd"),
+        ]);
+        let wd = call_tool(&engine, "waggledance_dispatch", leader("wd", "t-wd"));
+        assert!(text_of(&wd).contains("one return path per run"), "{wd}");
+        assert_eq!(runs(&engine), before);
+
+        let unrouted = [
+            (
+                "telegram",
+                vec![
+                    ("WAGGLEDANCE_CALLER", "wd"),
+                    ("WAGGLEDANCE_ORIGIN", "telegram"),
+                ],
+                "t-tg",
+            ),
+            (
+                "board",
+                vec![
+                    ("WAGGLEDANCE_CALLER", "wd"),
+                    ("WAGGLEDANCE_ORIGIN", "board"),
+                ],
+                "t-board",
+            ),
+            (
+                "paseo caller",
+                vec![("PASEO_AGENT_ID", "agent-7")],
+                "req-paseo",
+            ),
+            ("tokenless", vec![], "req-cron"),
+        ];
+        for (label, env, request_id) in unrouted {
+            set_route_env(&env);
+            let run = dispatched_run(&call_tool(
+                &engine,
+                "waggledance_dispatch",
+                leader("plain", request_id),
+            ));
+            assert_eq!(engine.run_reply_route(&run).unwrap(), None, "{label}");
+            assert!(
+                !engine
+                    .get_run(&run)
+                    .unwrap()
+                    .unwrap()
+                    .task
+                    .contains("--to route"),
+                "{label}"
+            );
+        }
+        assert_eq!(engine.reply_delivery_counts().unwrap(), (0, 0, 0, 0));
+        set_route_env(&[]);
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 }

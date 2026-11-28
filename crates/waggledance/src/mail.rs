@@ -478,4 +478,98 @@ mod tests {
             .unwrap();
         assert_eq!(completed.event.status, "done");
     }
+
+    fn insert_run(engine: &Engine, id: &str, corr: Option<&str>, caller: Option<&str>) {
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:leader".into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: String::new(),
+            marker: String::new(),
+            status: "working".into(),
+            created_at: NOW.into(),
+            updated_at: NOW.into(),
+        };
+        engine
+            .insert_run_with_request(&run, None, corr, caller)
+            .unwrap();
+    }
+
+    #[test]
+    fn route_mail_from_dot_a_and_dot_b_runs_stays_on_each_runs_route() {
+        let e = engine();
+        for (run_id, route) in [("r-dot-a", "dot-a"), ("r-dot-b", "dot-b")] {
+            insert_run(&e, run_id, None, None);
+            let route = waggledance_core::domain::RouteId::parse(route).unwrap();
+            assert!(e.set_run_reply_route(run_id, &route).unwrap());
+        }
+        for run_id in ["r-dot-a", "r-dot-b"] {
+            send(&e, "route", run_id, "question", "which port?", NOW)
+                .unwrap()
+                .unwrap();
+            send(&e, "route", run_id, "result", FULL, NOW)
+                .unwrap()
+                .unwrap();
+        }
+
+        for (run_id, own) in [("r-dot-a", "dot-a"), ("r-dot-b", "dot-b")] {
+            let events = e.reply_events_for_run(run_id).unwrap();
+            assert_eq!(events.len(), 2, "{run_id}: {events:?}");
+            assert!(
+                events
+                    .iter()
+                    .all(|ev| ev.event.route_id == own && ev.event.run_id == run_id),
+                "{run_id}: {events:?}"
+            );
+        }
+        assert_eq!(e.reply_delivery_counts().unwrap(), (4, 0, 0, 0));
+        assert!(e.next_inbox_message("wd").unwrap().is_none());
+    }
+
+    #[test]
+    fn mail_on_telegram_board_paseo_caller_and_tokenless_runs_yields_no_reply_events() {
+        use waggledance_core::domain::TaskOrigin;
+        let e = engine();
+        run_at(&e, "r-tg", "proj-1", "t-tg", NOW);
+        e.insert_task_with_origin("t-tg", "proj-1", NOW, Some(TaskOrigin::Telegram))
+            .unwrap();
+        run_at(&e, "r-board", "proj-1", "t-board", NOW);
+        e.insert_task_with_origin("t-board", "proj-1", NOW, Some(TaskOrigin::Board))
+            .unwrap();
+        insert_run(&e, "r-paseo", Some("req-paseo"), Some("agent-7"));
+        insert_run(&e, "r-cron", None, None);
+
+        for corr in ["t-tg", "t-board"] {
+            send(&e, "wd", corr, "question", "which db?", NOW)
+                .unwrap()
+                .unwrap()
+                .seq();
+            send(&e, "wd", corr, "result", FULL, NOW)
+                .unwrap()
+                .unwrap()
+                .seq();
+        }
+        for run_id in ["r-tg", "r-board", "r-paseo", "r-cron"] {
+            for (kind, body) in [("question", "which db?"), ("result", FULL)] {
+                let why = refused(send(&e, "route", run_id, kind, body, NOW));
+                assert!(
+                    why.contains(&format!("run {run_id} has no reply route")),
+                    "{run_id}: {why}"
+                );
+            }
+            assert!(
+                e.reply_events_for_run(run_id).unwrap().is_empty(),
+                "{run_id}"
+            );
+        }
+        assert_eq!(e.reply_delivery_counts().unwrap(), (0, 0, 0, 0));
+        let mut wd_mail = 0;
+        while let Some(msg) = e.next_inbox_message("wd").unwrap() {
+            e.ack_inbox_message(msg.seq, NOW).unwrap();
+            wd_mail += 1;
+        }
+        assert_eq!(wd_mail, 4);
+    }
 }
