@@ -386,4 +386,40 @@ mod tests {
             "run-1:approval_required:2026-01-01T00:00:00Z"
         );
     }
+
+    #[test]
+    fn a_token_matching_route_b_never_yields_route_a_in_any_order() {
+        let a = route("dot-a", "secret-a");
+        let b = route("dot-b", "secret-b");
+        for routes in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            assert_eq!(
+                route_for_token(&routes, "secret-b").unwrap().as_str(),
+                "dot-b"
+            );
+            assert_eq!(
+                route_for_token(&routes, "secret-a").unwrap().as_str(),
+                "dot-a"
+            );
+        }
+        assert!(route_for_token(std::slice::from_ref(&a), "secret-b").is_err());
+        let mut near = a.clone();
+        near.token_sha256 = b.token_sha256.clone();
+        near.token_sha256.pop();
+        near.token_sha256.push('x');
+        assert!(route_for_token(&[near], "secret-b").is_err());
+    }
+
+    #[test]
+    fn uppercase_token_sha256_in_config_still_matches() {
+        let mut upper = route("dot-a", "secret-a");
+        upper.token_sha256 = upper.token_sha256.to_ascii_uppercase();
+        assert!(upper.token_sha256.bytes().any(|b| b.is_ascii_uppercase()));
+        let other = route("dot-b", "secret-b");
+        let routes = vec![other, upper];
+        assert_eq!(
+            route_for_token(&routes, "secret-a").unwrap().as_str(),
+            "dot-a"
+        );
+        assert!(route_for_token(&routes, "SECRET-A").is_err());
+    }
 }

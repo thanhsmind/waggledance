@@ -3487,4 +3487,124 @@ mod tests {
         assert_eq!(s.reply_events_for_run("r2").unwrap().len(), 1);
         assert_eq!(s.reply_delivery_counts().unwrap(), (1, 0, 0, 0));
     }
+
+    fn reply_event(event_id: &str, project_id: &str, run_id: &str) -> ReplyEvent {
+        ReplyEvent {
+            event_id: event_id.into(),
+            route_id: "dot-a".into(),
+            project_id: project_id.into(),
+            run_id: run_id.into(),
+            kind: ReplyKind::Completed,
+            status: "done".into(),
+            text: format!("text of {event_id}"),
+            created_at: "2026-11-28T12:00:00Z".into(),
+        }
+    }
+
+    fn store_with_one_event_in_each_state() -> SqliteStore {
+        let s = SqliteStore::open_in_memory().unwrap();
+        for id in ["e-pending", "e-delivered", "e-dead", "e-route-error"] {
+            assert!(s
+                .accept_reply_event(&reply_event(id, "p1", id), "2026-11-28T12:00:00Z")
+                .unwrap());
+        }
+        assert!(s
+            .mark_reply_delivered("e-delivered", "2026-11-28T12:00:01Z")
+            .unwrap());
+        assert!(s.mark_reply_dead("e-dead", "gave up").unwrap());
+        assert!(s
+            .mark_reply_route_error("e-route-error", "route gone")
+            .unwrap());
+        s
+    }
+
+    #[test]
+    fn due_reply_deliveries_never_returns_a_delivered_dead_or_route_error_row() {
+        let s = store_with_one_event_in_each_state();
+        assert_eq!(s.reply_delivery_counts().unwrap(), (1, 1, 1, 1));
+        let due = s.due_reply_deliveries("9999-12-31T23:59:59Z", 100).unwrap();
+        let ids: Vec<&str> = due.iter().map(|d| d.event.event_id.as_str()).collect();
+        assert_eq!(ids, vec!["e-pending"]);
+        assert!(due.iter().all(|d| d.state == DeliveryState::Pending));
+
+        assert!(s
+            .mark_reply_delivered("e-pending", "2026-11-28T12:00:02Z")
+            .unwrap());
+        assert!(s
+            .due_reply_deliveries("9999-12-31T23:59:59Z", 100)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn mark_calls_on_a_non_pending_row_change_nothing() {
+        let s = store_with_one_event_in_each_state();
+        for id in ["e-delivered", "e-dead", "e-route-error"] {
+            let before = s.reply_events_for_run(id).unwrap();
+            assert_eq!(before.len(), 1);
+            assert!(!s.mark_reply_delivered(id, "2026-11-28T13:00:00Z").unwrap());
+            assert!(!s
+                .fail_reply_delivery(id, 9, "2026-11-28T13:00:30Z", "late failure")
+                .unwrap());
+            assert!(!s.mark_reply_dead(id, "late dead").unwrap());
+            assert!(!s.mark_reply_route_error(id, "late route error").unwrap());
+            assert_eq!(s.reply_events_for_run(id).unwrap(), before);
+        }
+        assert!(!s
+            .mark_reply_delivered("no-such-event", "2026-11-28T13:00:00Z")
+            .unwrap());
+        assert!(!s.mark_reply_dead("no-such-event", "x").unwrap());
+        assert_eq!(s.reply_delivery_counts().unwrap(), (1, 1, 1, 1));
+    }
+
+    #[test]
+    fn delete_project_removes_reply_rows_of_that_project_only() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        let mut p2 = sample_project();
+        p2.id = "p2".into();
+        p2.root_path = PathBuf::from("/proj2");
+        s.upsert_project(&p2).unwrap();
+
+        let now = "2026-11-28T12:00:00Z";
+        for (event_id, project, run) in [
+            ("a1:completed", "p1", "a1"),
+            ("a2:completed", "p1", "a2"),
+            ("b1:completed", "p2", "b1"),
+            ("b2:completed", "p2", "b2"),
+        ] {
+            assert!(s
+                .accept_reply_event(&reply_event(event_id, project, run), now)
+                .unwrap());
+        }
+        assert!(s
+            .mark_reply_delivered("a2:completed", "2026-11-28T12:00:01Z")
+            .unwrap());
+        assert!(s.mark_reply_dead("b2:completed", "gave up").unwrap());
+        let b1_before = s.reply_events_for_run("b1").unwrap();
+        let b2_before = s.reply_events_for_run("b2").unwrap();
+
+        s.delete_project("p1").unwrap();
+
+        assert!(s.reply_events_for_run("a1").unwrap().is_empty());
+        assert!(s.reply_events_for_run("a2").unwrap().is_empty());
+        assert_eq!(s.reply_events_for_run("b1").unwrap(), b1_before);
+        assert_eq!(s.reply_events_for_run("b2").unwrap(), b2_before);
+        assert_eq!(s.reply_delivery_counts().unwrap(), (1, 0, 1, 0));
+        let orphans: i64 = s
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM reply_deliveries d
+                 WHERE NOT EXISTS (SELECT 1 FROM reply_events e WHERE e.event_id = d.event_id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0);
+        assert!(s
+            .accept_reply_event(&reply_event("a1:completed", "p1", "a1"), now)
+            .unwrap());
+    }
 }
