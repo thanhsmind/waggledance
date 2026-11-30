@@ -1,16 +1,18 @@
 ---
 type: bee.area
 title: bee-bulk-upgrade — upgrading bee across registered projects
-description: "One core call upgrades bee in every registered project that already uses bee: a dry run by default, and on apply it runs bee onboard with apply in each project and commits only the files bee wrote. Three surfaces call it: the waggledance bee upgrade command, the waggledance_bee_upgrade MCP tool, and the home page's Bee tab."
-timestamp: 2026-10-31
+description: "One core call upgrades bee in every registered project that already uses bee: a dry run by default, and on apply it runs bee onboard with apply in each project and commits only the files bee wrote. Two surfaces call it: the waggledance bee upgrade command and the waggledance_bee_upgrade MCP tool. Every subprocess gets a per-call timeout: 120s, 900s with skillstation, and the CLI timeout flag overrides it."
+timestamp: 2026-11-30
 bee:
   id: bee-bulk-upgrade
   lifecycle: active
-  areas: [bee-cockpit, web-interface, cli, mcp-surface]
+  areas: [bee-cockpit, cli, mcp-surface]
   sources: [docs/history/bee-bulk-upgrade/CONTEXT.md, docs/history/bee-bulk-upgrade/plan.md]
 ---
 
 # bee-bulk-upgrade — upgrading bee across registered projects
+
+Read when: changing or debugging waggledance bee upgrade, the waggledance_bee_upgrade MCP tool, or a bee onboard or git call that timed out during an upgrade.
 
 Locked decisions: bee-bulk-upgrade D1-D10 (`docs/history/bee-bulk-upgrade/CONTEXT.md`),
 and bdc40074 (bee-managed paths, `docs/history/bee-upgrade-managed-paths/plan.md`).
@@ -18,21 +20,26 @@ and bdc40074 (bee-managed paths, `docs/history/bee-upgrade-managed-paths/plan.md
 ## What it does
 
 `bee_upgrade::run` takes the registered projects and an `UpgradeOptions`
-(`apply`, `only`, `timeout`). It finds the bee source, then walks the projects
+(`apply`, `only`, `skillstation`, `timeout`). It finds the bee source, then walks the projects
 in a plain serial loop and returns an `UpgradeReport`: the source root, its
 short HEAD sha (`source_head`), branch (`source_branch`) and dirty flag
 (`source_dirty`), the `target_version`, whether the run applied, and one
-`ProjectUpgrade` row per project. A row carries `branch`, `from_version` (read
+`ProjectUpgrade` row per project. The report also echoes `skillstation`. A row carries `branch`, `from_version` (read
 from the project's `.bee/onboarding.json`), `to_version`, bee's `notices`,
 `outside_repo`, and an `outcome`.
 
 Without `apply`, the run calls `bee onboard` in dry-run form only and writes
-nothing. `only` narrows the run to named project ids. An id that is not
+nothing. With `skillstation`, both the dry-run and the apply `bee onboard`
+calls also pass `--skillstation`, which publishes bee's skillstation skills
+into the hub. `only` narrows the run to named project ids. An id that is not
 registered refuses the whole run with `UnknownProjects`.
 
 ## Surfaces
 
-All three surfaces call the same core function (D1).
+Both surfaces call the same core function (D1). There is no web surface:
+the home page's Bee tab, `/api/bee/upgrade` and its `server.rs`/`views.rs`
+handlers were deleted with the rest of the web server in a1518d2, when the
+daemon became headless.
 
 ### CLI command
 
@@ -42,6 +49,10 @@ daemon.
 
 - The apply flag runs the upgrade. Without it the command is a dry run.
 - The project flag names one project id. Repeat it to name several.
+- The skillstation flag passes `--skillstation` to every `bee onboard` call.
+- The timeout flag takes whole seconds (`--timeout <SECS>`, an unsigned
+  integer; a negative, fractional or out-of-range value is a parse error).
+  See Timeout.
 - The json flag prints the `UpgradeReport` unchanged. Without it,
   `render_upgrade_text` prints a table.
 
@@ -52,24 +63,14 @@ daemon.
 
 - `apply`: boolean, default `false`. Any other type is refused.
 - `projects`: an array of project id strings. Anything else is refused.
+- `skillstation`: boolean, default `false`. Any other type is refused.
+
+The tool takes no timeout argument; it always uses the skillstation-aware
+default (see Timeout).
 
 `apply` set to `true` with no `projects`, or an empty list, is refused with
 `apply true needs a non-empty projects list the human has approved` (D9). The
 structured result is the core report.
-
-### Bee tab
-
-The home page's fourth tab, `HomeTab::Bee`, at `/?tab=bee`, also linked from
-the desktop topbar. `bee_tab` renders the dry-run table. Each `pending` row has
-its own form that posts `project` to `/api/bee/upgrade`; one "Upgrade all
-pending" form posts `all`. The route sits in the existing router, so the
-cross-site POST guard covers it. `bee_upgrade_apply` refuses a POST with
-neither field with status 400, and upgrades nothing. On success the tab
-re-renders with the applied report: each row shows its commit or its reason.
-Skipped and failed rows have no Upgrade button.
-
-bee's design gate checks HTML files only. It does not cover the Bee tab,
-which Rust renders in `views.rs`.
 
 ## Source discovery
 
@@ -154,14 +155,38 @@ Apply succeeds only when bee's own status is `applied`. Any other status is
 
 ## Timeout
 
-Every `bee onboard` and git call runs through `run_with_deadline`, with the
-`timeout` from `UpgradeOptions`. The default is 120 seconds per call, and all
-three surfaces use the default. A call past its deadline is killed, its row
-fails with `timed out`, and the run goes on to the next project.
+The timeout is a per-subprocess deadline, never a per-project or per-run
+budget. Every child process the run starts goes through `run_with_deadline`
+with the same `timeout` from `UpgradeOptions`: the dry-run and apply
+`bee onboard` calls, and every git call — the source's HEAD, branch and dirty
+reads, the per-project worktree, branch and status reads, and the apply's
+add and commit. A project therefore makes several calls, each with its own
+full deadline, and the serial run has no overall cap.
+
+`onboard_timeout(skillstation)` picks the default: 120 seconds, or 900
+seconds when `skillstation` is set, because a skillstation onboard publishes
+skills into the hub and ran past 120s (cfc41f5). `UpgradeOptions::default()`
+uses the 120-second value.
+
+| Surface | Timeout used |
+|---|---|
+| CLI, no timeout flag | `onboard_timeout(skillstation)`: 120s, or 900s with the skillstation flag |
+| CLI, `--timeout N` | N seconds for every call, with or without the skillstation flag |
+| MCP tool | `onboard_timeout(skillstation)`; no override argument |
+| web | none — no web surface exists |
+
+The CLI help says "Seconds each bee onboard call may run", but the value
+bounds every git call too. `--timeout 0` sets a deadline that has already
+passed, so any call still running at its first poll is killed. The deadline
+is polled every 10ms; a call past it is killed, and the error reads
+`bee onboard timed out after Ns` or `git timed out after Ns`. A timed-out
+`bee onboard` fails only its own row and the run goes on to the next project;
+a timed-out git read degrades the way that read's other failures do (for
+example, a failed worktree probe skips the row as `not a git repository`).
 
 ## Pointers
 
-- `crates/waggledance-core/src/bee_upgrade.rs` — the core: `run`,
+- `crates/waggledance-core/src/bee_upgrade.rs` — the core: `onboard_timeout`, `run`,
   `find_source`, skip rules, `expand_paths`, commit isolation, outcomes.
 - `crates/waggledance-core/src/process.rs` — `run_with_deadline`, shared with
   `git_diff`.
@@ -169,6 +194,3 @@ fails with `timed out`, and the run goes on to the next project.
   `render_upgrade_text`.
 - `crates/waggledance/src/mcp.rs` — `bee_upgrade_schema`,
   `handle_bee_upgrade`.
-- `crates/waggledance/src/server.rs` — `/api/bee/upgrade`,
-  `bee_upgrade_apply`, `bee_upgrade_html`.
-- `crates/waggledance/src/views.rs` — `HomeTab::Bee`, `bee_tab`.
