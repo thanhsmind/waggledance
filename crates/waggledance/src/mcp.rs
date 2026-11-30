@@ -472,7 +472,7 @@ fn handle_bee_upgrade(id: Option<Value>, engine: &Engine, args: &Value) -> Value
         apply,
         only,
         skillstation,
-        ..Default::default()
+        timeout: waggledance_core::bee_upgrade::onboard_timeout(skillstation),
     };
     let report = match waggledance_core::bee_upgrade::run(&projects, &opts) {
         Ok(r) => r,

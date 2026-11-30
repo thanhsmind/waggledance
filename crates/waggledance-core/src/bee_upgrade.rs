@@ -26,13 +26,21 @@ pub struct UpgradeOptions {
     pub timeout: Duration,
 }
 
+pub fn onboard_timeout(skillstation: bool) -> Duration {
+    if skillstation {
+        Duration::from_secs(900)
+    } else {
+        Duration::from_secs(120)
+    }
+}
+
 impl Default for UpgradeOptions {
     fn default() -> Self {
         Self {
             apply: false,
             only: Vec::new(),
             skillstation: false,
-            timeout: Duration::from_secs(120),
+            timeout: onboard_timeout(false),
         }
     }
 }
@@ -701,6 +709,12 @@ JSON
             skillstation: false,
             timeout: Duration::from_secs(30),
         }
+    }
+
+    #[test]
+    fn a_skillstation_onboard_gets_more_than_the_plain_deadline() {
+        assert_eq!(onboard_timeout(false), Duration::from_secs(120));
+        assert!(onboard_timeout(true) >= Duration::from_secs(900));
     }
 
     fn calls(src: &Project) -> String {
