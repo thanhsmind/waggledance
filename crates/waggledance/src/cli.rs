@@ -327,6 +327,12 @@ pub enum BeeAction {
             help = "Also pass --skillstation to bee onboard: publish bee's skillstation skills into the hub"
         )]
         skillstation: bool,
+        #[arg(
+            long = "timeout",
+            value_name = "SECS",
+            help = "Seconds each bee onboard call may run (default 120, 900 with --skillstation)"
+        )]
+        timeout: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -436,8 +442,9 @@ pub fn run(cli: Cli) -> Result<()> {
                 apply,
                 project,
                 skillstation,
+                timeout,
                 json,
-            } => cmd_bee_upgrade(apply, project, skillstation, json),
+            } => cmd_bee_upgrade(apply, project, skillstation, timeout, json),
             BeeAction::Config { action } => cmd_bee_config(action),
         },
         Command::Version => {
@@ -523,14 +530,22 @@ fn cmd_config_edit() -> Result<()> {
     Ok(())
 }
 
-fn cmd_bee_upgrade(apply: bool, only: Vec<String>, skillstation: bool, json: bool) -> Result<()> {
+fn cmd_bee_upgrade(
+    apply: bool,
+    only: Vec<String>,
+    skillstation: bool,
+    timeout: Option<u64>,
+    json: bool,
+) -> Result<()> {
     let engine = runtime::build_engine()?;
     let projects = engine.list_projects()?;
     let opts = UpgradeOptions {
         apply,
         only,
         skillstation,
-        ..Default::default()
+        timeout: timeout
+            .map(std::time::Duration::from_secs)
+            .unwrap_or_else(|| bee_upgrade::onboard_timeout(skillstation)),
     };
     let report = bee_upgrade::run(&projects, &opts).map_err(|e| anyhow::anyhow!("{e}"))?;
     if json {
