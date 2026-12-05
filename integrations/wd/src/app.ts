@@ -2,6 +2,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import type { SubmissionId } from "@earendil-works/pi-durable";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { createBoard } from "./board.ts";
 import type { Config } from "./config.ts";
 import { answerText, context, openWdHarness, type WdHarness } from "./harness.ts";
 import { acquireLock } from "./lock.ts";
@@ -77,6 +78,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 			model: config.model,
 			models: deps.models,
 			spool,
+			...(config.board === undefined ? {} : { board: createBoard(config.board) }),
 			onFailure: fail,
 			onReport: (kind) => log(`pi-durable report: ${kind}`),
 		});

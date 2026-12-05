@@ -2,6 +2,12 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
+export type BoardSettings = {
+	readonly url: string;
+	readonly token: string | undefined;
+	readonly tokenFile: string;
+};
+
 export type Config = {
 	readonly telegramToken: string;
 	readonly ownerChatId: string;
@@ -9,6 +15,7 @@ export type Config = {
 	readonly home: string;
 	readonly model: string;
 	readonly telegramApi: string;
+	readonly board?: BoardSettings;
 };
 
 export class ConfigError extends Error {}
@@ -16,6 +23,7 @@ export class ConfigError extends Error {}
 const REQUIRED_KEYS = ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID", "OPENAI_API_KEY"] as const;
 const DEFAULT_MODEL = "openai/gpt-6-astra";
 const DEFAULT_TELEGRAM_API = "https://api.telegram.org";
+const DEFAULT_BOARD_URL = "http://127.0.0.1:8790";
 
 export function parseEnvFile(text: string): Map<string, string> {
 	const values = new Map<string, string>();
@@ -95,5 +103,10 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, op
 		home: plain("WD_HOME", join(homedir(), ".waggledance", "wd")),
 		model,
 		telegramApi: plain("WD_TELEGRAM_API", DEFAULT_TELEGRAM_API),
+		board: {
+			url: plain("TASKBOARD_URL", DEFAULT_BOARD_URL),
+			token: plain("TASKBOARD_TOKEN", "") || undefined,
+			tokenFile: plain("TASKBOARD_TOKEN_FILE", join(homedir(), ".config", "work-gogl-be", "agents", "wd.token")),
+		},
 	};
 }

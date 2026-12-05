@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { join } from "node:path";
+import { type BoardCall, BoardNotConfigured } from "./board.ts";
 import { WD_PROMPT } from "./prompt.ts";
 import type { Conversation as Lane, Spool } from "./spool.ts";
 import { type McpCall, spawnWaggledance } from "./tools/mcp.ts";
@@ -31,11 +32,13 @@ const SETTINGS: HarnessSettings = {
 	afterFailedRun: "continue",
 };
 
-export function wdExtension(call: McpCall, originOf: (conversationId: number) => Origin) {
+const NO_BOARD: BoardCall = () => Promise.reject(new BoardNotConfigured());
+
+export function wdExtension(call: McpCall, originOf: (conversationId: number) => Origin, board: BoardCall = NO_BOARD) {
 	return defineExtension({
 		name: "wd",
 		sections: [section("wd", () => WD_PROMPT, { tag: false })],
-		tools: createWdTools({ call, originOf }),
+		tools: createWdTools({ call, originOf, board }),
 	});
 }
 
@@ -59,6 +62,7 @@ export async function openWdHarness(options: {
 	readonly onFailure: (error: unknown) => void;
 	readonly onReport: (kind: string) => void;
 	readonly waggledance?: McpCall;
+	readonly board?: BoardCall;
 }): Promise<WdHarness> {
 	const ids = new Map<number, Lane>();
 	const originOf = (conversationId: number): Origin => {
@@ -67,7 +71,7 @@ export async function openWdHarness(options: {
 		return originFromSource(running?.source, lane === "owner" ? "telegram" : "session");
 	};
 	const registry = createRegistry();
-	registry.install(wdExtension(options.waggledance ?? spawnWaggledance, originOf));
+	registry.install(wdExtension(options.waggledance ?? spawnWaggledance, originOf, options.board));
 	const storage = await openNodeSqliteStorage(join(options.home, "pi.sqlite"));
 	const harness = await Harness.open(
 		storage,

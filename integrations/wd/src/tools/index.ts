@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { BoardCall } from "../board.ts";
+import { createBoardTools } from "./board.ts";
 import type { McpCall, McpResult } from "./mcp.ts";
 
 export const ORIGINS = ["telegram", "board", "cron", "session"] as const;
@@ -9,6 +11,7 @@ export type Origin = (typeof ORIGINS)[number];
 export type WdToolDeps = {
 	readonly call: McpCall;
 	readonly originOf: (conversationId: number) => Origin;
+	readonly board: BoardCall;
 };
 
 const AS_WD = { WAGGLEDANCE_CALLER: "wd" };
@@ -115,5 +118,6 @@ export function createWdTools(deps: WdToolDeps): ToolRegistration[] {
 				);
 			},
 		}),
+		...createBoardTools(deps.board),
 	];
 }

@@ -17,7 +17,7 @@ try {
 }
 
 process.env.OPENAI_API_KEY = config.openaiApiKey;
-const log = createLogger([config.telegramToken, config.openaiApiKey, config.ownerChatId], bootLog);
+const log = createLogger([config.telegramToken, config.openaiApiKey, config.ownerChatId, config.board?.token ?? ""], bootLog);
 const models = createModels();
 models.setProvider(openaiProvider());
 
