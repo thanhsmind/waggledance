@@ -78,7 +78,7 @@ Self-reminders: `--time HH:MM` only sets the task's time of day (`tools.js:1029`
 - Do not use chat for progress or results (`taskboard/SKILL.md:34`).
 - Do not print, copy or create tokens (`taskboard/SKILL.md:22`; `agent-works/SKILL.md:27-28`).
 - Reach llm-wiki only through `wiki`, never through its file paths (`common.md:16`).
-- Do content work only on Gemini: on another model, defer the work and set a `--time` self-reminder (`common.md:8-12`). This matters to wd only if it does content work.
+- Do content work only on Gemini: on another model, defer the work and set a `--time` self-reminder (`common.md:8-12`). This matters to wd only if it does content work. (waggledance note: trigger [[trigger:wd-is-asked-to-do-content-work-where-the__de5b704b]])
 - Reports to Thành are two lines: status line, then the task link; no pasted logs (`common.md:13`).
 ## 3. Usage rows (row schema part)
 - The response is `{projects: [{id, name}], rows: [...]}`. `projects` is passed through as is (`usage.mjs:453-455`), and the page reads `p.id` and `p.name` (`src/pages/usage.js:247`).

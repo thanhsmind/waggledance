@@ -193,7 +193,7 @@ tasks that have a leader. The rules are code, not a model turn (D8):
 1. When the leader is idle, has sent no mail since its last delivery, and was not yet
    nudged, the daemon takes the project's `LeaderLock`, re-checks idle, sends one
    `paseo send` that asks for the done report, and sets `nudged_at`.
-2. When a nudged leader is still silent on a later beat, the daemon mails wd one
+2. When a nudged leader is still silent on a following beat, the daemon mails wd one
    `progress` message and sets `progress_sent_at`.
 3. When any task's `changed_at` is newer than the last board, the daemon mails wd one
    `board` message (corr `board`, project `all`) listing every open task as

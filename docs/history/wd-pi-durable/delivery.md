@@ -42,7 +42,7 @@ wd is a long-running TypeScript agent in `integrations/wd` on Pi Durable 1.8.0 a
 
 ## Proofs
 
-- Cell-reported: `npm --prefix integrations/wd test` was 50/50 after wdp-2 and 88 after wdp-9, with later cells adding board, late-answer and wake tests. The cell reports are the source of those counts; this consolidation cell ran none of the wd tests.
+- Cell-reported: `npm --prefix integrations/wd test` was 50/50 after wdp-2 and 88 after wdp-9, with the cells after them adding board, late-answer and wake tests. The cell reports are the source of those counts; this consolidation cell ran none of the wd tests.
 - Live against the real binaries in a scratch HOME: the tool tests (wdp-4) and the wake test (wdp-6) run the real `waggledance` daemon and CLI; wdp-12 runs a held wd daemon.
 - Each fix named above has its red result recorded in the cell that made it (the open race, the negative `--reply-to`).
 - Not proven: any run against the owner's real bot, real OpenAI key or real board. D10 rules out a side-by-side period, so the first live run is the cutover itself.

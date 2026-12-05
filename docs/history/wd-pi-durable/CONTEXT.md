@@ -91,7 +91,7 @@ wd, the orchestrator agent that hands work to project leaders through waggledanc
 
 - None.
 
-### Deferred To Planning
+### Deferred To Planning (trigger [[trigger:the-wd-pi-durable-plan-answered-every-de__90edb37f]]; all answered in plan.md)
 
 - [ ] How the daemon wakes the Pi Durable wd in place of `openclaw agent` (signal into a running process, inbox polling by wd, or a reply route) while keeping the ack-on-success rule.
 - [ ] Pi Durable tool recovery: README says a non-replay-safe tool returns `interrupted`, the spec summary says it reruns; read spec §7.3 before relying on either.
@@ -99,7 +99,7 @@ wd, the orchestrator agent that hands work to project leaders through waggledanc
 - [ ] Single-writer storage: how the wd process is supervised (systemd unit) so one process owns the store.
 - [ ] Which wd duties from the agent-works inventory need a Pi Durable equivalent (board wakes, board chat, `check-series-inventory` routine, Usage page rows).
 
-## Deferred Ideas
+## Deferred Ideas (trigger [[trigger:the-owner-asks-for-wd-on-lark-or-the-web__c65917aa]]; daemon gaps in PBI p-7515f0a2)
 
 - Lark and Web channels — out of the first release (D5).
 - Daemon durability gaps found while scouting: notify sends before marking delivered (`notify/mod.rs:198-207`), `recover` re-queues a working non-Paseo run (`delivery.rs:520-522`), retry backoff lives only in memory — separate daemon work.
@@ -107,4 +107,4 @@ wd, the orchestrator agent that hands work to project leaders through waggledanc
 
 ## Handoff Note
 
-CONTEXT.md is the source of truth. Decision IDs are stable. Planning reads locked decisions, the read set, code context, canonical references, and deferred-to-planning questions.
+CONTEXT.md is the source of truth. Decision IDs are stable. Planning reads locked decisions, the read set, code context, canonical references, and the open planning questions above.
