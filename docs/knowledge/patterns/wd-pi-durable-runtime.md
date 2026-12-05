@@ -1,0 +1,69 @@
+---
+type: bee.pattern
+title: The Pi Durable wd takes every outside request through a host spool and is the only opener of the Pi store
+description: "Practice: integrations/wd runs one long-lived process that owns the Pi Durable SQLite store; Telegram updates and every other caller become rows in spool.db keyed by a unique key, drained in insert order into submit with requestId key#attempt; sends are keyed in an outbox by submission id and part index; the offset advances only after the spool insert."
+timestamp: 2026-12-05
+bee:
+  id: wd-pi-durable-runtime
+  lifecycle: active
+  areas: [orchestration]
+  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/test/docs.test.ts, integrations/wd/wd.service]
+  sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md, docs/history/wd-pi-durable/delivery.md]
+  polarity: practice
+  signature: a request for wd from Telegram, main or the board
+---
+
+# The Pi Durable wd takes every outside request through a host spool and is the only opener of the Pi store
+
+Read when: you add a caller that must reach wd, change how wd answers on Telegram, or see a duplicate or missing wd reply after a restart.
+
+Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-durable/CONTEXT.md`). The daemon side of the hand-off and wake is [wd-direct-leader](wd-direct-leader.md). What shipped and what the owner still does is `docs/history/wd-pi-durable/delivery.md`.
+
+## Why it is shaped this way
+
+- Pi Durable writes one storage from one process with no cross-process locking. So only the long-running wd process opens `pi.sqlite`, and `wd.lock` refuses a second process on the same home. A caller never opens the Pi store; it inserts a spool row.
+- The spool is a separate SQLite file so a caller can insert while wd is down and the row runs when wd returns. The unique key plus `INSERT OR IGNORE` makes a retried insert a no-op; `requestId = key#attempt` makes a retried submit return the first submission. Together a restart between submit and the offset write runs an update once.
+- Telegram has no idempotent send. The outbox records a part after Telegram's ok, so a crash in that gap can repeat one part. That window is accepted by the owner's plan, not closed.
+- Only a row with `deliver` on is sent to Telegram; board and cron rows go to the ops conversation and stay silent. Spool `seq` never reuses a number (AUTOINCREMENT) because the daemon's inbox seq can.
+- Secrets come only from the file `WD_ENV_FILE` names, which must sit outside the repo, and the logger redacts their values.
+- The eight waggledance tools each spawn `waggledance mcp` per call, as `wd-bridge.py` does. `handoff` derives its corr from the tool call id as `t-<6 hex>` (a `:` in it skips the daemon's hand-off origin logic) and is the one replay-safe tool, because the daemon refuses a second run for the same request id; a 6 hex corr can collide across two different calls in one project, a guess accepted as rare. Its origin comes from the running spool row of the calling conversation, since a tool cannot see its submission's source. `permit` refuses without `req_id` before any call.
+- `reply`, `redo` and `permit` must stay not replay-safe. The daemon's `reply` and `redo` dispatch with request id `corr:1`, `corr:2`, … and skip a taken number, so a rerun after a crash would queue a second leader run. Against Pi Durable 1.8.0 a crash in the middle of `reply` is not rerun on reopen: the model gets an error result "Tool reply was interrupted and may have partially run". A crash in the middle of `handoff` is rerun with the same call id and the daemon answers "request already accepted". The model may still call `reply` again after the interrupted result; that is the model's choice, not a replay, and nothing guards it today.
+- The tool tests run the real `waggledance` binary in a scratch HOME. `[paseo] enabled = true` with a missing binary lets `reply` queue a run with no Paseo, and setting `tasks.leader_id` stands in for the daemon's delivery. A `waggledance` shim first on PATH logs each tool call, so a test can prove that no call was made.
+
+## Board tools
+
+- wd talks to the agent-works board over HTTP from the process itself, not through `work` or `waggledance mcp`. The token comes from `TASKBOARD_TOKEN` (env, then `WD_ENV_FILE`), else from `TASKBOARD_TOKEN_FILE` read at each call (D12: wd loads it, no agent reads it). A missing token is a typed error shown as `board is not configured` when a board tool runs, never a startup failure, so Telegram and the waggledance tools work without it. Every token the client resolves, env or file, is handed to the logger's redaction list at call time (`hide`), because a file token is not known when the logger is built.
+- `TASKBOARD_AGENT=wd` is in `wd.service` as an `Environment=` line and nothing in `integrations/wd/src` reads it: the agent-works contract names it for the `work` CLI, and wd's identity on the board is its token. It stays in the unit, not in `wd.env`, because the unit passes only `wd.service.env` to the process and `config.ts` picks known keys out of `wd.env` rather than exporting them. A runbook check that greps the journal for `board is not configured` cannot fail at start, since the token is read per call and board tools log nothing; only a board tool run proves the token.
+- Every board write that takes a `request_id` derives it from the tool call id (`wd-<16 hex>`), so a rerun after a crash is deduped by the board. `board_update` and `board_subtasks` carry no `request_id` and stay not replay-safe. There is deliberately no react tool: the board reacts itself.
+- The rules of agent-works contract section 2 live in `prompt.ts`; agent-works owns the contract (`docs/history/wd-pi-durable/agent-works-contracts.md`), so a change there means a change to that prompt section.
+
+## Wake and submit contract
+
+- `[openclaw] cli` can name any command, so the daemon's wake reaches wd by pointing it at `integrations/wd/src/cli.ts` with `agent_id` still set (heartbeat and the permission watcher stay off while it is empty). The wake argv shape is the OpenClaw one and must not change.
+- `wd agent` acks the daemon only after the row's run ends: stdout `{"status":"ok"}` is what the wake reads as done. A failed run or a timeout exits non-zero, so the daemon retries and dead-letters. The wait defaults to 840 seconds because the daemon gives a turn 900.
+- The spool key is `inbox-<seq>-<first 12 hex of sha256(frame)>`. The daemon can reuse a seq, so the frame hash makes a reused seq with a new frame a new row; seq and corr come only from the first `[waggledance#<corr> #<seq>]` tag, since a body can contain `#123`. A frame with no tag exits non-zero before the spool is opened.
+- A repeat of a failed key resets the row to pending with attempt + 1, so the unit submits `key#2`; a repeat of a pending or running key waits on the same row rather than adding one; a done key answers ok at once.
+- Only `--deliver --channel telegram` makes a wake row owner-delivered. Every other wake row is silent in the ops conversation. `wd submit` rows (main, board) are silent unless `--deliver`.
+- Pitfall: `[openclaw] telegram_to` can be a negative Telegram group chat id, and the daemon sends it as a separate word after `--reply-to`. Node `parseArgs` in strict mode reads `-100777` as an unknown option and rejects the whole argv ("argument is ambiguous"), so every delivered wake would fail and dead-letter. `joinReplyTo` in `agent.ts` folds a dash-led value into `--reply-to=<value>` before parsing; the value itself is not used.
+- Neither verb opens `pi.sqlite`, so they run while the unit is up. They need the unit's `WD_HOME`.
+
+## Rejected
+
+- A second writer for `wd agent` to the Pi store: single-writer storage, rejected in the plan.
+- Advancing the Telegram offset before the spool insert: a crash then loses the update.
+
+## A board answer that outlives its waiter
+
+- The board waits 14 minutes on `submit --wait`; a longer run would lose its answer. On timeout a `board` waiter marks the row abandoned with one conditional insert into `meta` that holds only while the row is pending or running, so a row that finished first is printed instead. app.ts posts a finished abandoned row to `/chat` with `request_id` `late-<key>`, records it in `meta`, and counts failed tries there, so a restart neither reposts nor retries past `MAX_SEND_TRIES`.
+- Marks live in `meta`, not new `spool` columns, because `CREATE TABLE IF NOT EXISTS` would not migrate a spool.db that already exists.
+
+## The runbook parity test
+
+- The cutover has no fallback (D10, D11), so a runbook that names a key, verb or flag the code no longer has fails during the owner's one sitting. `test/docs.test.ts` keeps `CUTOVER.md`, the README and the delivery record true to the code. A doc that names a key or flag the code lacks fails it, and so does a key or flag renamed in the code.
+- It checks by behavior, not by reading the source: a key counts as read when setting or removing it changes what `loadConfig`, `wdHome` or `wd agent` does. A grep of the source for the key name was rejected, because a key can still appear in the source while nothing reads it. The test also accepts a key that `wd.service` sets as `Environment=` (`TASKBOARD_AGENT`) and a shell variable the runbook assigns itself (`export`, `read`).
+- The `wd agent` probe runs in a child process with `HOME` and `WD_HOME` in a temp directory and a 5 second kill. If a key were renamed in the code, an in-process probe would fall back to the owner's real `~/.waggledance/wd` spool, or wait 840 seconds.
+- A token-shaped hit (40 or more `[A-Za-z0-9_:-]` characters) is reported by offset and length only, never by value.
+
+## Find the current shape
+
+Read `integrations/wd/src/spool.ts` for the table columns and `integrations/wd/README.md` for the run and state layout; `npm --prefix integrations/wd test` proves the guarantees on a fake Telegram server and a faux model. Conditions: holds while the package pins Pi Durable 1.8.0, an experimental API.
