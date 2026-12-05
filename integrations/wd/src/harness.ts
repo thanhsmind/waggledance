@@ -13,7 +13,9 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { join } from "node:path";
 import { WD_PROMPT } from "./prompt.ts";
-import type { Spool } from "./spool.ts";
+import type { Conversation as Lane, Spool } from "./spool.ts";
+import { type McpCall, spawnWaggledance } from "./tools/mcp.ts";
+import { createWdTools, type Origin, originFromSource } from "./tools/index.ts";
 
 export const context = BACKGROUND_CONTEXT;
 
@@ -29,10 +31,13 @@ const SETTINGS: HarnessSettings = {
 	afterFailedRun: "continue",
 };
 
-export const WdExtension = defineExtension({
-	name: "wd",
-	sections: [section("wd", () => WD_PROMPT, { tag: false })],
-});
+export function wdExtension(call: McpCall, originOf: (conversationId: number) => Origin) {
+	return defineExtension({
+		name: "wd",
+		sections: [section("wd", () => WD_PROMPT, { tag: false })],
+		tools: createWdTools({ call, originOf }),
+	});
+}
 
 export type WdHarness = {
 	readonly harness: Harness;
@@ -53,9 +58,16 @@ export async function openWdHarness(options: {
 	readonly spool: Spool;
 	readonly onFailure: (error: unknown) => void;
 	readonly onReport: (kind: string) => void;
+	readonly waggledance?: McpCall;
 }): Promise<WdHarness> {
+	const ids = new Map<number, Lane>();
+	const originOf = (conversationId: number): Origin => {
+		const lane = ids.get(conversationId) ?? "owner";
+		const running = options.spool.runnable().find((row) => row.status === "running" && row.conversation === lane);
+		return originFromSource(running?.source, lane === "owner" ? "telegram" : "session");
+	};
 	const registry = createRegistry();
-	registry.install(WdExtension);
+	registry.install(wdExtension(options.waggledance ?? spawnWaggledance, originOf));
 	const storage = await openNodeSqliteStorage(join(options.home, "pi.sqlite"));
 	const harness = await Harness.open(
 		storage,
@@ -78,6 +90,8 @@ export async function openWdHarness(options: {
 	const ops = existing ?? (await harness.createConversation({ ownership: { kind: "ownerless" }, agent }, context));
 	if (opsId === undefined || existing === undefined) options.spool.setMeta("ops_conversation", String(ops.id));
 	await ops.configure(agent, context);
+	ids.set(Number(owner.id), "owner");
+	ids.set(Number(ops.id), "ops");
 	harness.resume();
 	return {
 		harness,
