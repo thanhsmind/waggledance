@@ -1881,6 +1881,37 @@ mod tests {
     }
 
     #[test]
+    fn a_project_with_only_fix_at_present_dispatches_nothing_live_or_dry() {
+        for dry_run in [false, true] {
+            let (engine, _project, _dir) = engine();
+            let dispatcher = Recording::default();
+            let report = daily_run(
+                &engine,
+                due("fix-at"),
+                paths(),
+                &dispatcher,
+                "2026-12-05T18:00:00Z",
+                dry_run,
+            );
+            assert!(dispatcher.calls.borrow().is_empty());
+            assert!(engine.list_upkeep_dispatches().unwrap().is_empty());
+            let project = &report.projects[0];
+            assert_eq!(project.outcome, "skipped");
+            assert!(project.kinds.is_empty());
+            assert!(
+                project.detail.contains("not run daily: fix-at"),
+                "{}",
+                project.detail
+            );
+            if !dry_run {
+                let ticks = engine.list_upkeep_ticks().unwrap();
+                assert_eq!(ticks[0].outcome, "skipped");
+                assert!(ticks[0].detail.contains("fix-at"), "{}", ticks[0].detail);
+            }
+        }
+    }
+
+    #[test]
     fn an_opted_out_project_is_not_looked_at_in_the_daily_pass() {
         let (engine, _project, dir) = engine();
         std::fs::write(dir.path().join(".waggledance.toml"), "upkeep = false\n").unwrap();
