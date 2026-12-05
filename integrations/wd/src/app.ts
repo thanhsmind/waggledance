@@ -1,0 +1,251 @@
+import type { Models } from "@earendil-works/pi-ai/models";
+import type { SubmissionId } from "@earendil-works/pi-durable";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { Config } from "./config.ts";
+import { answerText, context, openWdHarness, type WdHarness } from "./harness.ts";
+import { acquireLock } from "./lock.ts";
+import { describeError, type Logger } from "./log.ts";
+import { type Conversation, Spool, type SpoolRow } from "./spool.ts";
+import { createTelegram, inboundRow, splitParts } from "./telegram.ts";
+
+export const MAX_SEND_TRIES = 5;
+
+export type Timing = {
+	readonly drainMs: number;
+	readonly pollSeconds: number;
+	readonly retryDelayMs: number;
+	readonly typingMs: number;
+};
+
+export const DEFAULT_TIMING: Timing = { drainMs: 250, pollSeconds: 30, retryDelayMs: 2000, typingMs: 4000 };
+
+export type Wd = {
+	readonly closed: Promise<void>;
+	stop(): Promise<void>;
+};
+
+export type WdDeps = {
+	readonly config: Config;
+	readonly models: Models;
+	readonly log: Logger;
+	readonly fetch?: typeof fetch;
+	readonly timing?: Partial<Timing>;
+};
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal.aborted) return resolve();
+		const timer = setTimeout(done, ms);
+		function done() {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", done);
+			resolve();
+		}
+		signal.addEventListener("abort", done);
+	});
+}
+
+export async function startWd(deps: WdDeps): Promise<Wd> {
+	const { config, log } = deps;
+	const timing = { ...DEFAULT_TIMING, ...deps.timing };
+	mkdirSync(config.home, { recursive: true, mode: 0o700 });
+	const release = acquireLock(join(config.home, "wd.lock"));
+	const spool = Spool.open(join(config.home, "spool.db"));
+	const telegram = createTelegram({
+		token: config.telegramToken,
+		api: config.telegramApi,
+		...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+	});
+	const stopping = new AbortController();
+	const signal = stopping.signal;
+	let resolveClosed!: () => void;
+	const closed = new Promise<void>((resolve) => {
+		resolveClosed = resolve;
+	});
+	let failure: unknown;
+	const fail = (error: unknown) => {
+		if (failure !== undefined) return;
+		failure = error;
+		log(`wd stopping: ${describeError(error)}`);
+		stopping.abort();
+	};
+	let wdHarness: WdHarness;
+	try {
+		wdHarness = await openWdHarness({
+			home: config.home,
+			model: config.model,
+			models: deps.models,
+			spool,
+			onFailure: fail,
+			onReport: (kind) => log(`pi-durable report: ${kind}`),
+		});
+	} catch (error) {
+		spool.close();
+		release();
+		throw error;
+	}
+	const conversations: Record<Conversation, Awaited<ReturnType<typeof openWdHarness>>["owner"]> = {
+		owner: wdHarness.owner,
+		ops: wdHarness.ops,
+	};
+
+	let wake = () => {};
+	const inflight = new Set<string>();
+	const background = new Set<Promise<void>>();
+	let deliveries: Promise<void> = Promise.resolve();
+
+	let typingRuns = 0;
+	let typingTimer: ReturnType<typeof setInterval> | undefined;
+	const pingTyping = () => {
+		telegram.sendTyping(config.ownerChatId).catch(() => {});
+	};
+	const typingStart = () => {
+		typingRuns += 1;
+		if (typingTimer === undefined) {
+			pingTyping();
+			typingTimer = setInterval(pingTyping, timing.typingMs);
+		}
+	};
+	const typingStop = () => {
+		typingRuns -= 1;
+		if (typingRuns === 0 && typingTimer !== undefined) {
+			clearInterval(typingTimer);
+			typingTimer = undefined;
+		}
+	};
+
+	const sendWithRetry = async (text: string): Promise<boolean> => {
+		for (let attempt = 1; attempt <= MAX_SEND_TRIES; attempt++) {
+			try {
+				await telegram.sendMessage(config.ownerChatId, text);
+				return true;
+			} catch (error) {
+				if (attempt === MAX_SEND_TRIES) log(`telegram send failed ${MAX_SEND_TRIES} times: ${describeError(error)}`);
+				else await sleep(timing.retryDelayMs, signal);
+				if (signal.aborted) return false;
+			}
+		}
+		return false;
+	};
+
+	const deliver = async (row: SpoolRow): Promise<void> => {
+		const submissionId = row.submissionId;
+		if (!row.deliver || submissionId === null || row.result === null) return;
+		const parts = splitParts(row.result);
+		for (const [index, part] of parts.entries()) {
+			if (spool.hasPart(submissionId, index)) continue;
+			if (signal.aborted) return;
+			if (!(await sendWithRetry(part))) {
+				if (!signal.aborted) {
+					spool.setDelivered(row.seq, 2);
+					log(`outbox dead: row ${row.key} part ${index} after ${MAX_SEND_TRIES} tries`);
+				}
+				return;
+			}
+			spool.recordPart(submissionId, index);
+		}
+		spool.setDelivered(row.seq, 1);
+	};
+
+	const queueDelivery = (row: SpoolRow) => {
+		deliveries = deliveries.then(() => deliver(row)).catch((error) => log(`delivery error: ${describeError(error)}`));
+	};
+
+	const settle = async (row: SpoolRow, conversation: Conversation, submissionId: string) => {
+		const submission = await wdHarness.harness.submission(Number(submissionId) as SubmissionId, context);
+		if (submission === undefined) throw new Error("submission vanished");
+		const settled = await submission.wait(context);
+		const conv = conversations[conversation];
+		if (settled.status === "done") {
+			const text = await answerText(conv, settled);
+			spool.finish(row.seq, "done", text);
+			const done = spool.get(row.key);
+			if (done !== undefined) queueDelivery(done);
+		} else {
+			spool.finish(row.seq, "failed", settled.reason);
+			log(`run failed: row ${row.key} reason ${settled.reason}`);
+		}
+	};
+
+	const drain = async () => {
+		for (const row of spool.runnable()) {
+			if (signal.aborted) return;
+			if (inflight.has(row.key)) continue;
+			inflight.add(row.key);
+			try {
+				const conv = conversations[row.conversation];
+				if (row.deliver) typingStart();
+				const submission = await conv.submit(
+					{ type: "input", content: row.text, requestId: `${row.key}#${row.attempt}` },
+					context,
+				);
+				spool.markRunning(row.seq, String(submission.id));
+				const task = settle(row, row.conversation, String(submission.id))
+					.catch((error) => {
+						if (!signal.aborted) log(`run wait error: row ${row.key}: ${describeError(error)}`);
+					})
+					.finally(() => {
+						inflight.delete(row.key);
+						if (row.deliver) typingStop();
+						background.delete(task);
+					});
+				background.add(task);
+			} catch (error) {
+				inflight.delete(row.key);
+				if (row.deliver) typingStop();
+				if (!signal.aborted) log(`submit error: row ${row.key}: ${describeError(error)}`);
+				return;
+			}
+		}
+	};
+
+	const drainLoop = async () => {
+		while (!signal.aborted) {
+			await drain();
+			await new Promise<void>((resolve) => {
+				wake = resolve;
+				void sleep(timing.drainMs, signal).then(resolve);
+			});
+		}
+	};
+
+	const pollLoop = async () => {
+		while (!signal.aborted) {
+			try {
+				const updates = await telegram.getUpdates(spool.offset(), timing.pollSeconds, signal);
+				for (const update of updates) {
+					const row = inboundRow(update, config.ownerChatId);
+					if (row !== undefined) spool.insert(row);
+					spool.advanceOffset(update.update_id + 1);
+				}
+				if (updates.length > 0) wake();
+			} catch (error) {
+				if (signal.aborted) return;
+				log(`telegram poll error: ${describeError(error)}`);
+				await sleep(timing.retryDelayMs, signal);
+			}
+		}
+	};
+
+	for (const row of spool.undelivered()) queueDelivery(row);
+	const loops = [drainLoop(), pollLoop()];
+
+	void Promise.all(loops).then(async () => {
+		await Promise.allSettled([...background]);
+		await deliveries;
+		if (typingTimer !== undefined) clearInterval(typingTimer);
+		await wdHarness.close().catch(() => {});
+		spool.close();
+		release();
+		resolveClosed();
+	});
+
+	return {
+		closed,
+		stop: async () => {
+			stopping.abort();
+			await closed;
+		},
+	};
+}

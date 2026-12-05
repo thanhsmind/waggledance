@@ -1,0 +1,16 @@
+[Unit]
+Description=wd, the waggledance orchestrator on Pi Durable
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/waggledance/integrations/wd
+EnvironmentFile=%h/.config/waggledance/wd.service.env
+ExecStart=/usr/bin/env node --experimental-strip-types src/main.ts
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
