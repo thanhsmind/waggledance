@@ -7,6 +7,7 @@ import type { Config } from "./config.ts";
 import { answerText, context, openWdHarness, type WdHarness } from "./harness.ts";
 import { acquireLock } from "./lock.ts";
 import { describeError, type Logger } from "./log.ts";
+import { BACK_LINE, backId, classify, clearOutage, heldUntil, noticeId, noticeLine, observe, type Outage, readOutage, writeOutage } from "./outage.ts";
 import { type Conversation, Spool, type SpoolRow } from "./spool.ts";
 import { createTelegram, inboundRow, splitParts } from "./telegram.ts";
 
@@ -164,6 +165,54 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		spool.setDelivered(row.seq, 1);
 	};
 
+	const queueNotice = (id: string, text: string, onSent: () => void) => {
+		deliveries = deliveries
+			.then(async () => {
+				if (signal.aborted) return;
+				if (!spool.hasPart(id, 0)) {
+					spool.markSending(id, 0);
+					if (!(await sendWithRetry(text))) return;
+					spool.recordPart(id, 0);
+				}
+				onSent();
+			})
+			.catch((error) => log(`notice error: ${describeError(error)}`));
+	};
+
+	const queueOutageNotice = (outage: Outage) => {
+		queueNotice(noticeId(outage), noticeLine(outage, Date.now()), () => {
+			const current = readOutage(spool);
+			if (current !== undefined && current.startedAt === outage.startedAt) writeOutage(spool, { ...current, notified: true });
+		});
+	};
+
+	const queueBack = (outage: Outage) => {
+		queueNotice(backId(outage), BACK_LINE, () => {
+			const current = readOutage(spool);
+			if (current !== undefined && current.closed && current.startedAt === outage.startedAt) clearOutage(spool);
+		});
+	};
+
+	const recordOutage = (found: ReturnType<typeof classify>) => {
+		const current = readOutage(spool);
+		if (current?.closed) queueBack(current);
+		const next = observe(current, found, Date.now());
+		writeOutage(spool, next);
+		if (current === undefined || current.closed) {
+			log(`outage opened: ${next.cause}`);
+			queueOutageNotice(next);
+		}
+	};
+
+	const closeOutage = () => {
+		const open = readOutage(spool);
+		if (open === undefined || open.closed) return;
+		const closed = { ...open, closed: true };
+		writeOutage(spool, closed);
+		log(`outage closed: ${open.cause}`);
+		queueBack(closed);
+	};
+
 	const queueDelivery = (row: SpoolRow) => {
 		deliveries = deliveries.then(() => deliver(row)).catch((error) => log(`delivery error: ${describeError(error)}`));
 	};
@@ -198,12 +247,22 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		const settled = await submission.wait(context);
 		const conv = conversations[conversation];
 		if (settled.status === "done") {
+			closeOutage();
 			const text = await answerText(conv, settled);
 			spool.finish(row.seq, "done", text);
 			const done = spool.get(row.key);
 			if (done !== undefined) queueDelivery(done);
 			track(postLate());
 		} else {
+			if (settled.reason === "model_error" || settled.reason === "no_model") {
+				const found = classify(settled.reason, typeof settled.detail === "string" ? settled.detail : "", Date.now());
+				recordOutage(found);
+				if (found.cause === "usage_limit" && found.resumeAt !== undefined) {
+					spool.hold(row.seq);
+					log(`run held: row ${row.key} until ${new Date(found.resumeAt).toISOString()}`);
+					return;
+				}
+			}
 			spool.finish(row.seq, "failed", settled.reason);
 			log(`run failed: row ${row.key} reason ${settled.reason}`);
 		}
@@ -218,6 +277,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 
 	const drain = async () => {
 		track(postLate());
+		if (heldUntil(readOutage(spool), Date.now()) !== undefined) return;
 		for (const row of spool.runnable()) {
 			if (signal.aborted) return;
 			if (inflight.has(row.key)) continue;
@@ -278,6 +338,9 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 	};
 
 	for (const row of spool.undelivered()) queueDelivery(row);
+	const open = readOutage(spool);
+	if (open !== undefined && !open.notified) queueOutageNotice(open);
+	if (open?.closed) queueBack(open);
 	const loops = [drainLoop(), pollLoop()];
 
 	void Promise.all(loops).then(async () => {

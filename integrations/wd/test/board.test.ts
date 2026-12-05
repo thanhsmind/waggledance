@@ -206,14 +206,15 @@ test("the prompt carries the board rules and keeps the waggledance board frame r
 		"board_finish",
 		"blocked_by",
 		"Anh Thành nhắn trong trang Chat của board",
-		"ask_user_question",
-		"show_adaptive_ui",
+		"board_comment",
+		"board_chat",
 		"Never react",
 		"[Bug]",
 		"board (bảng việc)",
 	]) {
 		assert.ok(WD_PROMPT.includes(needle), `the prompt names ${needle}`);
 	}
+	for (const absent of ["ask_user_question", "show_adaptive_ui"]) assert.ok(!WD_PROMPT.includes(absent), `the prompt does not name ${absent}`);
 });
 
 test("a token read from the token file joins the logger's redaction list before any line is logged", async () => {

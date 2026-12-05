@@ -21,7 +21,7 @@ export type Config = {
 export class ConfigError extends Error {}
 
 const REQUIRED_KEYS = ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID"] as const;
-export const DEFAULT_MODEL = "openai-codex/gpt-6-astra";
+export const DEFAULT_MODEL = "openai-codex/gpt-6.1-sol";
 const DEFAULT_TELEGRAM_API = "https://api.telegram.org";
 const DEFAULT_BOARD_URL = "http://127.0.0.1:8790";
 

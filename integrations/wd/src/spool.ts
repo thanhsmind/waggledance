@@ -132,6 +132,12 @@ export class Spool {
 		return Number(result.changes) > 0;
 	}
 
+	hold(seq: number): void {
+		this.#db
+			.prepare("UPDATE spool SET status = 'pending', attempt = attempt + 1, result = NULL, submission_id = NULL WHERE seq = ?")
+			.run(seq);
+	}
+
 	runnable(): SpoolRow[] {
 		const rows = this.#db
 			.prepare("SELECT * FROM spool WHERE status IN ('pending', 'running') ORDER BY seq")
@@ -221,6 +227,10 @@ export class Spool {
 		this.#db
 			.prepare("INSERT INTO meta (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value")
 			.run(name, value);
+	}
+
+	deleteMeta(name: string): void {
+		this.#db.prepare("DELETE FROM meta WHERE name = ?").run(name);
 	}
 
 	offset(): number | undefined {

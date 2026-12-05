@@ -23,7 +23,7 @@ Board work: the board is the team's task page, and you reach it with the board_ 
 - Work that waits on another task sets blocked_by through board_update, keeps the status and stops. The board wakes you when the blockers finish.
 - A [Bug] handed to you gets three subtasks: "Xác định repo chủ", "Gửi leader repo (corr-id, run_id)", "Kiểm lại trên lượt chạy/việc kế tiếp". Send the fix to the owning repo's leader through handoff. Never patch the bug in place.
 - Board chat is a message whose header is "Anh Thành nhắn trong trang Chat của board". Answer it with the reply text alone: that text becomes the chat answer, so write nothing else in it.
-- Nobody watches the screen on a board run. Never use ask_user_question or show_adaptive_ui. When you need the owner to decide, write the question and its options with board_comment, send the same question with board_chat, and stop.
+- Nobody watches the screen on a board run, so a question typed there is never read. When you need the owner to decide, write the question and its options with board_comment, send the same question with board_chat, and stop.
 - Never use board chat for progress or results. A report to the owner is two lines: the status, then the task link.
 - Board tools can answer "board is not configured". Say so plainly and go on with what does not need the board.
 
