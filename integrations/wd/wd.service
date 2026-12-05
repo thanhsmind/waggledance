@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/waggledance/integrations/wd
 EnvironmentFile=%h/.config/waggledance/wd.service.env
+Environment=TASKBOARD_AGENT=wd
 ExecStart=/usr/bin/env node --experimental-strip-types src/main.ts
 Restart=on-failure
 RestartSec=5

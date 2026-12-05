@@ -7,7 +7,7 @@ bee:
   id: wd-pi-durable-runtime
   lifecycle: active
   areas: [orchestration]
-  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts]
+  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/wd.service]
   sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
@@ -33,6 +33,7 @@ Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-dur
 ## Board tools
 
 - wd talks to the agent-works board over HTTP from the process itself, not through `work` or `waggledance mcp`. The token comes from `TASKBOARD_TOKEN` (env, then `WD_ENV_FILE`), else from `TASKBOARD_TOKEN_FILE` read at each call (D12: wd loads it, no agent reads it). A missing token is a typed error shown as `board is not configured` when a board tool runs, never a startup failure, so Telegram and the waggledance tools work without it. Every token the client resolves, env or file, is handed to the logger's redaction list at call time (`hide`), because a file token is not known when the logger is built.
+- `TASKBOARD_AGENT=wd` is in `wd.service` as an `Environment=` line and nothing in `integrations/wd/src` reads it: the agent-works contract names it for the `work` CLI, and wd's identity on the board is its token. It stays in the unit, not in `wd.env`, because the unit passes only `wd.service.env` to the process and `config.ts` picks known keys out of `wd.env` rather than exporting them. A runbook check that greps the journal for `board is not configured` cannot fail at start, since the token is read per call and board tools log nothing; only a board tool run proves the token.
 - Every board write that takes a `request_id` derives it from the tool call id (`wd-<16 hex>`), so a rerun after a crash is deduped by the board. `board_update` and `board_subtasks` carry no `request_id` and stay not replay-safe. There is deliberately no react tool: the board reacts itself.
 - The rules of agent-works contract section 2 live in `prompt.ts`; agent-works owns the contract (`docs/history/wd-pi-durable/agent-works-contracts.md`), so a change there means a change to that prompt section.
 

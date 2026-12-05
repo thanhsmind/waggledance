@@ -23,7 +23,20 @@ A missing key stops wd with a non-zero exit and a line naming the key, never its
 
 Optional settings, from the environment or the same file: `WD_HOME` (state directory), `WD_MODEL` (`provider/model`, default `openai/gpt-6-astra`), `WD_TELEGRAM_API` (Telegram base URL, for a fake in tests).
 
-As a service, copy `wd.service` to `~/.config/systemd/user/`, adjust `WorkingDirectory`, create `~/.config/waggledance/wd.service.env` with `WD_ENV_FILE=<path to your env file>`, then `systemctl --user enable --now wd`. The unit restarts wd on failure.
+As a service, copy `wd.service` to `~/.config/systemd/user/`, adjust `WorkingDirectory`, create `~/.config/waggledance/wd.service.env` with `WD_ENV_FILE=<path to your env file>`, then `systemctl --user enable --now wd`. The unit restarts wd on failure and sets `TASKBOARD_AGENT=wd`.
+
+## The board
+
+wd reaches the agent-works board over its HTTP API through the `board_*` tools. Board settings, none of them required, from the environment or the env file unless noted:
+
+| Key | Meaning |
+|---|---|
+| `TASKBOARD_AGENT` | `wd`; set by `wd.service`, so it comes from the unit's environment and not from the env file. wd's own board calls take their identity from the token and do not read it. |
+| `TASKBOARD_URL` | the board's address, default `http://127.0.0.1:8790` |
+| `TASKBOARD_TOKEN_FILE` | the token file, default `~/.config/work-gogl-be/agents/wd.token` |
+| `TASKBOARD_TOKEN` | a token given directly; it wins over the file, and the cutover does not use it |
+
+wd reads the token file on each board call and never logs a token. With no token, wd still starts and answers on Telegram, and a board tool answers `board is not configured`. The cutover's board steps are in [CUTOVER.md](CUTOVER.md).
 
 ## Where state lives
 
