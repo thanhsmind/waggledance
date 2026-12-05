@@ -17,11 +17,12 @@ const SHORT_WAIT = { WD_AGENT_WAIT_SECS: "0.5" };
 
 test("wd agent takes the exact wake argv with and without --deliver and --reply-to and prints status ok once the row is done", async () => {
 	const home = tempHome();
-	const unit = await startUnit(home, ["một", "hai", "ba"]);
+	const unit = await startUnit(home, ["một", "hai", "ba", "bốn"]);
 	const cases = [
 		{ seq: 1, delivery: { deliver: false }, deliver: false, conversation: "ops" },
 		{ seq: 2, delivery: { deliver: true }, deliver: true, conversation: "owner" },
 		{ seq: 3, delivery: { deliver: true, replyTo: "777001" }, deliver: true, conversation: "owner" },
+		{ seq: 4, delivery: { deliver: true, replyTo: "-100777" }, deliver: true, conversation: "owner" },
 	];
 	try {
 		for (const item of cases) {
