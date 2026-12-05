@@ -1,98 +1,11 @@
-import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
-import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { startWd } from "../src/app.ts";
-import type { Config } from "../src/config.ts";
-import { createLogger } from "../src/log.ts";
 import { Spool } from "../src/spool.ts";
-
-const TOKEN = "tok-secret-1";
-const OWNER = "42";
-
-type Sent = { method: string; body: Record<string, unknown> };
-
-async function fakeTelegram(updates: { update_id: number; message?: object }[]) {
-	const sent: Sent[] = [];
-	const polls: (number | undefined)[] = [];
-	const server: Server = createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (chunk) => chunks.push(chunk));
-		req.on("end", () => {
-			const method = req.url?.split("/").pop() ?? "";
-			const body = JSON.parse(Buffer.concat(chunks).toString() || "{}") as Record<string, unknown>;
-			res.setHeader("content-type", "application/json");
-			if (!req.url?.includes(`/bot${TOKEN}/`)) {
-				res.statusCode = 404;
-				res.end(JSON.stringify({ ok: false, description: "bad token" }));
-				return;
-			}
-			if (method === "getUpdates") {
-				const offset = body.offset as number | undefined;
-				polls.push(offset);
-				const fresh = updates.filter((update) => offset === undefined || update.update_id >= offset);
-				if (fresh.length > 0) return void res.end(JSON.stringify({ ok: true, result: fresh }));
-				setTimeout(() => res.end(JSON.stringify({ ok: true, result: [] })), 30);
-				return;
-			}
-			sent.push({ method, body });
-			res.end(JSON.stringify({ ok: true, result: true }));
-		});
-	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	assert.ok(address !== null && typeof address === "object");
-	return {
-		api: `http://127.0.0.1:${address.port}`,
-		sent,
-		polls,
-		texts: () => sent.filter((entry) => entry.method === "sendMessage").map((entry) => entry.body.text as string),
-		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-	};
-}
-
-function fakeModel(replies: string[]) {
-	const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6-astra" }] });
-	faux.setResponses(replies.map((reply) => fauxAssistantMessage(reply)));
-	const models = createModels();
-	models.setProvider(faux.provider);
-	return { models, faux };
-}
-
-function config(home: string, api: string): Config {
-	return {
-		telegramToken: TOKEN,
-		ownerChatId: OWNER,
-		openaiApiKey: "sk-secret-2",
-		home,
-		model: "openai/gpt-6-astra",
-		telegramApi: api,
-	};
-}
-
-const timing = { drainMs: 20, pollSeconds: 0, retryDelayMs: 10, typingMs: 1000 };
-
-async function until(check: () => boolean, what: string, ms = 8000) {
-	const deadline = Date.now() + ms;
-	while (!check()) {
-		if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
-		await new Promise((resolve) => setTimeout(resolve, 20));
-	}
-}
-
-const message = (id: number, chat: number | string, text?: string) => ({
-	update_id: id,
-	message: { chat: { id: Number(chat) }, ...(text === undefined ? {} : { text }) },
-});
-
-function collectLog() {
-	const lines: string[] = [];
-	return { lines, log: createLogger([TOKEN, "sk-secret-2", OWNER], (line) => lines.push(line)) };
-}
+import { collectLog, config, fakeModel, fakeTelegram, message, OWNER, TOKEN, timing, until } from "./support.ts";
 
 test("an owner message gets the model's answer as a Telegram reply, and other chats are ignored", async () => {
 	const home = mkdtempSync(join(tmpdir(), "wd-app-"));
