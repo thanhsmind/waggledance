@@ -8,7 +8,7 @@ bee:
   lifecycle: active
   areas: [orchestration]
   anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/wd.service]
-  sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md]
+  sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md, docs/history/wd-pi-durable/delivery.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
 ---
@@ -17,7 +17,7 @@ bee:
 
 Read when: you add a caller that must reach wd, change how wd answers on Telegram, or see a duplicate or missing wd reply after a restart.
 
-Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-durable/CONTEXT.md`). The OpenClaw path it replaces is [wd-direct-leader](wd-direct-leader.md).
+Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-durable/CONTEXT.md`). The daemon side of the hand-off and wake is [wd-direct-leader](wd-direct-leader.md). What shipped and what the owner still does is `docs/history/wd-pi-durable/delivery.md`.
 
 ## Why it is shaped this way
 

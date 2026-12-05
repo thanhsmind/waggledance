@@ -1,7 +1,7 @@
 ---
 type: bee.pattern
 title: "wd hands a task straight to a project's leader, and the leader answers through a waggledance inbox that wakes wd"
-description: "Practice: wd, the aicoworker agent on OpenClaw, hands a task to a project's leader with waggledance_dispatch leader: true through wd-bridge.py; the daemon queues it, delivers it to a waggledance.via=wd leader, and carries every result, question, permission request, progress note and board back to wd through a durable SQLite inbox, waking wd's main session with one openclaw agent turn per message and acking it only when that turn ends ok. A 10-minute heartbeat and a 30-second permission watcher run in the daemon as code, not as a model turn."
+description: "Practice: wd, the aicoworker agent (now on Pi Durable, formerly OpenClaw), hands a task to a project's leader with waggledance_dispatch leader: true through wd-bridge.py; the daemon queues it, delivers it to a waggledance.via=wd leader, and carries every result, question, permission request, progress note and board back to wd through a durable SQLite inbox, waking wd's main session with one openclaw agent turn per message and acking it only when that turn ends ok. A 10-minute heartbeat and a 30-second permission watcher run in the daemon as code, not as a model turn."
 timestamp: 2026-10-22
 bee:
   id: wd-direct-leader
@@ -9,7 +9,7 @@ bee:
   areas: [orchestration]
   sources: [docs/history/wd-direct-leader/CONTEXT.md, docs/history/wd-direct-leader/plan.md, docs/history/wd-direct-leader/slice-2.md, docs/history/wd-direct-leader/slice-3.md, docs/history/wd-direct-leader/reports/slice-1-live.md, docs/history/wd-direct-leader/reports/slice-2-live.md, docs/history/telegram-origin-delivery/CONTEXT.md]
   polarity: practice
-  signature: a task handed in from wd on OpenClaw
+  signature: a task handed in from wd
 ---
 
 # wd hands a task straight to a project's leader, and the leader answers through a waggledance inbox that wakes wd
@@ -24,7 +24,15 @@ replaces the Paseo supervisor
 ([paseo-native-supervisor](paseo-native-supervisor.md), now retired): no agent sits
 between wd and the leader.
 
-wd is the aicoworker agent whose OpenClaw main session talks to the user on Telegram.
+wd now runs on Pi Durable, not OpenClaw: the process in `integrations/wd` answers the
+daemon's wake and owns the Telegram chat, described in
+[wd-pi-durable-runtime](wd-pi-durable-runtime.md). The daemon side below is unchanged.
+The `[openclaw]` config section, the `openclaw:wd` caller and the wake argv keep their
+OpenClaw names and shape, because `[openclaw] cli` now points at wd's `cli.ts`. Read
+"OpenClaw" below as that wake seam, and read the OpenClaw session and `wd-bridge.py`
+passages as the path wd replaced.
+
+wd is the aicoworker agent that talks to the user on Telegram.
 wd is the orchestrator. The daemon queues, delivers, watches and wakes. The path ends
 at wd's main session: what wd writes on Telegram is wd's own turn.
 
