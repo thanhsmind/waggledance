@@ -7,7 +7,7 @@ bee:
   id: wd-pi-durable-runtime
   lifecycle: active
   areas: [orchestration]
-  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts]
+  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts]
   sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
@@ -27,6 +27,8 @@ Locked by wd-pi-durable D1, D4-D6, D8, D9, D12, D13 (`docs/history/wd-pi-durable
 - Only a row with `deliver` on is sent to Telegram; board and cron rows go to the ops conversation and stay silent. Spool `seq` never reuses a number (AUTOINCREMENT) because the daemon's inbox seq can.
 - Secrets come only from the file `WD_ENV_FILE` names, which must sit outside the repo, and the logger redacts their values.
 - The eight waggledance tools each spawn `waggledance mcp` per call, as `wd-bridge.py` does. `handoff` derives its corr from the tool call id as `t-<6 hex>` (a `:` in it skips the daemon's hand-off origin logic) and is the one replay-safe tool, because the daemon refuses a second run for the same request id; a 6 hex corr can collide across two different calls in one project, a guess accepted as rare. Its origin comes from the running spool row of the calling conversation, since a tool cannot see its submission's source. `permit` refuses without `req_id` before any call.
+- `reply`, `redo` and `permit` must stay not replay-safe. The daemon's `reply` and `redo` dispatch with request id `corr:1`, `corr:2`, … and skip a taken number, so a rerun after a crash would queue a second leader run. Against Pi Durable 1.8.0 a crash in the middle of `reply` is not rerun on reopen: the model gets an error result "Tool reply was interrupted and may have partially run". A crash in the middle of `handoff` is rerun with the same call id and the daemon answers "request already accepted". The model may still call `reply` again after the interrupted result; that is the model's choice, not a replay, and nothing guards it today.
+- The tool tests run the real `waggledance` binary in a scratch HOME. `[paseo] enabled = true` with a missing binary lets `reply` queue a run with no Paseo, and setting `tasks.leader_id` stands in for the daemon's delivery. A `waggledance` shim first on PATH logs each tool call, so a test can prove that no call was made.
 
 ## Rejected
 
