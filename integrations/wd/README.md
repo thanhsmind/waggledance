@@ -1,6 +1,6 @@
 # wd on Pi Durable
 
-wd is the orchestrator that takes work from the owner and hands it to project leaders through waggledance. This package is wd's long-running process: a Pi Durable harness (`@earendil-works/pi-durable` 1.8.0, `@earendil-works/pi-ai` 1.8.0, both pinned exactly), a host spool that every outside caller writes into, and a Telegram chat with the owner. It has no tools yet; the waggledance tools come in a later cell.
+wd is the orchestrator that takes work from the owner and hands it to project leaders through waggledance. This package is wd's long-running process: a Pi Durable harness (`@earendil-works/pi-durable` 1.8.0, `@earendil-works/pi-ai` 1.8.0, both pinned exactly), a host spool that every outside caller writes into, and a Telegram chat with the owner. Its tools and the `wd` command (below) are how the daemon and other callers reach it.
 
 ## Run it
 
@@ -39,6 +39,26 @@ Everything is under `WD_HOME`, default `~/.waggledance/wd/`:
 - A finished answer of a row with `deliver` on goes to the owner as plain text, split at 4096 characters, with a typing indicator while the run goes. A failed send retries and is marked dead after 5 tries with one log line. A row with `deliver` off sends nothing.
 - Telegram has no idempotent send. A crash between Telegram's ok and the outbox write can repeat one message part; that window is accepted.
 - Compaction is set explicitly in `src/harness.ts`. The ops conversation takes rows whose answers never reach the owner.
+
+## Answer the daemon's wake: `wd agent`
+
+The daemon wakes wd by running `[openclaw] cli` with the OpenClaw argv. Point it at this package's CLI and keep `agent_id` set, because the wake and the heartbeat stay off while it is empty:
+
+```toml
+[openclaw]
+cli = "node /abs/path/to/integrations/wd/src/cli.ts"
+agent_id = "wd"
+```
+
+`wd agent --agent <id> --message <frame> [--deliver --channel telegram] --json [--reply-to <to>]` takes the frame, inserts one spool row and waits for that row's run to end. A finished run prints `{"status":"ok"}` and exits 0; a failed run or a wait past `WD_AGENT_WAIT_SECS` (default 840, under the daemon's 900) prints `{"status":"error",...}` and exits non-zero, so the daemon retries and dead-letters as before. A frame without a `[waggledance#<corr> #<seq>]` tag exits non-zero and never opens the spool. `--deliver --channel telegram` makes the answer go to the owner; any other call runs silent in the ops conversation. The command never opens `pi.sqlite`; it needs the same `WD_HOME` as the unit (default `~/.waggledance/wd`), so set it in the daemon's environment if the unit uses another.
+
+## Hand work in: `wd submit`
+
+```sh
+echo "text" | wd submit --key <key> --source <main|board> [--deliver] [--wait]
+```
+
+The text comes from stdin. It inserts one spool row (the key is unique, a repeat is a no-op) in the ops conversation, or the owner conversation with `--deliver`, and prints `{"status":"queued"}`. With `--wait` it waits like `wd agent` and prints the answer text. `npm install` links it as `wd` through `bin`; without that, run `node src/cli.ts submit ...`.
 
 ## One poller per bot
 

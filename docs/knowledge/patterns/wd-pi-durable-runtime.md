@@ -7,7 +7,7 @@ bee:
   id: wd-pi-durable-runtime
   lifecycle: active
   areas: [orchestration]
-  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts]
+  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts]
   sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
@@ -17,7 +17,7 @@ bee:
 
 Read when: you add a caller that must reach wd, change how wd answers on Telegram, or see a duplicate or missing wd reply after a restart.
 
-Locked by wd-pi-durable D1, D4-D6, D8, D9, D12, D13 (`docs/history/wd-pi-durable/CONTEXT.md`). The OpenClaw path it replaces is [wd-direct-leader](wd-direct-leader.md).
+Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-durable/CONTEXT.md`). The OpenClaw path it replaces is [wd-direct-leader](wd-direct-leader.md).
 
 ## Why it is shaped this way
 
@@ -29,6 +29,15 @@ Locked by wd-pi-durable D1, D4-D6, D8, D9, D12, D13 (`docs/history/wd-pi-durable
 - The eight waggledance tools each spawn `waggledance mcp` per call, as `wd-bridge.py` does. `handoff` derives its corr from the tool call id as `t-<6 hex>` (a `:` in it skips the daemon's hand-off origin logic) and is the one replay-safe tool, because the daemon refuses a second run for the same request id; a 6 hex corr can collide across two different calls in one project, a guess accepted as rare. Its origin comes from the running spool row of the calling conversation, since a tool cannot see its submission's source. `permit` refuses without `req_id` before any call.
 - `reply`, `redo` and `permit` must stay not replay-safe. The daemon's `reply` and `redo` dispatch with request id `corr:1`, `corr:2`, … and skip a taken number, so a rerun after a crash would queue a second leader run. Against Pi Durable 1.8.0 a crash in the middle of `reply` is not rerun on reopen: the model gets an error result "Tool reply was interrupted and may have partially run". A crash in the middle of `handoff` is rerun with the same call id and the daemon answers "request already accepted". The model may still call `reply` again after the interrupted result; that is the model's choice, not a replay, and nothing guards it today.
 - The tool tests run the real `waggledance` binary in a scratch HOME. `[paseo] enabled = true` with a missing binary lets `reply` queue a run with no Paseo, and setting `tasks.leader_id` stands in for the daemon's delivery. A `waggledance` shim first on PATH logs each tool call, so a test can prove that no call was made.
+
+## Wake and submit contract
+
+- `[openclaw] cli` can name any command, so the daemon's wake reaches wd by pointing it at `integrations/wd/src/cli.ts` with `agent_id` still set (heartbeat and the permission watcher stay off while it is empty). The wake argv shape is the OpenClaw one and must not change.
+- `wd agent` acks the daemon only after the row's run ends: stdout `{"status":"ok"}` is what the wake reads as done. A failed run or a timeout exits non-zero, so the daemon retries and dead-letters. The wait defaults to 840 seconds because the daemon gives a turn 900.
+- The spool key is `inbox-<seq>-<first 12 hex of sha256(frame)>`. The daemon can reuse a seq, so the frame hash makes a reused seq with a new frame a new row; seq and corr come only from the first `[waggledance#<corr> #<seq>]` tag, since a body can contain `#123`. A frame with no tag exits non-zero before the spool is opened.
+- A repeat of a failed key resets the row to pending with attempt + 1, so the unit submits `key#2`; a repeat of a pending or running key waits on the same row rather than adding one; a done key answers ok at once.
+- Only `--deliver --channel telegram` makes a wake row owner-delivered. Every other wake row is silent in the ops conversation. `wd submit` rows (main, board) are silent unless `--deliver`.
+- Neither verb opens `pi.sqlite`, so they run while the unit is up. They need the unit's `WD_HOME`.
 
 ## Rejected
 

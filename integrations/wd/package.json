@@ -2,6 +2,9 @@
 	"name": "waggledance-wd",
 	"private": true,
 	"type": "module",
+	"bin": {
+		"wd": "src/cli.ts"
+	},
 	"engines": {
 		"node": ">=22.19.0"
 	},

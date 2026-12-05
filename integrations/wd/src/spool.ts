@@ -123,6 +123,15 @@ export class Spool {
 		return raw === undefined ? undefined : toRow(raw);
 	}
 
+	retryFailed(key: string): boolean {
+		const result = this.#db
+			.prepare(
+				"UPDATE spool SET status = 'pending', attempt = attempt + 1, result = NULL, submission_id = NULL WHERE key = ? AND status = 'failed'",
+			)
+			.run(key);
+		return Number(result.changes) > 0;
+	}
+
 	runnable(): SpoolRow[] {
 		const rows = this.#db
 			.prepare("SELECT * FROM spool WHERE status IN ('pending', 'running') ORDER BY seq")
