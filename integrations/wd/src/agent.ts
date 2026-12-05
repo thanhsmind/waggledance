@@ -48,6 +48,19 @@ function failure(message: string): CliResult {
 	return { code: 1, stdout: `${JSON.stringify({ status: "error", error: message })}\n` };
 }
 
+function joinReplyTo(args: string[]): string[] {
+	const out: string[] = [];
+	for (let at = 0; at < args.length; at++) {
+		const arg = args[at] as string;
+		const next = args[at + 1];
+		if (arg === "--reply-to" && next !== undefined && next.startsWith("-")) {
+			out.push(`--reply-to=${next}`);
+			at++;
+		} else out.push(arg);
+	}
+	return out;
+}
+
 function parse<T extends Record<string, { type: "string" | "boolean" }>>(args: string[], options: T) {
 	try {
 		return parseArgs({ args, options, strict: true, allowPositionals: false }).values;
@@ -82,7 +95,7 @@ function settled(outcome: Outcome, key: string, limitMs: number, onDone: (row: S
 }
 
 export async function runAgent(args: string[], cli: CliEnv): Promise<CliResult> {
-	const values = parse(args, {
+	const values = parse(joinReplyTo(args), {
 		agent: { type: "string" },
 		message: { type: "string" },
 		deliver: { type: "boolean" },

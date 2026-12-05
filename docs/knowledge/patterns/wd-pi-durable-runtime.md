@@ -37,6 +37,7 @@ Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-dur
 - The spool key is `inbox-<seq>-<first 12 hex of sha256(frame)>`. The daemon can reuse a seq, so the frame hash makes a reused seq with a new frame a new row; seq and corr come only from the first `[waggledance#<corr> #<seq>]` tag, since a body can contain `#123`. A frame with no tag exits non-zero before the spool is opened.
 - A repeat of a failed key resets the row to pending with attempt + 1, so the unit submits `key#2`; a repeat of a pending or running key waits on the same row rather than adding one; a done key answers ok at once.
 - Only `--deliver --channel telegram` makes a wake row owner-delivered. Every other wake row is silent in the ops conversation. `wd submit` rows (main, board) are silent unless `--deliver`.
+- Pitfall: `[openclaw] telegram_to` can be a negative Telegram group chat id, and the daemon sends it as a separate word after `--reply-to`. Node `parseArgs` in strict mode reads `-100777` as an unknown option and rejects the whole argv ("argument is ambiguous"), so every delivered wake would fail and dead-letter. `joinReplyTo` in `agent.ts` folds a dash-led value into `--reply-to=<value>` before parsing; the value itself is not used.
 - Neither verb opens `pi.sqlite`, so they run while the unit is up. They need the unit's `WD_HOME`.
 
 ## Rejected
