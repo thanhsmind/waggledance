@@ -1898,6 +1898,166 @@ mod tests {
         assert!(!message.contains("\nunchanged"), "{message}");
     }
 
+    fn both_kinds() -> Probe {
+        Probe::Due(vec![
+            DueItem {
+                kind: "knowledge".into(),
+                invoke: "/bee-knowledge-upkeep".into(),
+            },
+            DueItem {
+                kind: "verify".into(),
+                invoke: "/bee-verify-upkeep".into(),
+            },
+        ])
+    }
+
+    #[test]
+    fn each_present_kind_dispatches_once_under_the_local_day_of_a_plus_seven_offset() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let report = daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:30:00Z",
+            false,
+        );
+        let ids: Vec<String> = dispatcher
+            .calls
+            .borrow()
+            .iter()
+            .map(|c| c.2.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                format!("upkeep-{project}-knowledge-daily-20261206"),
+                format!("upkeep-{project}-verify-daily-20261206"),
+            ]
+        );
+        assert_eq!(report.projects[0].outcome, "dispatched");
+        assert_eq!(engine.list_upkeep_dispatches().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_later_pass_the_same_local_day_with_both_runs_finished_dispatches_nothing() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:30:00Z",
+            false,
+        );
+        put_run(&engine, "run-1", &project, "done");
+        put_run(&engine, "run-2", &project, "done");
+        let again = daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-06T16:59:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+        assert!(again.projects[0]
+            .kinds
+            .iter()
+            .all(|k| matches!(k.result, KindOutcome::SameWindow { .. })));
+    }
+
+    #[test]
+    fn an_unchanged_project_sits_beside_a_changed_one_without_a_dispatch() {
+        let (engine, changed, _dir) = engine();
+        let quiet_dir = tempfile::tempdir().unwrap();
+        let quiet = engine.register(quiet_dir.path(), Some("quiet")).unwrap();
+        struct Only(std::path::PathBuf);
+        impl ChangeProber for Only {
+            fn changes(&self, root: &Path, _now: OffsetDateTime) -> Changes {
+                if root == self.0 {
+                    paths()
+                } else {
+                    Changes::Paths(Vec::new())
+                }
+            }
+        }
+        let changed_root = engine
+            .list_projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == changed)
+            .unwrap()
+            .root_path;
+        let dispatcher = Recording::default();
+        let report = daily_pass(
+            &engine,
+            &Canned(due("knowledge")),
+            &Only(changed_root),
+            &dispatcher,
+            at("2026-12-05T18:30:00Z"),
+            &schedule(1, 0, "+07:00"),
+            false,
+        )
+        .unwrap();
+        let calls = dispatcher.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, changed);
+        let outcome = |id: &str| {
+            report
+                .projects
+                .iter()
+                .find(|p| p.project == id)
+                .unwrap()
+                .outcome
+                .clone()
+        };
+        assert_eq!(outcome(&changed), "dispatched");
+        assert_eq!(outcome(&quiet.id), "unchanged");
+    }
+
+    #[test]
+    fn a_dry_run_of_both_kinds_leaves_the_next_real_pass_free_to_dispatch() {
+        let (engine, _project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let dry = daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:30:00Z",
+            true,
+        );
+        assert_eq!(dry.projects[0].outcome, "would-dispatch");
+        assert!(dispatcher.calls.borrow().is_empty());
+        assert!(engine.list_upkeep_ticks().unwrap().is_empty());
+        assert!(engine.list_upkeep_dispatches().unwrap().is_empty());
+        daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:30:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn one_in_the_morning_at_plus_seven_is_eighteen_hundred_utc() {
+        let vn = schedule(1, 0, "+07:00");
+        assert_eq!(
+            next_daily(at("2026-12-06T10:00:00Z"), &vn),
+            at("2026-12-06T18:00:00Z")
+        );
+        assert_eq!(
+            next_daily(at("2026-12-06T18:00:00Z"), &vn),
+            at("2026-12-07T18:00:00Z")
+        );
+    }
+
     #[cfg(unix)]
     mod real_git {
         use super::*;
@@ -1985,6 +2145,89 @@ mod tests {
                 BeeProber.present_kinds(dir.path()),
                 Probe::Skipped(_)
             ));
+        }
+
+        fn age(root: &Path, rel: &str, hours: u64) {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(root.join(rel))
+                .unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
+                .unwrap();
+        }
+
+        fn repo_with_an_old_commit() -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            git_ok(root, &["init", "-q"]);
+            write(root, "src/old.rs", "1");
+            git_ok(root, &["add", "-A"]);
+            let old = "2026-01-01T00:00:00Z";
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t.test"])
+                .args(["commit", "-q", "-m", "old", "--date", old])
+                .env("GIT_COMMITTER_DATE", old)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            age(root, "src/old.rs", 48);
+            dir
+        }
+
+        #[test]
+        fn a_recent_commit_counts_and_one_older_than_a_day_does_not() {
+            let dir = repo_with_an_old_commit();
+            let root = dir.path();
+            let now = OffsetDateTime::now_utc();
+            assert_eq!(GitChangeProber.changes(root, now), Changes::Paths(Vec::new()));
+            write(root, "src/fresh.rs", "1");
+            git_ok(root, &["add", "-A"]);
+            git_ok(root, &["commit", "-q", "-m", "fresh"]);
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(vec!["src/fresh.rs".into()])
+            );
+        }
+
+        #[test]
+        fn a_commit_touching_only_bee_and_knowledge_paths_is_no_change() {
+            let dir = repo_with_an_old_commit();
+            let root = dir.path();
+            write(root, ".bee/state.json", "1");
+            write(root, "docs/knowledge/areas/k.md", "1");
+            git_ok(root, &["add", "-A"]);
+            git_ok(root, &["commit", "-q", "-m", "upkeep"]);
+            assert_eq!(
+                GitChangeProber.changes(root, OffsetDateTime::now_utc()),
+                Changes::Paths(Vec::new())
+            );
+        }
+
+        #[test]
+        fn an_uncommitted_edit_counts_only_while_its_mtime_is_inside_the_day() {
+            let dir = repo_with_an_old_commit();
+            let root = dir.path();
+            write(root, "src/old.rs", "2");
+            write(root, "src/untracked.rs", "1");
+            let now = OffsetDateTime::now_utc();
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(vec!["src/old.rs".into(), "src/untracked.rs".into()])
+            );
+            age(root, "src/old.rs", 25);
+            age(root, "src/untracked.rs", 48);
+            assert_eq!(GitChangeProber.changes(root, now), Changes::Paths(Vec::new()));
+        }
+
+        #[test]
+        fn a_plain_directory_is_not_git() {
+            let dir = tempfile::tempdir().unwrap();
+            write(dir.path(), "src/a.rs", "1");
+            assert_eq!(
+                GitChangeProber.changes(dir.path(), OffsetDateTime::now_utc()),
+                Changes::NotGit
+            );
         }
     }
 
@@ -2074,5 +2317,6 @@ mod tests {
                 pass(&engine, &BeeProber, &dispatcher, at("2026-11-22T10:05:00Z")).unwrap();
             assert_eq!(report.projects[0].outcome, "no-bee");
         }
+
     }
 }
