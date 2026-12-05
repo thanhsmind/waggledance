@@ -9,7 +9,7 @@ const config = loadConfig(process.env);
 const log = createLogger([config.telegramToken, config.openaiApiKey, config.ownerChatId], (line) =>
 	process.stderr.write(`${line}\n`),
 );
-const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6-astra" }] });
+const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-6-astra" }] });
 const reply = process.env.WD_TEST_REPLY ?? "";
 const mode = process.env.WD_TEST_MODE;
 const step = (context: Parameters<typeof lastUserText>[0]) => {

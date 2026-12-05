@@ -17,11 +17,12 @@ WD_ENV_FILE=$HOME/.config/waggledance/wd.env npm --prefix integrations/wd start
 |---|---|
 | `WD_TELEGRAM_TOKEN` | the bot token |
 | `WD_OWNER_CHAT_ID` | the only chat wd answers |
-| `OPENAI_API_KEY` | the OpenAI key |
 
 A missing key stops wd with a non-zero exit and a line naming the key, never its value. No log line carries a secret.
 
-Optional settings, from the environment or the same file: `WD_HOME` (state directory), `WD_MODEL` (`provider/model`, default `openai/gpt-6-astra`), `WD_TELEGRAM_API` (Telegram base URL, for a fake in tests).
+Optional settings, from the environment or the same file: `WD_HOME` (state directory), `WD_MODEL` (`provider/model`, default `openai-codex/gpt-6-astra`), `OPENAI_API_KEY` (a fallback for the `openai` provider only; the default model uses the ChatGPT login below), `WD_TELEGRAM_API` (Telegram base URL, for a fake in tests).
+
+wd runs on the owner's ChatGPT subscription. Run `wd login` once in a terminal: it prints a sign-in URL or device code, takes the answer you type, and stores the credential in `auth.json` under `WD_HOME` (mode 600, never in the repo). wd refreshes it by itself. `wd login --provider <id>` signs in another provider. This is wd's own login, separate from pi or Codex CLI: never copy their `auth.json`, because a refresh by one tool invalidates the other's copy. With no credential and no `OPENAI_API_KEY`, wd exits 2 with `wd: no credential for <provider>: run wd login`.
 
 As a service, copy `wd.service` to `~/.config/systemd/user/`, adjust `WorkingDirectory`, create `~/.config/waggledance/wd.service.env` with `WD_ENV_FILE=<path to your env file>`, then `systemctl --user enable --now wd`. The unit restarts wd on failure and sets `TASKBOARD_AGENT=wd`.
 

@@ -24,7 +24,7 @@ test("loadConfig returns the secrets and defaults the model and home", () => {
 	assert.equal(config.telegramToken, "tok-secret-1");
 	assert.equal(config.ownerChatId, "42");
 	assert.equal(config.openaiApiKey, "sk-secret-2");
-	assert.equal(config.model, "openai/gpt-6-astra");
+	assert.equal(config.model, "openai-codex/gpt-6-astra");
 	assert.match(config.home, /\.waggledance[/\\]wd$/);
 });
 
@@ -37,7 +37,7 @@ test("WD_MODEL and WD_HOME override the defaults", () => {
 	assert.equal(config.home, "/tmp/elsewhere");
 });
 
-for (const missing of ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID", "OPENAI_API_KEY"]) {
+for (const missing of ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID"]) {
 	test(`a missing ${missing} is named and no value is shown`, () => {
 		const lines = FULL.filter((line) => !line.startsWith(`${missing}=`));
 		assert.throws(

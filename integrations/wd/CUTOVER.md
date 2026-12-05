@@ -2,7 +2,7 @@
 
 You walk this once, in one sitting, in one shell. The switch is direct (D10) and wd keeps no OpenClaw fallback (D11): the old wd is gone at step 4, the new wd takes Telegram at step 7, the daemon's reports at step 8 and the board at step 9. Do steps 4 to 9 back to back: removing wd from OpenClaw and flipping the agent-works switch are one sitting, never two.
 
-Every step gives its commands and a **Check** that proves it. Do not go on until the check holds. Values in `<angle brackets>` are yours to fill. No secret appears in this file; keys are named, values never. Never `cat`, `grep` or `diff` `openclaw.json` or the secrets file `wd.env` in a terminal, because they hold the bot token and the API key.
+Every step gives its commands and a **Check** that proves it. Do not go on until the check holds. Values in `<angle brackets>` are yours to fill. No secret appears in this file; keys are named, values never. Never `cat`, `grep` or `diff` `openclaw.json` or the secrets file `wd.env` in a terminal, because they hold the bot token and the old API key.
 
 Set two paths first and adjust them to your host:
 
@@ -117,15 +117,14 @@ install -m 600 /dev/null ~/.config/waggledance/wd.env
 "${EDITOR:-nano}" ~/.config/waggledance/wd.env
 ```
 
-Put these three keys in it, one `KEY=value` per line, each value copied from the OpenClaw wd configuration in the step 3 backup (D12). Open the backup in an editor; do not print it.
+Put these two keys in it, one `KEY=value` per line, each value copied from the OpenClaw wd configuration in the step 3 backup (D12). Open the backup in an editor; do not print it.
 
 ```text
 WD_TELEGRAM_TOKEN=
 WD_OWNER_CHAT_ID=
-OPENAI_API_KEY=
 ```
 
-`WD_OWNER_CHAT_ID` is your chat with the wd bot; `[openclaw] telegram_to` in `config.toml` holds a chat id when set, so make sure they agree. If the OpenClaw wd config holds no OpenAI key, use a key with access to `gpt-6-astra` (D13). wd refuses an env file inside the repo, and `~/.config` is outside it.
+`WD_OWNER_CHAT_ID` is your chat with the wd bot; `[openclaw] telegram_to` in `config.toml` holds a chat id when set, so make sure they agree. wd runs `gpt-6-astra` on your ChatGPT subscription through its own login (next step), so no OpenAI key is needed. `OPENAI_API_KEY` is only an optional fallback for `WD_MODEL=openai/gpt-6-astra`; add it to this file only if you choose that. wd refuses an env file inside the repo, and `~/.config` is outside it.
 
 Point the unit at the file. `wd.service` reads `~/.config/waggledance/wd.service.env`, which names the secrets file; systemd does not expand `~` or `$HOME` there, so the path must be absolute:
 
@@ -136,14 +135,30 @@ printf 'WD_ENV_FILE=%s\n' "$HOME/.config/waggledance/wd.env" > ~/.config/waggled
 **Check:**
 
 ```sh
-rg -c '^(WD_TELEGRAM_TOKEN|WD_OWNER_CHAT_ID|OPENAI_API_KEY)=.+' ~/.config/waggledance/wd.env
+rg -c '^(WD_TELEGRAM_TOKEN|WD_OWNER_CHAT_ID)=.+' ~/.config/waggledance/wd.env
 stat -c '%a' ~/.config/waggledance/wd.env
 cat ~/.config/waggledance/wd.service.env
 ```
 
-The count is `3`, the mode is `600`, and the last file shows only the one path. wd keeps its state in `~/.waggledance/wd/` by default; leave `WD_HOME` unset unless you have a reason, and if you set it, set it in the daemon's environment too.
+The count is `2`, the mode is `600`, and the last file shows only the one path. wd keeps its state in `~/.waggledance/wd/` by default; leave `WD_HOME` unset unless you have a reason, and if you set it, set it in the daemon's environment too.
 
 The board needs no key in this file: the token stays in `~/.config/work-gogl-be/agents/wd.token`, and wd reads it from there. Add `TASKBOARD_URL=<board address>` to the file only when the board is not at `http://127.0.0.1:8790`. `TASKBOARD_AGENT=wd` is already in `wd.service` as an `Environment=` line, so there is nothing to set for it. It belongs in the unit because the unit's environment is what wd's process sees, while wd parses this file only for the keys it knows.
+
+## 6b. Log wd in to ChatGPT, once
+
+wd bills `gpt-6-astra` to your ChatGPT subscription. Sign in with wd's own login, in a terminal, not through the unit:
+
+```sh
+WD_HOME=~/.waggledance/wd wd login
+```
+
+If `wd` is not on your `PATH`, run `node --experimental-strip-types --no-warnings "$WD_REPO/integrations/wd/src/cli.ts" login` instead, with the same `WD_HOME` as the unit (leave it out of both when the unit leaves it unset). It prints a sign-in URL or a device code; follow it in a browser, then paste back what it asks for. It prints no token. This is a separate login from pi and Codex CLI. **Never copy their `auth.json` into wd's home**: the ChatGPT refresh token rotates, so a refresh by one tool invalidates the other's copy and both stop working.
+
+```sh
+stat -c '%a' ~/.waggledance/wd/auth.json
+```
+
+**Check:** the login ends with `{"status":"ok","provider":"openai-codex"}` and the mode is `600`. wd refreshes the credential by itself from then on; log in again only if the journal shows `wd: no credential for openai-codex: run wd login` or a model refusal that names the login.
 
 ## 7. Install and start the unit, then read its journal
 
@@ -159,11 +174,11 @@ ls ~/.waggledance/wd
 journalctl --user -u wd.service --no-pager | rg 'board is not configured'; echo "exit $?"
 ```
 
-**Check:** `WorkingDirectory` is `$WD_REPO/integrations/wd`, `EnvironmentFiles` names `~/.config/waggledance/wd.service.env` and `Environment` shows `TASKBOARD_AGENT=wd` (if your checkout is not `$HOME/waggledance`, edit the installed unit, run `daemon-reload` and `show` again before you go on); `is-active` prints `active`; the journal shows `wd started` and no `telegram poll error` or `wd: missing required key <NAME>` line; `Linger=yes` (otherwise `loginctl enable-linger "$USER"`, or wd stops when you log out); `ls` shows `pi.sqlite`, `spool.db` and `wd.lock`; the last command prints nothing and `exit 1`, so the journal has no `board is not configured`.
+**Check:** `WorkingDirectory` is `$WD_REPO/integrations/wd`, `EnvironmentFiles` names `~/.config/waggledance/wd.service.env` and `Environment` shows `TASKBOARD_AGENT=wd` (if your checkout is not `$HOME/waggledance`, edit the installed unit, run `daemon-reload` and `show` again before you go on); `is-active` prints `active`; the journal shows `wd started` and no `telegram poll error`, `wd: missing required key <NAME>` or `wd: no credential for openai-codex: run wd login` line; `Linger=yes` (otherwise `loginctl enable-linger "$USER"`, or wd stops when you log out); `ls` shows `pi.sqlite`, `spool.db` and `wd.lock`; the last command prints nothing and `exit 1`, so the journal has no `board is not configured`.
 
 wd does not touch the board at start: it reads the token only when a board tool runs or when it posts a late board chat answer, and a new spool holds no late answer, so that last line cannot fail yet. Only a late answer writes a board error to the journal, as `late board answer failed: row <key>: <error>`; a board tool's error goes into wd's reply. The real proof of the board path is live check 5 in step 10.
 
-If the journal says Telegram reports a conflict (typically `Conflict: terminated by other getUpdates request`), something else still polls the wd bot: go back to step 4. If the unit fails to exec `node`, the unit's `PATH` lacks it: put the absolute path from `command -v node` in place of `/usr/bin/env node` in the installed unit. A missing key makes wd exit 2 naming the key; fix the file and the unit retries every 5 seconds.
+If the journal says Telegram reports a conflict (typically `Conflict: terminated by other getUpdates request`), something else still polls the wd bot: go back to step 4. If the unit fails to exec `node`, the unit's `PATH` lacks it: put the absolute path from `command -v node` in place of `/usr/bin/env node` in the installed unit. A missing key or a missing login makes wd exit 2 naming it; fix it (the file, or `wd login`) and the unit retries every 5 seconds.
 
 ## 8. Point the daemon's wake at wd
 
@@ -240,7 +255,7 @@ Run all five; each is a real round trip.
    journalctl --user -u wd.service --since '-10 min' --no-pager | rg 'run failed|submit error|run wait error'
    ```
 
-   The model is `openai/gpt-6-astra` unless `WD_MODEL` is set in the env file; OpenAI's usage page for the key shows the request under `gpt-6-astra`. A model access refusal shows in the journal as `run failed:` and no reply comes. Fixing it means giving the key access; changing the model is your call, because D13 locks `gpt-6-astra`.
+   The model is `openai-codex/gpt-6-astra` unless `WD_MODEL` is set in the env file; it runs on your ChatGPT subscription, so the usage shows there. A model access refusal shows in the journal as `run failed:` and no reply comes. Fixing it means your subscription must cover `gpt-6-astra`; changing the model is your call, because D13 locks `gpt-6-astra`.
 
 2. **Hand-off and result.** Ask wd, in Vietnamese, to hand a small read-only task to a leader, for example `Giao cho project <project id> đọc README rồi báo lại một câu` (`waggledance projects` lists the ids). **Check:** `waggledance runs --project <project id> --limit 3` shows one new run for it, and when the leader finishes, the result reaches Telegram as Done, Proof, Left, Where.
 

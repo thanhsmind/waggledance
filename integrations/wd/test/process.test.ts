@@ -155,7 +155,7 @@ test("the part repeated after a crash between send and outbox write is logged as
 	}
 });
 
-for (const missing of ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID", "OPENAI_API_KEY"]) {
+for (const missing of ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID"]) {
 	test(`main exits non-zero naming a missing ${missing} and printing no secret value`, async () => {
 		const run = spawnTs(MAIN, [], {
 			WD_ENV_FILE: envFile(FULL.filter((line) => !line.startsWith(`${missing}=`))),
@@ -194,7 +194,7 @@ test("main's own log lines carry no token, chat id or API key, even when Telegra
 	const home = tempHome();
 	const telegram = await fakeTelegram([], { pollError: `Conflict: bot${TOKEN} chat ${OWNER} key ${API_KEY}` });
 	try {
-		const run = spawnTs(MAIN, [], { WD_ENV_FILE: envFile(FULL), WD_HOME: home, WD_TELEGRAM_API: telegram.api });
+		const run = spawnTs(MAIN, [], { WD_ENV_FILE: envFile(FULL), WD_HOME: home, WD_MODEL: "openai/gpt-6-astra", WD_TELEGRAM_API: telegram.api });
 		await until(() => run.stderr.some((line) => line.includes("telegram poll error")), "a poll error line", 20000);
 		await until(() => run.stderr.some((line) => line.includes("wd started")), "the start line");
 		run.child.kill("SIGTERM");
