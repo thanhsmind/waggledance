@@ -24,6 +24,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const GIT_CAP: usize = 8 * 1024 * 1024;
 const DAILY_WINDOW_HOURS: i64 = 24;
 const NAMED_PATHS: usize = 5;
+const DAILY_KINDS: [&str; 2] = ["knowledge", "verify"];
 const UPKEEP_PREFIXES: [&str; 5] = [
     ".bee/",
     "docs/knowledge/",
@@ -760,6 +761,23 @@ fn daily_project(
         Probe::NothingDue => return skipped("no upkeep kind present".into()),
         Probe::Due(items) => items,
     };
+    let (items, ignored): (Vec<DueItem>, Vec<DueItem>) = items
+        .into_iter()
+        .partition(|item| DAILY_KINDS.contains(&item.kind.as_str()));
+    let ignored = if ignored.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<&str> = ignored.iter().map(|item| item.kind.as_str()).collect();
+        format!("not run daily: {}", names.join(", "))
+    };
+    let with_ignored = |detail: String| match (detail.is_empty(), ignored.is_empty()) {
+        (_, true) => detail,
+        (true, false) => ignored.clone(),
+        (false, false) => format!("{detail}; {ignored}"),
+    };
+    if items.is_empty() {
+        return skipped(with_ignored("no knowledge or verify upkeep present".into()));
+    }
     let kinds: Vec<KindReport> = items
         .iter()
         .map(|item| KindReport {
@@ -785,11 +803,11 @@ fn daily_project(
         .collect();
     match summarize(&kinds) {
         (outcome, _) if outcome == "nothing-due" => {
-            let mut done = skipped("no valid upkeep kind".into());
+            let mut done = skipped(with_ignored("no valid upkeep kind".into()));
             done.kinds = kinds;
             done
         }
-        (outcome, detail) => report(&outcome, detail, kinds),
+        (outcome, detail) => report(&outcome, with_ignored(detail), kinds),
     }
 }
 
@@ -1659,7 +1677,7 @@ mod tests {
         let dispatcher = Recording::default();
         let report = daily_run(
             &engine,
-            due("curator"),
+            due("knowledge"),
             paths(),
             &dispatcher,
             "2026-12-05T18:00:00Z",
@@ -1669,10 +1687,10 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(
             calls[0].2,
-            format!("upkeep-{project}-curator-daily-20261206")
+            format!("upkeep-{project}-knowledge-daily-20261206")
         );
         assert!(
-            calls[0].1.starts_with("run the curator\n\n"),
+            calls[0].1.starts_with("run the knowledge\n\n"),
             "{}",
             calls[0].1
         );
@@ -1686,7 +1704,7 @@ mod tests {
         assert_eq!(report.projects[0].outcome, "dispatched");
         let ticks = engine.list_upkeep_ticks().unwrap();
         assert_eq!(ticks[0].outcome, "dispatched");
-        assert_eq!(ticks[0].detail, "daily: curator");
+        assert_eq!(ticks[0].detail, "daily: knowledge");
     }
 
     #[test]
@@ -1704,7 +1722,7 @@ mod tests {
         let dispatcher = Recording::default();
         daily_run(
             &engine,
-            due("curator"),
+            due("knowledge"),
             paths(),
             &dispatcher,
             "2026-12-05T18:00:00Z",
@@ -1713,7 +1731,7 @@ mod tests {
         put_run(&engine, "run-1", &project, "done");
         let again = daily_run(
             &engine,
-            due("curator"),
+            due("knowledge"),
             paths(),
             &dispatcher,
             "2026-12-06T10:00:00Z",
@@ -1723,7 +1741,7 @@ mod tests {
         assert_eq!(again.projects[0].outcome, "running");
         daily_run(
             &engine,
-            due("curator"),
+            due("knowledge"),
             paths(),
             &dispatcher,
             "2026-12-06T18:00:00Z",
@@ -1738,7 +1756,7 @@ mod tests {
         let dispatcher = Recording::default();
         pass(
             &engine,
-            &Canned(due("curator")),
+            &Canned(due("knowledge")),
             &dispatcher,
             at("2026-12-05T17:05:00Z"),
         )
@@ -1746,7 +1764,7 @@ mod tests {
         put_run(&engine, "run-1", &project, "working");
         let report = daily_run(
             &engine,
-            due("curator"),
+            due("knowledge"),
             paths(),
             &dispatcher,
             "2026-12-05T18:00:00Z",
@@ -1820,13 +1838,56 @@ mod tests {
     }
 
     #[test]
+    fn the_daily_pass_dispatches_only_knowledge_and_verify_and_names_the_rest() {
+        let (engine, _project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let item = |kind: &str| DueItem {
+            kind: kind.into(),
+            invoke: format!("run the {kind}"),
+        };
+        let report = daily_run(
+            &engine,
+            Probe::Due(vec![item("knowledge"), item("verify"), item("fix-at")]),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+        assert!(dispatcher
+            .calls
+            .borrow()
+            .iter()
+            .all(|call| !call.1.contains("fix-at")));
+        assert_eq!(report.projects[0].outcome, "dispatched");
+        assert_eq!(
+            report.projects[0].detail,
+            "knowledge, verify; not run daily: fix-at"
+        );
+        let only_other = daily_run(
+            &engine,
+            Probe::Due(vec![item("fix-at")]),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+        assert_eq!(only_other.projects[0].outcome, "skipped");
+        assert_eq!(
+            only_other.projects[0].detail,
+            "no knowledge or verify upkeep present; not run daily: fix-at"
+        );
+    }
+
+    #[test]
     fn an_opted_out_project_is_not_looked_at_in_the_daily_pass() {
         let (engine, _project, dir) = engine();
         std::fs::write(dir.path().join(".waggledance.toml"), "upkeep = false\n").unwrap();
         let dispatcher = Recording::default();
         let report = daily_run(
             &engine,
-            due("curator"),
+            due("knowledge"),
             paths(),
             &dispatcher,
             "2026-12-05T18:00:00Z",
@@ -1842,7 +1903,7 @@ mod tests {
         let dispatcher = Recording::default();
         let report = daily_run(
             &engine,
-            due("curator"),
+            due("knowledge"),
             paths(),
             &dispatcher,
             "2026-12-05T18:00:00Z",
@@ -1855,7 +1916,7 @@ mod tests {
         assert_eq!(
             report.projects[0].kinds[0].result,
             KindOutcome::WouldDispatch {
-                request_id: format!("upkeep-{project}-curator-daily-20261206")
+                request_id: format!("upkeep-{project}-knowledge-daily-20261206")
             }
         );
     }
@@ -2180,7 +2241,10 @@ mod tests {
             let dir = repo_with_an_old_commit();
             let root = dir.path();
             let now = OffsetDateTime::now_utc();
-            assert_eq!(GitChangeProber.changes(root, now), Changes::Paths(Vec::new()));
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(Vec::new())
+            );
             write(root, "src/fresh.rs", "1");
             git_ok(root, &["add", "-A"]);
             git_ok(root, &["commit", "-q", "-m", "fresh"]);
@@ -2217,7 +2281,10 @@ mod tests {
             );
             age(root, "src/old.rs", 25);
             age(root, "src/untracked.rs", 48);
-            assert_eq!(GitChangeProber.changes(root, now), Changes::Paths(Vec::new()));
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(Vec::new())
+            );
         }
 
         #[test]
@@ -2250,12 +2317,12 @@ mod tests {
             assert_eq!(BeeProber.probe(dir.path()), Probe::NoBee);
             bee_script(
                 dir.path(),
-                "echo '{\"schema\":\"bee-upkeep-due/v1\",\"extra\":1,\"items\":[{\"kind\":\"curator\",\"invoke\":\"go\",\"due\":true,\"more\":1},{\"kind\":\"x\",\"invoke\":\"n\",\"due\":false}]}'; exit 10",
+                "echo '{\"schema\":\"bee-upkeep-due/v1\",\"extra\":1,\"items\":[{\"kind\":\"knowledge\",\"invoke\":\"go\",\"due\":true,\"more\":1},{\"kind\":\"x\",\"invoke\":\"n\",\"due\":false}]}'; exit 10",
             );
             assert_eq!(
                 BeeProber.probe(dir.path()),
                 Probe::Due(vec![DueItem {
-                    kind: "curator".into(),
+                    kind: "knowledge".into(),
                     invoke: "go".into()
                 }])
             );
@@ -2278,7 +2345,7 @@ mod tests {
                 ("exit 2", "skipped", false),
                 ("echo garbage; exit 10", "skipped", false),
                 (
-                    "echo '{\"items\":[{\"kind\":\"curator\",\"invoke\":\"go\",\"due\":true}]}'; exit 10",
+                    "echo '{\"items\":[{\"kind\":\"knowledge\",\"invoke\":\"go\",\"due\":true}]}'; exit 10",
                     "dispatched",
                     true,
                 ),
@@ -2317,6 +2384,5 @@ mod tests {
                 pass(&engine, &BeeProber, &dispatcher, at("2026-11-22T10:05:00Z")).unwrap();
             assert_eq!(report.projects[0].outcome, "no-bee");
         }
-
     }
 }
