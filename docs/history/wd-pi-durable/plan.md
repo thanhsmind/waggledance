@@ -39,9 +39,9 @@ Labels are `read` (file opened at that line) or `ran` (command executed, output 
 | 1 | Pi Durable 1.8.0 is published and needs Node 22.19 or newer | ran | `npm view @earendil-works/pi-durable version engines` | `engines = { node: '>=22.19.0' }` |
 | 2 | The host's Node meets that floor | ran | `node --version` | `v26.14.0` |
 | 3 | pi-ai 1.8.0 ships `gpt-6-astra` on the OpenAI Responses API | ran | `python3 -c '…openai.json…'` over the unpacked `@earendil-works/pi-ai@1.8.0` tarball | `openai-responses chat:gpt-6-astra gpt-6-astra 272000` |
-| 4 | A retried submit with the same `requestId` does not submit twice | read | `.bee/tmp/npmcheck/y/package/README.md:129` | `A retried submission with the same `requestId` returns the existing submission instead of submitting twice:` |
-| 5 | A tool interrupted by a crash reruns only when declared replay-safe | read | `.bee/tmp/npmcheck/y/package/README.md:339` | `If the process dies mid-call, the tool reruns on reopen only when it is declared `replay: "safe"`` |
-| 6 | Only one process may write a Pi Durable storage | read | `.bee/tmp/npmcheck/y/package/README.md:1054` | `One process writes a storage at a time; there is no cross-process locking.` |
+| 4 | A retried submit with the same `requestId` does not submit twice | ran | `rg -n 'returns the existing submission' README.md` in the unpacked `@earendil-works/pi-durable@1.8.0` tarball | `A retried submission with the same `requestId` returns the existing submission instead of submitting twice:` |
+| 5 | A tool interrupted by a crash reruns only when declared replay-safe | ran | `rg -n 'reruns on reopen' README.md` in the unpacked `@earendil-works/pi-durable@1.8.0` tarball | `If the process dies mid-call, the tool reruns on reopen only when it is declared `replay: "safe"`` |
+| 6 | Only one process may write a Pi Durable storage | ran | `rg -n 'One process writes a storage' README.md` in the unpacked `@earendil-works/pi-durable@1.8.0` tarball | `One process writes a storage at a time; there is no cross-process locking.` |
 | 7 | The wake builds an OpenClaw-shaped argv in code | read | `crates/waggledance/src/wake.rs:141` | `pub fn report_argv(` |
 | 8 | The wake acks a row only when the command's JSON says `status` ok | read | `crates/waggledance/src/wake.rs:210` | `if status != "ok" {` |
 | 9 | Heartbeat and the permission watcher run only while the wake is enabled | read | `crates/waggledance/src/main.rs:255` | `.filter(\|e\| wake::enabled(e) && paseo::paseo_available(&e.config.paseo)),` |
