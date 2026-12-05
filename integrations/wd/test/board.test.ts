@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { BoardError, BoardNotConfigured, createBoard } from "../src/board.ts";
 import { loadConfig } from "../src/config.ts";
+import { createLogger } from "../src/log.ts";
 import { WD_PROMPT } from "../src/prompt.ts";
 import { boardRequestId, createBoardTools } from "../src/tools/board.ts";
 
@@ -212,5 +213,22 @@ test("the prompt carries the board rules and keeps the waggledance board frame r
 		"board (bảng việc)",
 	]) {
 		assert.ok(WD_PROMPT.includes(needle), `the prompt names ${needle}`);
+	}
+});
+
+test("a token read from the token file joins the logger's redaction list before any line is logged", async () => {
+	const board = await boardServer(() => ({ status: 200, body: {} }));
+	try {
+		const lines: string[] = [];
+		const log = createLogger([], (line) => lines.push(line));
+		const call = createBoard(
+			{ url: board.url, token: undefined, tokenFile: tokenFile(`${SCRATCH_TOKEN}\n`) },
+			{ onToken: log.hide },
+		);
+		await call("GET", "/me");
+		log(`board said ${SCRATCH_TOKEN}`);
+		assert.deepEqual(lines, ["board said [redacted]"]);
+	} finally {
+		await board.close();
 	}
 });

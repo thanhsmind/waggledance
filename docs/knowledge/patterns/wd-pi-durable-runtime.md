@@ -32,7 +32,7 @@ Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-dur
 
 ## Board tools
 
-- wd talks to the agent-works board over HTTP from the process itself, not through `work` or `waggledance mcp`. The token comes from `TASKBOARD_TOKEN` (env, then `WD_ENV_FILE`), else from `TASKBOARD_TOKEN_FILE` read at each call (D12: wd loads it, no agent reads it). A missing token is a typed error shown as `board is not configured` when a board tool runs, never a startup failure, so Telegram and the waggledance tools work without it.
+- wd talks to the agent-works board over HTTP from the process itself, not through `work` or `waggledance mcp`. The token comes from `TASKBOARD_TOKEN` (env, then `WD_ENV_FILE`), else from `TASKBOARD_TOKEN_FILE` read at each call (D12: wd loads it, no agent reads it). A missing token is a typed error shown as `board is not configured` when a board tool runs, never a startup failure, so Telegram and the waggledance tools work without it. Every token the client resolves, env or file, is handed to the logger's redaction list at call time (`hide`), because a file token is not known when the logger is built.
 - Every board write that takes a `request_id` derives it from the tool call id (`wd-<16 hex>`), so a rerun after a crash is deduped by the board. `board_update` and `board_subtasks` carry no `request_id` and stay not replay-safe. There is deliberately no react tool: the board reacts itself.
 - The rules of agent-works contract section 2 live in `prompt.ts`; agent-works owns the contract (`docs/history/wd-pi-durable/agent-works-contracts.md`), so a change there means a change to that prompt section.
 

@@ -17,13 +17,13 @@ try {
 }
 
 process.env.OPENAI_API_KEY = config.openaiApiKey;
-const log = createLogger([config.telegramToken, config.openaiApiKey, config.ownerChatId, config.board?.token ?? ""], bootLog);
+const log = createLogger([config.telegramToken, config.openaiApiKey, config.ownerChatId], bootLog);
 const models = createModels();
 models.setProvider(openaiProvider());
 
 let wd;
 try {
-	wd = await startWd({ config, models, log });
+	wd = await startWd({ config, models, log, hide: log.hide });
 } catch (error) {
 	log(`wd: could not start: ${describeError(error)}`);
 	process.exit(1);

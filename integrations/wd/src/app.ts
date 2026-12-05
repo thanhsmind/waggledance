@@ -39,6 +39,7 @@ export type WdDeps = {
 	readonly config: Config;
 	readonly models: Models;
 	readonly log: Logger;
+	readonly hide?: (secret: string) => void;
 	readonly fetch?: typeof fetch;
 	readonly timing?: Partial<Timing>;
 };
@@ -62,7 +63,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 	mkdirSync(config.home, { recursive: true, mode: 0o700 });
 	const release = acquireLock(join(config.home, "wd.lock"));
 	const spool = Spool.open(join(config.home, "spool.db"));
-	const board = config.board === undefined ? undefined : createBoard(config.board);
+	const board = config.board === undefined ? undefined : createBoard(config.board, deps.hide === undefined ? {} : { onToken: deps.hide });
 	const telegram = createTelegram({
 		token: config.telegramToken,
 		api: config.telegramApi,

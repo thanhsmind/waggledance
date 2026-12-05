@@ -22,6 +22,7 @@ export type BoardCall = (method: BoardMethod, route: string, payload?: Record<st
 export type BoardDeps = {
 	readonly fetch?: typeof fetch;
 	readonly readFile?: (path: string) => string;
+	readonly onToken?: (token: string) => void;
 };
 
 const TASK_CHANGED = "task changed";
@@ -63,6 +64,7 @@ export function createBoard(settings: BoardSettings, deps: BoardDeps = {}): Boar
 	const base = settings.url.replace(/\/+$/, "");
 	return async (method, route, payload = {}) => {
 		const token = resolveToken(settings, readFile);
+		deps.onToken?.(token);
 		const url = `${base}/api/v1${method === "GET" ? withQuery(route, payload) : route}`;
 		const init: RequestInit = {
 			method,
