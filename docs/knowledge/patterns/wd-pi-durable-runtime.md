@@ -8,7 +8,7 @@ bee:
   lifecycle: active
   areas: [orchestration]
   anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/outage.ts, integrations/wd/src/status.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/auth.ts, integrations/wd/src/main.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/test/docs.test.ts, integrations/wd/test/status.test.ts, integrations/wd/wd.service]
-  sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md, docs/history/wd-pi-durable/delivery.md]
+  sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md, docs/history/wd-pi-durable/delivery.md, docs/history/wd-outage-status/CONTEXT.md, docs/history/wd-outage-status/plan.md, docs/history/wd-outage-status/delivery.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
 ---
@@ -32,7 +32,7 @@ Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-dur
 
 ## Model credential: the owner's ChatGPT login, not an API key
 
-Locked by wd-pi-durable decisions 58376c1f and 386e86de. wd runs `gpt-6-astra` on the owner's ChatGPT subscription through pi-ai OAuth: the default model is `openai-codex/gpt-6-astra` (pi-ai 1.8.0 lists the model under both `openai` and `openai-codex`; only `openai-codex` has the subscription OAuth), and `OPENAI_API_KEY` is an optional fallback for `WD_MODEL=openai/...` only.
+Locked by wd-pi-durable decisions 58376c1f and 386e86de. wd runs on the owner's ChatGPT subscription through pi-ai OAuth: the default model is `openai-codex/gpt-6.1-sol` since wd-outage-status D4, `gpt-6-astra` before (pi-ai 1.8.0 lists a model under both `openai` and `openai-codex`; only `openai-codex` has the subscription OAuth), and `OPENAI_API_KEY` is an optional fallback for `WD_MODEL=openai/...` only.
 
 - The credential lives in `<WD_HOME>/auth.json`, written by `wd login` and refreshed by the running wd through the same file-backed store. The store takes a lock file around every read-modify-write, so a login and a refresh never interleave.
 - A lock is never visible without its holder: the pid is written to a temp file and hard-linked onto the lock name, so a rival cannot read an empty lock and steal it. A lock whose text is not a pid counts as held until it is 10 s old, so a crash between steps cannot block forever.
@@ -77,9 +77,11 @@ Locked by wd-pi-durable decisions 58376c1f and 386e86de. wd runs `gpt-6-astra` o
 
 ## An outage is one meta record, and a usage limit holds rows
 
+Locked by wd-outage-status D1-D4 (`docs/history/wd-outage-status/CONTEXT.md`); what shipped and what the owner checks live is `docs/history/wd-outage-status/delivery.md`.
+
 - Read when: wd goes quiet on Telegram or a leader report dead-letters while the model cannot answer. A run that fails with `model_error` or `no_model` is classified from its detail text (`src/outage.ts`) into usage limit, refused model, login, provider down or other; unknown text stays `other`. pi-durable hands the provider's message over as a plain string, so the cause and the resume time come from matching pi-ai's wording, which is a guess that holds only while pi-ai 1.8.0 keeps it.
 - One outage is one `meta` record (cause, start, resume time, notified). It sends one owner line keyed by its start through the outbox, so a restart neither resends nor loses an unsent line, and the first run that succeeds clears it and queues one back line. The owner never sees the raw provider text.
-- A usage limit with a known resume time puts the failed row back to pending (attempt still advances, since `requestId` is `key#attempt`) and the drain starts no run until that time. `wd agent` and `wd submit --wait` read the same record: `agent` answers ok once the row is in the spool, because waiting would spend the daemon's wake attempts and dead-letter the report; `submit --wait` exits non-zero naming the time. Every other cause keeps the fail path.
+- A usage limit with a known resume time puts the failed row back to pending (attempt still advances, since `requestId` is `key#attempt`) and the drain starts no run until that time. `wd agent` and `wd submit --wait` read the same record: `agent` answers ok once the row is in the spool, because waiting would spend the daemon's wake attempts and dead-letter the report; `submit --wait` exits non-zero naming the time. Every other cause keeps the fail path. A usage limit whose message carries no reset time also keeps the fail path, with the owner line still sent: a hold needs a time to resume at.
 - Read when: you change what `wd status` prints or where it reads. It is the owner's one view of why wd is quiet, so it reads only `spool.db` (opened read-only), `auth.json` metadata, `wd.lock` and the env file's model, and never `pi.sqlite`, which only the wd process may open. A read-only open of a WAL database still creates the `-shm` and `-wal` side files when they are absent; the database file stays byte-identical, and a live wd already has them. Failure reasons are scrubbed of the env file's secret values and cut short. The default model is `openai-codex/gpt-6.1-sol` (wd-outage-status D4); the prompt must name only tools wd registers, so a tool name copied from another harness is a defect.
 
 ## Find the current shape
