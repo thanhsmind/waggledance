@@ -139,7 +139,12 @@ export async function runSubmit(args: string[], text: string, cli: CliEnv): Prom
 	try {
 		spool.insert({ key, source, text, deliver, conversation: deliver ? "owner" : "ops" });
 		if (values.wait !== true) return { code: 0, stdout: `${JSON.stringify({ status: "queued" })}\n` };
-		const outcome = await waitForRow(spool, key, limitMs, cli.pollMs ?? DEFAULT_POLL_MS);
+		let outcome = await waitForRow(spool, key, limitMs, cli.pollMs ?? DEFAULT_POLL_MS);
+		if (outcome.kind === "timeout" && source === "board" && !spool.abandon(key)) {
+			const row = spool.get(key);
+			if (row?.status === "done") outcome = { kind: "done", row };
+			else if (row?.status === "failed") outcome = { kind: "failed", row };
+		}
 		return settled(outcome, key, limitMs, (done) => `${done.result ?? ""}\n`);
 	} finally {
 		spool.close();

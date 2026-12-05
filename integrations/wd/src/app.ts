@@ -12,6 +12,15 @@ import { createTelegram, inboundRow, splitParts } from "./telegram.ts";
 
 export const MAX_SEND_TRIES = 5;
 
+const TASK_HEADER = /về task (\S+):$/;
+
+export function lateChat(row: SpoolRow): Record<string, unknown> | undefined {
+	const answer = (row.result ?? "").trim();
+	if (answer === "") return undefined;
+	const task = TASK_HEADER.exec(row.text.split("\n", 1)[0] ?? "")?.[1];
+	return { text: answer, ...(task === undefined ? {} : { task }), request_id: `late-${row.key}` };
+}
+
 export type Timing = {
 	readonly drainMs: number;
 	readonly pollSeconds: number;
@@ -53,6 +62,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 	mkdirSync(config.home, { recursive: true, mode: 0o700 });
 	const release = acquireLock(join(config.home, "wd.lock"));
 	const spool = Spool.open(join(config.home, "spool.db"));
+	const board = config.board === undefined ? undefined : createBoard(config.board);
 	const telegram = createTelegram({
 		token: config.telegramToken,
 		api: config.telegramApi,
@@ -78,7 +88,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 			model: config.model,
 			models: deps.models,
 			spool,
-			...(config.board === undefined ? {} : { board: createBoard(config.board) }),
+			...(board === undefined ? {} : { board }),
 			onFailure: fail,
 			onReport: (kind) => log(`pi-durable report: ${kind}`),
 		});
@@ -157,6 +167,30 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		deliveries = deliveries.then(() => deliver(row)).catch((error) => log(`delivery error: ${describeError(error)}`));
 	};
 
+	let lateRunning = false;
+	const postLate = async (): Promise<void> => {
+		if (board === undefined || lateRunning) return;
+		lateRunning = true;
+		try {
+			for (const row of spool.latePending(MAX_SEND_TRIES)) {
+				if (signal.aborted) return;
+				const chat = lateChat(row);
+				if (chat !== undefined) {
+					try {
+						await board("POST", "/chat", chat);
+					} catch (error) {
+						spool.countLateTry(row.key);
+						log(`late board answer failed: row ${row.key}: ${describeError(error)}`);
+						continue;
+					}
+				}
+				spool.markLatePosted(row.key);
+			}
+		} finally {
+			lateRunning = false;
+		}
+	};
+
 	const settle = async (row: SpoolRow, conversation: Conversation, submissionId: string) => {
 		const submission = await wdHarness.harness.submission(Number(submissionId) as SubmissionId, context);
 		if (submission === undefined) throw new Error("submission vanished");
@@ -167,13 +201,22 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 			spool.finish(row.seq, "done", text);
 			const done = spool.get(row.key);
 			if (done !== undefined) queueDelivery(done);
+			track(postLate());
 		} else {
 			spool.finish(row.seq, "failed", settled.reason);
 			log(`run failed: row ${row.key} reason ${settled.reason}`);
 		}
 	};
 
+	const track = (work: Promise<void>) => {
+		const task: Promise<void> = work
+			.catch((error) => log(`late board answer error: ${describeError(error)}`))
+			.finally(() => background.delete(task));
+		background.add(task);
+	};
+
 	const drain = async () => {
+		track(postLate());
 		for (const row of spool.runnable()) {
 			if (signal.aborted) return;
 			if (inflight.has(row.key)) continue;

@@ -66,3 +66,25 @@ test("an outbox part is recorded once per submission and index", () => {
 	assert.equal(spool.hasPart("9", 1), false);
 	spool.close();
 });
+
+test("abandon marks only a pending or running row, and a finished row stays unmarked", () => {
+	const spool = Spool.open(join(mkdtempSync(join(tmpdir(), "wd-spool-")), "spool.db"));
+	try {
+		spool.insert({ key: "a", source: "board", text: "t", deliver: false, conversation: "ops" });
+		spool.insert({ key: "b", source: "board", text: "t", deliver: false, conversation: "ops" });
+		const b = spool.get("b");
+		assert.ok(b);
+		spool.finish(b.seq, "done", "xong");
+		assert.equal(spool.abandon("b"), false);
+		assert.equal(spool.abandon("a"), true);
+		assert.deepEqual(spool.latePending(5), []);
+		const a = spool.get("a");
+		assert.ok(a);
+		spool.finish(a.seq, "done", "muộn");
+		assert.deepEqual(spool.latePending(5).map((row) => row.key), ["a"]);
+		spool.markLatePosted("a");
+		assert.deepEqual(spool.latePending(5), []);
+	} finally {
+		spool.close();
+	}
+});

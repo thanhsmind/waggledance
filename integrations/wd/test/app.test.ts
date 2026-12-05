@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { startWd } from "../src/app.ts";
 import { Spool } from "../src/spool.ts";
-import { collectLog, config, fakeModel, fakeTelegram, message, OWNER, TOKEN, timing, until } from "./support.ts";
+import { createServer } from "node:http";
+import { API_KEY, collectLog, config, fakeModel, fakeTelegram, message, OWNER, TOKEN, timing, tempHome, until, withSpool } from "./support.ts";
 
 test("an owner message gets the model's answer as a Telegram reply, and other chats are ignored", async () => {
 	const home = mkdtempSync(join(tmpdir(), "wd-app-"));
@@ -132,4 +133,53 @@ test("a send that fails five times is marked dead with one log line and not retr
 		await wd.stop();
 		await telegram.close();
 	}
+});
+
+async function lateBoard(failures: number) {
+	const bodies: Record<string, unknown>[] = [];
+	const server = createServer(async (request, response) => {
+		let body = "";
+		for await (const chunk of request) body += chunk;
+		bodies.push(JSON.parse(body) as Record<string, unknown>);
+		const fail = bodies.length <= failures;
+		response.writeHead(fail ? 500 : 200, { "content-type": "application/json" });
+		response.end(JSON.stringify(fail ? { error: "board down" } : { ok: true }));
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const address = server.address() as { port: number };
+	return { bodies, url: `http://127.0.0.1:${address.port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+const LATE_TEXT = "Anh Thành nhắn trong trang Chat của board, về task WD-7:\nNO_ASK\nlàm xong chưa";
+const BOARD_TOKEN = "board-secret-late-1";
+
+test("an abandoned board row posts its answer to the board chat once, and a restart does not post again", async () => {
+	const home = tempHome();
+	const telegram = await fakeTelegram([]);
+	const board = await lateBoard(2);
+	const { models } = fakeModel(["Xong rồi.", "không được gọi"]);
+	const { log, lines } = collectLog([TOKEN, API_KEY, OWNER, BOARD_TOKEN]);
+	const withBoard = { ...config(home, telegram.api), board: { url: board.url, token: BOARD_TOKEN, tokenFile: "/nonexistent" } };
+	const writer = Spool.open(join(home, "spool.db"));
+	writer.insert({ key: "msg-1", source: "board", text: LATE_TEXT, deliver: false, conversation: "ops" });
+	assert.equal(writer.abandon("msg-1"), true);
+	writer.insert({ key: "msg-2", source: "board", text: LATE_TEXT, deliver: false, conversation: "ops" });
+	writer.close();
+	const wd = await startWd({ config: withBoard, models, log, fetch, timing });
+	try {
+		await until(() => board.bodies.length === 3, "two failures and one post");
+		assert.deepEqual(board.bodies[2], { text: "Xong rồi.", task: "WD-7", request_id: "late-msg-1" });
+		await until(() => withSpool(home, (spool) => spool.get("msg-2")?.status) === "done", "the in-time row to finish");
+	} finally {
+		await wd.stop();
+	}
+	assert.equal(board.bodies.length, 3);
+	assert.ok(lines.some((line) => line.includes("late board answer failed")));
+	assert.ok(lines.every((line) => !line.includes(BOARD_TOKEN)));
+	const again = await startWd({ config: withBoard, models, log, fetch, timing });
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	await again.stop();
+	await board.close();
+	await telegram.close();
+	assert.equal(board.bodies.length, 3);
 });

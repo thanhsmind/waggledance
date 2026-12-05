@@ -147,6 +147,38 @@ export class Spool {
 		this.#db.prepare("UPDATE spool SET status = ?, result = ? WHERE seq = ?").run(status, result, seq);
 	}
 
+	abandon(key: string): boolean {
+		const result = this.#db
+			.prepare(
+				"INSERT OR IGNORE INTO meta (name, value) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM spool WHERE key = ? AND status IN ('pending', 'running'))",
+			)
+			.run(`abandoned:${key}`, String(Date.now()), key);
+		return Number(result.changes) > 0;
+	}
+
+	latePending(maxTries: number): SpoolRow[] {
+		const rows = this.#db
+			.prepare(
+				`SELECT s.* FROM spool s
+				JOIN meta a ON a.name = 'abandoned:' || s.key
+				WHERE s.status = 'done' AND s.source = 'board'
+				AND NOT EXISTS (SELECT 1 FROM meta p WHERE p.name = 'late-posted:' || s.key)
+				AND COALESCE((SELECT CAST(value AS INTEGER) FROM meta t WHERE t.name = 'late-tries:' || s.key), 0) < ?
+				ORDER BY s.seq`,
+			)
+			.all(maxTries) as Raw[];
+		return rows.map(toRow);
+	}
+
+	markLatePosted(key: string): void {
+		this.setMeta(`late-posted:${key}`, String(Date.now()));
+	}
+
+	countLateTry(key: string): void {
+		const name = `late-tries:${key}`;
+		this.setMeta(name, String(Number(this.meta(name) ?? "0") + 1));
+	}
+
 	undelivered(): SpoolRow[] {
 		const rows = this.#db
 			.prepare("SELECT * FROM spool WHERE status = 'done' AND deliver = 1 AND delivered = 0 ORDER BY seq")

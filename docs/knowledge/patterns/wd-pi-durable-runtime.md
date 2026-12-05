@@ -7,7 +7,7 @@ bee:
   id: wd-pi-durable-runtime
   lifecycle: active
   areas: [orchestration]
-  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts]
+  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts]
   sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
@@ -50,6 +50,11 @@ Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-dur
 
 - A second writer for `wd agent` to the Pi store: single-writer storage, rejected in the plan.
 - Advancing the Telegram offset before the spool insert: a crash then loses the update.
+
+## A board answer that outlives its waiter
+
+- The board waits 14 minutes on `submit --wait`; a longer run would lose its answer. On timeout a `board` waiter marks the row abandoned with one conditional insert into `meta` that holds only while the row is pending or running, so a row that finished first is printed instead. app.ts posts a finished abandoned row to `/chat` with `request_id` `late-<key>`, records it in `meta`, and counts failed tries there, so a restart neither reposts nor retries past `MAX_SEND_TRIES`.
+- Marks live in `meta`, not new `spool` columns, because `CREATE TABLE IF NOT EXISTS` would not migrate a spool.db that already exists.
 
 ## Find the current shape
 
