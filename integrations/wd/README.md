@@ -62,7 +62,7 @@ The text comes from stdin. It inserts one spool row (the key is unique, a repeat
 
 ## One poller per bot
 
-Telegram allows one `getUpdates` consumer per bot. The real wd bot must not be polled by this process while OpenClaw still polls it. Prove wd on a throwaway bot or on the fake in the tests until the cutover stops OpenClaw's wd.
+Telegram allows one `getUpdates` consumer per bot. The real wd bot must not be polled by this process while OpenClaw still polls it. Prove wd on a throwaway bot or on the fake in the tests until the cutover stops OpenClaw's wd. The owner's single walk that stops OpenClaw's wd and starts this one is [CUTOVER.md](CUTOVER.md).
 
 ## Tests
 
