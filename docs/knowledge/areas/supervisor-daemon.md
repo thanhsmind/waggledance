@@ -9,7 +9,7 @@ bee:
   lifecycle: active
   areas: [orchestration]
   anchors: [crates/waggledance/src/daemon.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/runtime.rs, crates/waggledance/src/cli.rs, crates/waggledance/src/service.rs, crates/waggledance/src/doctor.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/intake.rs, crates/waggledance/src/upkeep.rs, crates/waggledance/src/main.rs, crates/waggledance/src/watcher.rs, crates/waggledance/src/reply.rs, crates/waggledance-core/src/repository.rs, crates/waggledance-core/src/intake.rs, crates/waggledance-core/src/config.rs, crates/waggledance-core/src/bee_global_config.rs]
-  sources: [docs/history/headless-supervisor/CONTEXT.md, docs/history/headless-supervisor/plan.md, docs/history/agent-cli/CONTEXT.md, docs/history/agent-cli/plan.md, docs/history/anphabe-intake/CONTEXT.md, docs/history/anphabe-intake/plan.md, docs/history/upkeep-tick/CONTEXT.md, docs/history/systemd-single-owner/CONTEXT.md]
+  sources: [docs/history/headless-supervisor/CONTEXT.md, docs/history/headless-supervisor/plan.md, docs/history/agent-cli/CONTEXT.md, docs/history/agent-cli/plan.md, docs/history/anphabe-intake/CONTEXT.md, docs/history/anphabe-intake/plan.md, docs/history/upkeep-tick/CONTEXT.md, docs/history/daily-upkeep/CONTEXT.md, docs/history/systemd-single-owner/CONTEXT.md]
 ---
 
 # The supervisor daemon is headless and MCP serves eight tools
@@ -85,6 +85,16 @@ Read when: a project's curator or other upkeep never gets dispatched, runs twice
 - Dispatch dedupes on `request_id` `upkeep-<project>-<kind>-<UTC hour>`, and a kind whose last dispatch is still open per `orchestrate::RunStatus::terminal_from_stored` (queued, working, pending or an unknown status) is not dispatched again whatever the window (D4, D5).
 - `upkeep_ticks` and `upkeep_dispatches` (migration 17, `repository.rs`) hold the last outcome per project and the last dispatch per project and kind. The run's status is read from `runs` by `run_id`, never copied (D6).
 - `waggledance status` carries an `upkeep` block; `waggledance upkeep run` runs one pass regardless of `[upkeep]`, still honors the opt-out, and prints JSON like every agent verb (D8).
+
+Daily pass (`daily-upkeep`, `docs/history/daily-upkeep/CONTEXT.md`):
+
+- Read when: a changed project got no nightly upkeep, an unchanged one got it, or the daily run fired twice or never.
+- A second pass in `upkeep.rs`, not a second system: it reuses `opt_out`, `dispatch_kind`, the still-running guard, `Dispatcher` and the `upkeep_ticks`/`upkeep_dispatches` rows (D1). `[upkeep] daily_at = "HH:MM"` turns it on and `daily_utc_offset = "+HH:MM"` (default `+00:00`) fixes the zone; it runs whether or not `interval_minutes` is 0. A fixed offset states Asia/Ho_Chi_Minh exactly and avoids a tz-database dependency; a zone with daylight saving needs a different design (D2). An unparseable value turns the pass off, shows as `daily: invalid <reason>` in `waggledance status` and never panics.
+- Change evidence is git only: `git log --no-merges` over the last 24 hours plus `git status` entries whose mtime (the parent directory's for a deletion) is in that window, so a stale uncommitted edit does not retrigger nightly. Paths under `.bee/`, `docs/knowledge/` and the three `skills/` dirs are ignored because upkeep itself writes them; without that the pass would trigger itself (D4, D5). An untracked directory that git collapses to one entry and that holds an ignored prefix (such as `.claude/`) is ignored whole, a deliberate coarse rule (a guess that it rarely hides source). Git runs read-only with `GIT_OPTIONAL_LOCKS=0`.
+- Every kind bee reports `present` with a non-empty `invoke` runs, `due` or not (D3). Order per project: opt-out, then git, then bee, so an unchanged project never launches bee. Outcomes are `opted-out`, `skipped` (not git, git error, bee error or no present kind, each named in the detail), `unchanged`, `no-bee`, `dispatched`, `running`, `failed` and, on a dry run, `would-dispatch`.
+- Dedupe is `request_id` `upkeep-<project>-<kind>-daily-<YYYYMMDD in the configured offset>`; the loop passes `max(now, scheduled instant)` so an early wake cannot label the run with the previous day (D6). There is no catch-up: a missed time is skipped and the loop sleeps to the next one (D8).
+- Each project's tick is recorded with detail prefixed `daily:` and overwrites that project's hourly tick row; a dry run writes no tick and no dispatch. The daemon logs one summary line and sends one `upkeep` notifier message only when something other than `unchanged` or `opted-out` happened (D9). Its slot (`daily_upkeep` in `TerminalBackground`) reads the schedule once at start, so editing `daily_at` needs a daemon restart.
+- `waggledance upkeep daily [--dry-run]` runs one pass by hand using the configured offset (`+00:00` when absent) and prints the report JSON. `status` and its JSON carry `daily` with the next run in UTC and in the offset (D8, D10).
 
 ## Bee global config
 

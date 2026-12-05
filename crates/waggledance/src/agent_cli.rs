@@ -53,6 +53,14 @@ fn upkeep(action: &UpkeepAction) -> Result<Value> {
     let engine = Engine::new(SqliteStore::open(&registry_db_path())?, Config::load());
     match action {
         UpkeepAction::Run => Ok(serde_json::to_value(crate::upkeep::run_pass(&engine)?)?),
+        UpkeepAction::Daily { dry_run } => {
+            let schedule =
+                crate::upkeep::manual_schedule(&engine.config).map_err(|why| anyhow!(why))?;
+            let now = time::OffsetDateTime::now_utc();
+            Ok(serde_json::to_value(crate::upkeep::run_daily_pass(
+                &engine, now, &schedule, *dry_run,
+            )?)?)
+        }
     }
 }
 
