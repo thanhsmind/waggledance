@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -78,6 +78,23 @@ test("two processes inserting the same keys into an existing spool at once leave
 	assert.equal(new Set(rows.map((row) => row.key)).size, 400);
 });
 
+test("two processes opening a spool file that does not exist yet at the same instant both insert and leave one row per key", async () => {
+	const home = tempHome();
+	const path = join(home, "spool.db");
+	assert.ok(!existsSync(path));
+	const startAt = String(Date.now() + 700);
+	const writers = [0, 1].map(() =>
+		spawnTs(join(PACKAGE_DIR, "test", "fixtures", "spool-writer.ts"), [path, "200", startAt], {}),
+	);
+	const codes = await Promise.all(writers.map((writer) => writer.exited));
+	assert.deepEqual(codes, [0, 0], writers.flatMap((writer) => writer.stderr).join("\n"));
+	const inserted = writers.map((writer) => Number(writer.stdout.find((line) => line.startsWith("inserted"))?.split(" ")[1]));
+	assert.equal(inserted[0]! + inserted[1]!, 200);
+	const rows = withSpool(home, (spool) => spool.runnable());
+	assert.equal(rows.length, 200);
+	assert.equal(new Set(rows.map((row) => row.key)).size, 200);
+});
+
 test("a kill after a Telegram send and before its outbox write repeats at most that one part", async () => {
 	const home = tempHome();
 	const answer = "a".repeat(4096) + "b".repeat(4096) + "c".repeat(1808);
@@ -114,33 +131,29 @@ test("a kill after a Telegram send and before its outbox write repeats at most t
 	}
 });
 
-test(
-	"the part repeated after a crash between send and outbox write is logged as a possible duplicate",
-	{ todo: "wdp-1 resends the unrecorded part without any log line; the plan's row 9 asks for one" },
-	async () => {
-		const home = tempHome();
-		const answer = "a".repeat(4096) + "b".repeat(10);
-		let holdSecond = true;
-		const telegram = await fakeTelegram([message(1, OWNER, "viết dài")], {
-			onSend: (_text, index) => (holdSecond && index === 1 ? "hold" : "ok"),
-		});
-		try {
-			const first = spawnWd(home, telegram.api, "reply", answer);
-			await until(() => telegram.texts().length === 2, "Telegram to receive the second part");
-			await kill(first);
-			holdSecond = false;
-			const second = spawnWd(home, telegram.api, "reply", "");
-			await until(() => withSpool(home, (spool) => spool.get("tg-1")?.delivered) === 1, "redelivery", 20000);
-			await stopped(second);
-			assert.ok(
-				second.stderr.some((line) => /duplicate/i.test(line) && line.includes("tg-1")),
-				`stderr: ${second.stderr.join(" | ")}`,
-			);
-		} finally {
-			await telegram.close();
-		}
-	},
-);
+test("the part repeated after a crash between send and outbox write is logged as a possible duplicate", async () => {
+	const home = tempHome();
+	const answer = "a".repeat(4096) + "b".repeat(10);
+	let holdSecond = true;
+	const telegram = await fakeTelegram([message(1, OWNER, "viết dài")], {
+		onSend: (_text, index) => (holdSecond && index === 1 ? "hold" : "ok"),
+	});
+	try {
+		const first = spawnWd(home, telegram.api, "reply", answer);
+		await until(() => telegram.texts().length === 2, "Telegram to receive the second part");
+		await kill(first);
+		holdSecond = false;
+		const second = spawnWd(home, telegram.api, "reply", "");
+		await until(() => withSpool(home, (spool) => spool.get("tg-1")?.delivered) === 1, "redelivery", 20000);
+		await stopped(second);
+		assert.ok(
+			second.stderr.some((line) => /duplicate/i.test(line) && line.includes("tg-1")),
+			`stderr: ${second.stderr.join(" | ")}`,
+		);
+	} finally {
+		await telegram.close();
+	}
+});
 
 for (const missing of ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID", "OPENAI_API_KEY"]) {
 	test(`main exits non-zero naming a missing ${missing} and printing no secret value`, async () => {
