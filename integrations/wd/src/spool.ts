@@ -78,6 +78,21 @@ function toRow(raw: Raw): SpoolRow {
 	};
 }
 
+const WAL_ATTEMPTS = 50;
+
+function enableWal(db: DatabaseSync): void {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			db.exec("PRAGMA journal_mode = WAL");
+			return;
+		} catch (error) {
+			const locked = error instanceof Error && /locked|busy/i.test(error.message);
+			if (!locked || attempt >= WAL_ATTEMPTS) throw error;
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 + attempt * 5);
+		}
+	}
+}
+
 export class Spool {
 	readonly #db: DatabaseSync;
 
@@ -88,7 +103,7 @@ export class Spool {
 	static open(path: string): Spool {
 		const db = new DatabaseSync(path);
 		db.exec("PRAGMA busy_timeout = 5000");
-		db.exec("PRAGMA journal_mode = WAL");
+		enableWal(db);
 		db.exec("PRAGMA synchronous = NORMAL");
 		db.exec(SCHEMA);
 		return new Spool(db);
@@ -142,7 +157,15 @@ export class Spool {
 		);
 	}
 
+	markSending(submissionId: string, partIndex: number): boolean {
+		const name = `sending:${submissionId}:${partIndex}`;
+		const seen = this.meta(name) !== undefined;
+		this.setMeta(name, String(Date.now()));
+		return seen;
+	}
+
 	recordPart(submissionId: string, partIndex: number): void {
+		this.#db.prepare("DELETE FROM meta WHERE name = ?").run(`sending:${submissionId}:${partIndex}`);
 		this.#db
 			.prepare("INSERT OR IGNORE INTO outbox (submission_id, part_index, sent_at) VALUES (?, ?, ?)")
 			.run(submissionId, partIndex, Date.now());

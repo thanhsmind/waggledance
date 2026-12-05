@@ -136,6 +136,9 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		for (const [index, part] of parts.entries()) {
 			if (spool.hasPart(submissionId, index)) continue;
 			if (signal.aborted) return;
+			if (spool.markSending(submissionId, index)) {
+				log(`possible duplicate: row ${row.key} submission ${submissionId} part ${index} resent after an unrecorded send`);
+			}
 			if (!(await sendWithRetry(part))) {
 				if (!signal.aborted) {
 					spool.setDelivered(row.seq, 2);
