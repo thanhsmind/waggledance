@@ -55,6 +55,7 @@ Labels are `read` (file opened at that line) or `ran` (command executed, output 
 | 17 | Two processes inserting the same keys into one SQLite file through `node:sqlite` keep exactly one row per key, without lock errors | ran | `bash .bee/tmp/spoolprobe/run.sh` (2 processes × 2000 keys, WAL, `INSERT OR IGNORE`) | `rows 2000` |
 | 18 | The board API refuses a call without a bearer token | ran | `curl -s -w '%{http_code}' http://127.0.0.1:8790/api/v1/me` | `401` |
 | 19 | The board dedupes a write by its `request_id` | ran | `rg -n 'A repeat returns the first record' docs/history/wd-pi-durable/agent-works-contracts.md` (worktree) | `A repeat returns the first record with` |
+| 20 | pi-ai 1.8.0 serves gpt-6-astra on the ChatGPT subscription provider `openai-codex` | ran | `python3` over `integrations/wd/node_modules/@earendil-works/pi-ai/dist/providers/data/openai-codex.json` | `'gpt-6-astra'` |
 
 ## Discovery
 
@@ -149,15 +150,17 @@ Epic map. Outcome: the owner talks to wd on Telegram, wd hands work to leaders a
 | E3 Reroute and cutover | main and the board reach the new wd; the OpenClaw wd setup retires | D3, D7, D10, D11 | 3 | agent-works leader result; cutover runbook walked live |
 | E4 Board duties | wd reads and writes the agent-works board as `wd` and answers board chat, late answers included | D2, D12 | 4 | fake-board tests; runbook board steps checked |
 | E5 Consolidation | knowledge and delivery | — | 5 | `bee knowledge check` |
+| E6 Subscription auth | wd runs gpt-6-astra on the owner's ChatGPT subscription via pi-ai OAuth | D13 (58376c1f) | 6 | credential store tests; wd login on a fake provider |
 
-Slice queue: 1 → 2 → 3 → 4 → 5.
+Slice queue: 1 → 2 → 3 → 4 → 5 → 6.
 
 - Slice 2: `wd agent` and `wd submit` (spool insert, wait for the run, status ok or non-zero); board, permission and report handling in wd's instructions; a scratch-HOME daemon proof that a wake acks only after the run.
 - Slice 3: a dispatch to the agent-works leader to repoint the dispatcher, board chat, board wakes and the `check-series-inventory` routine at `wd submit` (D2); keep `setup openclaw` as is, because its `--remove` also strips the bee skills main uses (decision 3ee49e87), and warn against it in the runbook; a cutover runbook the owner walks (back up the OpenClaw config, list open tasks for the owner, stop OpenClaw's wd, clear any webhook on the bot, move the token into wd's env file, set `[openclaw] cli` to `wd`, start the unit); a live restart proof.
 - Slice 4: board duties from the agent-works contract (docs/history/wd-pi-durable/agent-works-contracts.md): board tools over the board HTTP API with the `wd.token` wd loads itself, the board rules in wd's prompt, a late board chat answer posted through `POST /api/v1/chat`, and the board steps in the runbook. wd's usage rows for the Usage page moved to PBI p-d7a48d94.
+- Slice 6 (from uat, decision 58376c1f): wd's own pi-ai OAuth login and a file credential store, gpt-6-astra on the openai-codex subscription provider, OPENAI_API_KEY optional, and the runbook's login step.
 - Slice 5: a test-role parity check that keeps the runbook and README true to the code (the docs cells of slices 3 and 4 need one), then consolidation.
 
-Current slice to prepare: slice 5 (slices 1 to 4 capped).
+Current slice to prepare: slice 6 (slices 1 to 5 capped and merged; uat found the auth path).
 
 ## Cells — current slice (preview)
 
@@ -168,58 +171,76 @@ Current slice to prepare: slice 5 (slices 1 to 4 capped).
 | wdp-3 | Give wd its eight waggledance tools | `integrations/wd/src/tools/` (new), `integrations/wd/src/harness.ts` | wdp-1 | "hand X to project Y" queues one leader run with caller `openclaw:wd` and origin `telegram`; reply, redo, accept and permit reach `waggledance_task` | `npm --prefix integrations/wd test` green, plus one scratch-HOME `waggledance` run |
 | wdp-4 | Test the tools' replay and error behavior | `integrations/wd/test/tools/` (new) | wdp-3 | a rerun `handoff` leaves one run; a crash in the middle of `reply` leaves one leader run, not two; a `permit` without `req_id` is refused; a hand-off to an unknown project reaches the owner as a plain error | `npm --prefix integrations/wd test` green |
 
-Slices 1 (wdp-1..wdp-4), 2 (wdp-5, wdp-6), 3 (wdp-7, wdp-8) and 4 (wdp-9..wdp-14) are capped; their packets live in the persisted cells. Cell packets for the current slice, slice 5:
+Slices 1 (wdp-1..wdp-4), 2 (wdp-5, wdp-6), 3 (wdp-7, wdp-8) and 4 (wdp-9..wdp-14) and 5 (wdp-15, wdp-16) are capped; their packets live in the persisted cells. Cell packets for the current slice, slice 6:
 
 ```json
 [
   {
-    "id": "wdp-15",
+    "id": "wdp-17",
     "feature": "wd-pi-durable",
-    "title": "Check the cutover runbook and README against the running code",
+    "title": "Run wd on the owner's ChatGPT subscription with its own login",
+    "lane": "high-risk",
+    "role": "code",
+    "status": "open",
+    "deps": [],
+    "decisions": ["D13", "58376c1f", "386e86de", "00078245"],
+    "files": ["integrations/wd/src/auth.ts", "integrations/wd/src/config.ts", "integrations/wd/src/main.ts", "integrations/wd/src/agent.ts", "integrations/wd/test/docs.test.ts", "integrations/wd/test/config.test.ts", "integrations/wd/CUTOVER.md", "integrations/wd/README.md"],
+    "read_first": [
+      "docs/history/wd-pi-durable/CONTEXT.md",
+      "integrations/wd/src/config.ts",
+      "integrations/wd/src/main.ts",
+      "integrations/wd/src/agent.ts",
+      "integrations/wd/node_modules/@earendil-works/pi-ai/README.md",
+      "integrations/wd/node_modules/@earendil-works/pi-ai/dist/auth/types.d.ts",
+      "integrations/wd/node_modules/@earendil-works/pi-ai/dist/auth/credential-store.d.ts",
+      "integrations/wd/node_modules/@earendil-works/pi-ai/dist/providers/data/openai-codex.json",
+      "integrations/wd/test/docs.test.ts"
+    ],
+    "affects_skills": [],
+    "affects_specs": [],
+    "action": "Decision 58376c1f/386e86de: wd runs gpt-6-astra on the owner's ChatGPT subscription through pi-ai OAuth. (a) src/auth.ts: a file-backed pi-ai CredentialStore (read, list, modify, delete) at `<WD_HOME>/auth.json`, mode 600, created with a 700 directory, writes atomic (temp file + rename), modify serialized per provider within the process and guarded across processes with a lock file so `wd login` and the running wd never interleave a write; it never logs a credential. (b) main.ts: build `createModels({ credentials: <that store> })` so OAuth credentials resolve and refresh automatically; default WD_MODEL becomes `openai-codex/gpt-6-astra` (pi-ai 1.8.0 lists it under the openai-codex provider; if the provider id differs in the real library, use the real one and say so); OPENAI_API_KEY becomes optional: set process.env.OPENAI_API_KEY only when present, and keep it in the logger's secrets. If the chosen model's provider has no credential and no API key, wd exits 2 with `wd: no credential for <provider>: run wd login` before polling Telegram. (c) config.ts: OPENAI_API_KEY leaves REQUIRED_KEYS; WD_TELEGRAM_TOKEN and WD_OWNER_CHAT_ID stay required. (d) agent.ts runCli: a `login` verb (`wd login [--provider <id>]`, default the WD_MODEL provider) that runs `models.login(<provider>, 'oauth', interaction)` against the same store, printing the auth URL or device code and prompting on the terminal, never printing a token; it needs only WD_HOME, not WD_ENV_FILE. (e) Keep docs.test.ts green by updating CUTOVER.md and README.md to match: step 6 writes only WD_TELEGRAM_TOKEN and WD_OWNER_CHAT_ID (OPENAI_API_KEY optional fallback), a new step before starting the unit runs `wd login` once in a terminal (a separate login from pi or Codex CLI, never a copy of their auth.json, because a refresh by one invalidates the other), and the live check names a missing-credential journal line. Update only the existing tests these changes force; the tester adds new cases.",
+    "verify": "npm --prefix integrations/wd test",
+    "must_haves": {
+      "why": "The owner wants wd billed on the ChatGPT subscription like pi, not on an API key (58376c1f).",
+      "out_of_scope": ["running the login", "the cutover itself", "other model providers"],
+      "truths": [
+        "wd resolves gpt-6-astra through a stored OAuth credential and refreshes it without a restart",
+        "wd starts without OPENAI_API_KEY when a credential exists, and exits naming wd login when neither exists",
+        "the credential file is mode 600 outside the repo and no credential reaches a log line",
+        "the runbook tells the owner to run wd login once and never to copy another tool's auth.json"
+      ],
+      "artifacts": [
+        {"path": "integrations/wd/src/auth.ts", "substantive": "file-backed credential store"},
+        {"path": "integrations/wd/CUTOVER.md", "substantive": "login step"}
+      ],
+      "key_links": ["main.ts passes the store to createModels", "agent.ts login verb uses the same store"],
+      "prohibitions": ["Never read ~/.codex/auth.json, ~/.pi or any real credential file", "No code comments", "No secret values in docs"],
+      "open_choices": ["lock file mechanics", "whether the openai provider's Sign in with ChatGPT is used instead of openai-codex, if the library shows gpt-6-astra there"]
+    },
+    "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": true}
+  },
+  {
+    "id": "wdp-18",
+    "feature": "wd-pi-durable",
+    "title": "Test wd's subscription login and credential store",
     "lane": "high-risk",
     "role": "test",
     "status": "open",
-    "deps": ["wdp-7", "wdp-8", "wdp-13", "wdp-14"],
-    "decisions": ["D10", "D11", "D12"],
-    "files": ["integrations/wd/test/docs.test.ts"],
-    "read_first": ["integrations/wd/CUTOVER.md", "integrations/wd/README.md", "integrations/wd/wd.service", "integrations/wd/src/config.ts", "integrations/wd/src/board.ts", "integrations/wd/src/agent.ts", "integrations/wd/package.json"],
+    "deps": ["wdp-17"],
+    "decisions": ["D13", "58376c1f", "386e86de"],
+    "files": ["integrations/wd/test/auth/"],
+    "read_first": ["integrations/wd/src/auth.ts", "integrations/wd/src/main.ts", "integrations/wd/src/agent.ts", "integrations/wd/src/config.ts", "integrations/wd/test/support.ts"],
     "affects_skills": [],
     "affects_specs": [],
-    "action": "Add integrations/wd/test/docs.test.ts, a test that keeps CUTOVER.md and README.md true to the code: every env key the runbook or README names in backticks (WD_*, OPENAI_API_KEY, TASKBOARD_*) is one config.ts or board.ts reads; every `wd <verb>` and flag the runbook names is one cli.ts/agent.ts accepts; wd.service's ExecStart path and its Environment=TASKBOARD_AGENT=wd line exist as the runbook says; the runbook still warns against `waggledance setup openclaw --remove`; README links CUTOVER.md; neither file holds a value that looks like a token (40 or more key-shaped characters). The test reads only these repo files, never a token file.",
+    "action": "Add tests under integrations/wd/test/auth/ with a scratch WD_HOME and synthetic credentials only: the store round-trips a credential, creates auth.json at mode 600 in a 700 directory, writes atomically (a killed writer leaves the old file readable), and two processes calling modify on the same provider never lose an update; a credential whose access token expired is refreshed through the provider's refresh hook (a fake provider or a stubbed refresh) and the refreshed credential is persisted; wd starts with no OPENAI_API_KEY when the store holds a credential for the model's provider; with neither credential nor key, wd exits 2 naming `wd login` and sends nothing; `wd login` with a fake OAuth provider stores the credential and prints the auth URL but no token; no credential value appears in any log line or CLI output. Cite existing coverage before adding a case.",
     "verify": "npm --prefix integrations/wd test",
     "must_haves": {
-      "why": "The docs cells need a test-role check that fails when the runbook drifts from the code in a no-fallback cutover.",
-      "out_of_scope": ["running the cutover", "rewriting the runbook"],
-      "truths": ["a renamed env key or flag in the code makes the test fail until the runbook follows"],
-      "artifacts": [{"path": "integrations/wd/test/docs.test.ts", "substantive": "runbook and README parity test"}],
+      "why": "A lost or leaked subscription credential takes wd down or exposes the owner's account.",
+      "out_of_scope": ["a real OpenAI login", "real credential files"],
+      "truths": ["concurrent writers never lose a credential", "no credential value reaches output or logs"],
+      "artifacts": [{"path": "integrations/wd/test/auth/", "substantive": "credential and login tests"}],
       "key_links": [],
-      "prohibitions": ["Never read token files or the owner's real configuration"],
-      "open_choices": []
-    },
-    "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": false}
-  },
-  {
-    "id": "wdp-16",
-    "feature": "wd-pi-durable",
-    "title": "Consolidate wd-pi-durable knowledge and write the delivery record",
-    "lane": "high-risk",
-    "role": "writer",
-    "status": "open",
-    "deps": ["wdp-1", "wdp-2", "wdp-3", "wdp-4", "wdp-5", "wdp-6", "wdp-7", "wdp-8", "wdp-9", "wdp-10", "wdp-11", "wdp-12", "wdp-13", "wdp-14", "wdp-15"],
-    "decisions": ["D1", "D2"],
-    "files": ["docs/knowledge/", "docs/history/wd-pi-durable/delivery.md"],
-    "read_first": ["docs/history/wd-pi-durable/CONTEXT.md", "docs/history/wd-pi-durable/plan.md", "docs/knowledge/patterns/wd-pi-durable-runtime.md", "docs/history/wd-pi-durable/agent-works-contracts.md"],
-    "affects_skills": [],
-    "affects_specs": [],
-    "action": "Run `.bee/bin/bee knowledge consolidate --feature wd-pi-durable`, apply its deduped knowledge into docs/knowledge (extend existing entries such as patterns/wd-pi-durable-runtime.md and patterns/wd-direct-leader.md instead of adding near-duplicates; wd-direct-leader must now say wd runs on Pi Durable, not OpenClaw), and write docs/history/wd-pi-durable/delivery.md: what shipped per slice with commits, the proofs, what is left for the owner (walking CUTOVER.md), the backlog items it spun off (p-d7a48d94 usage rows, p-7515f0a2 daemon restart gaps) and the accepted duplicate-send window.",
-    "verify": ".bee/bin/bee knowledge check",
-    "must_haves": {
-      "why": "Every code-touching high-risk feature closes with consolidated knowledge and a delivery record.",
-      "out_of_scope": ["code changes"],
-      "truths": ["knowledge check passes", "delivery.md names what the owner still has to do"],
-      "artifacts": [{"path": "docs/history/wd-pi-durable/delivery.md", "substantive": "delivery record"}],
-      "key_links": [],
-      "prohibitions": ["No secret values"],
+      "prohibitions": ["Never read ~/.codex, ~/.pi or any real credential file", "Never call the real OpenAI auth servers"],
       "open_choices": []
     },
     "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": false}
