@@ -80,7 +80,7 @@ The text comes from stdin. It inserts one spool row (the key is unique, a repeat
 wd status [--json]
 ```
 
-Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite` and writes nothing. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the newest five failed rows with their key and reason, and the rows whose Telegram send died. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
+Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite`, changes no wd data and leaves `spool.db` byte-identical; when wd is stopped, SQLite may create the `spool.db-shm` and `spool.db-wal` companions. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the newest five failed rows with their key and reason, and the rows whose Telegram send died. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
 
 ## When the model cannot answer
 
