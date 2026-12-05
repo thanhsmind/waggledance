@@ -153,7 +153,7 @@ Slice queue: 1 → 2 → 3 → 4.
 - Slice 3: a dispatch to the agent-works leader to repoint the dispatcher, board chat, board wakes and the `check-series-inventory` routine at `wd submit` (D2); retire `setup openclaw` for wd; a cutover runbook the owner walks (back up the OpenClaw config, list open tasks for the owner, stop OpenClaw's wd, clear any webhook on the bot, move the token into wd's env file, set `[openclaw] cli` to `wd`, start the unit); a live restart proof.
 - Slice 4: consolidation.
 
-Current slice to prepare: slice 1.
+Current slice to prepare: slice 2 (slice 1 capped).
 
 ## Cells — current slice (preview)
 
@@ -164,153 +164,87 @@ Current slice to prepare: slice 1.
 | wdp-3 | Give wd its eight waggledance tools | `integrations/wd/src/tools/` (new), `integrations/wd/src/harness.ts` | wdp-1 | "hand X to project Y" queues one leader run with caller `openclaw:wd` and origin `telegram`; reply, redo, accept and permit reach `waggledance_task` | `npm --prefix integrations/wd test` green, plus one scratch-HOME `waggledance` run |
 | wdp-4 | Test the tools' replay and error behavior | `integrations/wd/test/tools/` (new) | wdp-3 | a rerun `handoff` leaves one run; a crash in the middle of `reply` leaves one leader run, not two; a `permit` without `req_id` is refused; a hand-off to an unknown project reaches the owner as a plain error | `npm --prefix integrations/wd test` green |
 
-Cell packets:
+Slice 1 (wdp-1..wdp-4) is capped; its packets live in the persisted cells. Cell packets for the current slice, slice 2:
 
 ```json
 [
   {
-    "id": "wdp-1",
+    "id": "wdp-5",
     "feature": "wd-pi-durable",
-    "title": "Build the Pi Durable wd with its spool and Telegram chat",
+    "title": "Answer the daemon's wake with wd agent and take main and board work with wd submit",
     "lane": "high-risk",
     "role": "code",
     "status": "open",
     "deps": [],
-    "decisions": ["D1", "D4", "D5", "D6", "D8", "D9", "D12", "D13"],
+    "decisions": ["D1", "D2", "D7"],
     "files": [
+      "integrations/wd/src/cli.ts",
+      "integrations/wd/src/agent.ts",
+      "integrations/wd/src/prompt.ts",
+      "integrations/wd/src/spool.ts",
       "integrations/wd/package.json",
-      "integrations/wd/package-lock.json",
-      "integrations/wd/tsconfig.json",
-      "integrations/wd/src/",
-      "integrations/wd/wd.service",
-      "integrations/wd/README.md"
+      "integrations/wd/README.md",
+      "docs/knowledge/patterns/wd-pi-durable-runtime.md"
     ],
     "read_first": [
-      "docs/history/wd-pi-durable/CONTEXT.md",
       "docs/history/wd-pi-durable/plan.md",
+      "docs/knowledge/patterns/wd-pi-durable-runtime.md",
       "docs/knowledge/patterns/wd-direct-leader.md",
-      ".bee/tmp/npmcheck/y/package/README.md",
-      ".bee/tmp/spoolprobe/probe.mjs"
+      "crates/waggledance/src/wake.rs",
+      "integrations/wd/src/spool.ts",
+      "integrations/wd/src/app.ts"
     ],
     "affects_skills": [],
     "affects_specs": [],
-    "action": "Create a new Node package at integrations/wd (TypeScript run with node --experimental-strip-types, engines node >=22.19.0) that depends on @earendil-works/pi-durable and @earendil-works/pi-ai pinned to exactly 1.8.0. Build one long-running entry (src/main.ts) that: loads config and secrets from the env file named by WD_ENV_FILE (refuse a path inside the repo; required keys WD_TELEGRAM_TOKEN, WD_OWNER_CHAT_ID, OPENAI_API_KEY; on a missing key exit non-zero naming the key, never a value; never log a secret); opens one Pi Durable Harness over SQLite storage in ~/.waggledance/wd/ (WD_HOME overrides) with model openai/gpt-6-astra (WD_MODEL overrides) and explicit compaction settings; keeps two conversations, owner and ops; owns a host spool at <WD_HOME>/spool.db (node:sqlite, WAL, busy timeout, table keyed by a unique key with source, text, deliver flag, conversation, attempt, status, result) and drains it in key-insert order by calling submit with requestId '<key>#<attempt>', setting each row's status to done or failed when its run ends; long-polls Telegram getUpdates, ignores every chat but WD_OWNER_CHAT_ID, skips updates with no text, inserts each text update as spool key 'tg-<update_id>' with deliver on into the owner conversation, and stores the next offset only after that insert commits; sends each finished answer of a deliver row to the owner as plain text split at 4096 characters, records each part in a host outbox table keyed by submission id and part index before moving on, retries a failed send and marks it dead after 5 tries with one log line, and shows a typing indicator while a run is going; never sends anything for a row with deliver off. Give wd a fresh system prompt (D8, D9): it is the orchestrator that hands work to project leaders through waggledance, writes to the owner in Vietnamese, and reports a leader result as Done, Proof, Left, Where. Only this process opens the Pi store (claim 6). Ship wd.service as a systemd user unit (Restart=on-failure, EnvironmentFile left for the owner to fill) and a README naming how to run it, where state lives, and that the real wd bot must not be polled while OpenClaw still polls it. Add an npm test script using node --test. No code comments.",
+    "action": "Add a CLI entry integrations/wd/src/cli.ts with two verbs. (1) `wd agent` accepts exactly the argv the daemon's wake builds (crates/waggledance/src/wake.rs report_argv): `agent --agent <id> --message <frame> [--deliver --channel telegram] --json [--reply-to <to>]`. It parses seq and corr only from the first `[waggledance#<corr> #<seq>]` tag of the frame; a frame without that tag exits non-zero with a JSON error and never opens the spool. It inserts one spool row with key `inbox-<seq>-<first 12 hex of sha256(frame)>`, source wake, deliver on only when `--deliver --channel telegram` is present, conversation owner when deliver is on and ops otherwise. If that key already exists as failed, it resets the row to pending with attempt + 1. It then waits for that row's run to end, up to WD_AGENT_WAIT_SECS (default 840): done prints `{\"status\":\"ok\"}` on stdout and exits 0; failed or timeout prints a JSON error and exits non-zero, so the daemon retries and dead-letters as today. It never opens the Pi store. (2) `wd submit --key <key> --source <main|board> [--deliver] [--wait]` with the text on stdin inserts one spool row (unique key, conversation ops unless --deliver) and prints `{\"status\":\"queued\"}`; with --wait it waits like `wd agent` and prints the result text. Extend the system prompt in src/prompt.ts so wd handles waggledance frames by kind (result, question, progress, error, permission, closed, board): reports to the owner only for deliver rows, answers permission requests only through the permit tool with the req_id the frame names, and treats board rows as silent bookkeeping. Add `\"bin\": {\"wd\": \"src/cli.ts\"}` to package.json, document in README how to set `[openclaw] cli = \"node <abs path>/integrations/wd/src/cli.ts\"` with `agent_id` kept set, and extend docs/knowledge/patterns/wd-pi-durable-runtime.md with the wake and submit contract. No code comments; no Rust change.",
     "verify": "npm --prefix integrations/wd test",
     "must_haves": {
-      "why": "wd needs a durable, single-writer runtime that the owner can chat with and that every outside caller reaches through one idempotent spool.",
-      "out_of_scope": ["the eight waggledance tools (wdp-3)", "wd agent and wd submit entry points (slice 2)", "any Rust change", "agent-works changes", "cutover"],
+      "why": "The daemon wakes wd and main and the board hand it work only through processes other than the wd unit, and the Pi store allows one writer (plan claims 6, 8, 14, 16).",
+      "out_of_scope": ["any Rust change", "agent-works changes (slice 3)", "cutover"],
       "truths": [
-        "only the long-running wd process opens the Pi Durable store",
-        "an update from a chat other than the owner's is never submitted",
-        "a spool row with deliver off sends nothing to Telegram",
-        "a restart after a crash between submit and the offset write submits that update once",
-        "no secret value appears in any log line or error"
+        "wd agent prints status ok only after the row's run ends done",
+        "a failed run or a timeout makes wd agent exit non-zero",
+        "a frame without a waggledance tag exits non-zero without touching the spool",
+        "the same seq with a different frame is a different spool key",
+        "wd agent and wd submit never open the Pi store"
       ],
-      "artifacts": [
-        {"path": "integrations/wd/src/main.ts", "substantive": "starts the harness, spool drain and Telegram loop"},
-        {"path": "integrations/wd/wd.service", "substantive": "systemd user unit for the one wd process"}
-      ],
-      "key_links": ["spool rows are the only way outside callers reach the harness", "outbox rows key every Telegram send"],
-      "prohibitions": ["No code comments", "No secret files read or created under the repo", "No dependency on OpenClaw"],
-      "open_choices": ["Split src/ into modules as the worker sees fit"]
+      "artifacts": [{"path": "integrations/wd/src/cli.ts", "substantive": "wd agent and wd submit verbs"}],
+      "key_links": ["[openclaw] cli points the daemon's wake at src/cli.ts", "spool rows are the only bridge into the wd unit"],
+      "prohibitions": ["No code comments", "No Rust change", "No change to the wake argv shape"],
+      "open_choices": ["Module split between cli.ts and agent.ts"]
     },
     "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": true}
   },
   {
-    "id": "wdp-2",
+    "id": "wdp-6",
     "feature": "wd-pi-durable",
-    "title": "Test wd's restart, spool and send guarantees",
+    "title": "Prove the wake path end to end against a scratch-HOME daemon",
     "lane": "high-risk",
     "role": "test",
     "status": "open",
-    "deps": ["wdp-1"],
-    "decisions": ["D1", "D6", "D12", "D13"],
-    "files": ["integrations/wd/test/"],
-    "read_first": [
-      "docs/history/wd-pi-durable/plan.md",
-      "integrations/wd/src/",
-      "integrations/wd/README.md"
-    ],
-    "affects_skills": [],
-    "affects_specs": [],
-    "action": "Judge the coverage wdp-1 shipped, then add node --test cases under integrations/wd/test for the plan's test-matrix rows 1-9, 11 and the silent-row and token-usage parts of row 12, using a fake Telegram HTTP server and a fake model provider (no network, no real secrets). Each new case must fail first against a stub before passing against the real code. Cover: owner-only chat filter; empty update skipped with offset advanced; 10000-character answer sent as 3 plain-text parts; two updates in one batch in order; 50 queued updates with no duplicate and the right final offset; kill between submit and offset write then restart gives one submission; missing env key exits non-zero naming the key and not the value; env file inside the repo refused; two processes inserting the same spool key leave one row; kill after a send before the outbox write sends at most one part twice and logs it; a send failing 5 times is marked dead; a deliver-off row sends nothing; a scripted ops run records its input tokens; no secret in any captured log line.",
-    "verify": "npm --prefix integrations/wd test",
-    "must_haves": {
-      "why": "With no fallback at cutover, the restart and duplicate guarantees must be proven before slice 2 builds on them.",
-      "out_of_scope": ["tool behavior (wdp-4)", "live Telegram or OpenAI calls"],
-      "truths": [
-        "every listed matrix probe has a test that passes",
-        "each new test was seen failing before it passed"
-      ],
-      "artifacts": [{"path": "integrations/wd/test/", "substantive": "node --test files for the matrix rows"}],
-      "key_links": ["tests drive the same entry points main.ts uses"],
-      "prohibitions": ["No code comments", "No real tokens or network calls in tests"],
-      "open_choices": []
-    },
-    "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": false}
-  },
-  {
-    "id": "wdp-3",
-    "feature": "wd-pi-durable",
-    "title": "Give wd its eight waggledance tools",
-    "lane": "high-risk",
-    "role": "code",
-    "status": "open",
-    "deps": ["wdp-1"],
+    "deps": ["wdp-5"],
     "decisions": ["D1", "D2"],
-    "files": ["integrations/wd/src/tools/", "integrations/wd/src/harness.ts"],
+    "files": ["integrations/wd/test/agent/"],
     "read_first": [
       "docs/history/wd-pi-durable/plan.md",
-      "integrations/openclaw/waggledance-orchestrator/bin/wd-bridge.py",
-      "docs/knowledge/patterns/wd-direct-leader.md",
-      "integrations/wd/src/"
+      "integrations/wd/src/cli.ts",
+      "integrations/wd/test/support.ts",
+      "integrations/wd/test/tools/scratch.ts",
+      "docs/knowledge/patterns/wd-direct-leader.md"
     ],
     "affects_skills": [],
     "affects_specs": [],
-    "action": "Add eight Pi Durable tools to wd and register them in the harness: projects, state, runs, handoff, reply, redo, accept, permit. Each call spawns `waggledance mcp` over stdio exactly as wd-bridge.py does (claim 13), sends one tools/call and returns the structured result or the tool error as plain text. handoff, reply, redo, accept and permit run with WAGGLEDANCE_CALLER=wd; handoff also sets WAGGLEDANCE_ORIGIN from the submission's source (telegram for owner chat). handoff calls waggledance_dispatch with leader true and request_id equal to a corr derived from the tool call id in the t-<6 hex> shape (no ':'), and is declared replay: 'safe' because the daemon dedupes on request id (claim 12). reply, redo, accept and permit call waggledance_task with {corr, action, text?, req_id?}; permit requires req_id and refuses without it; reply, redo and permit are not replay-safe. Describe each tool for the model in plain words. No code comments.",
+    "action": "Judge wdp-5's coverage, then add node --test cases under integrations/wd/test/agent, each seen red against a stub first: argv parsing of the exact wake shape with and without --deliver and --reply-to; seq and corr taken from the first tag even when the body contains `#123`; a tagless frame exits non-zero and leaves the spool untouched; the same seq with two different frames gives two rows; a failed run makes wd agent exit non-zero, and the daemon-style retry with the same frame runs attempt 2 and prints status ok; a wait timeout exits non-zero and the row still runs once the unit starts; a silent (no --deliver) row sends nothing to Telegram while a deliver row does; wd submit queues and --wait returns the result. Then a live case: start the real `waggledance serve` in a scratch HOME (reuse test/tools/scratch.ts) with `[openclaw] agent_id = \"wd\"` and `cli` pointing at src/cli.ts, run wd with the faux model, put one row in the wd inbox (for example a wd hand-off plus `waggledance mail send --to wd`), and assert the daemon acks that inbox row only after wd's run ends. Never touch the owner's real HOME.",
     "verify": "npm --prefix integrations/wd test",
     "must_haves": {
-      "why": "wd's whole job is handing work to leaders and following it up through waggledance (D2).",
-      "out_of_scope": ["any Rust change", "wd agent (slice 2)"],
+      "why": "The wake is the contract the daemon depends on; with no fallback at cutover it must be proven against the real daemon.",
+      "out_of_scope": ["src changes"],
       "truths": [
-        "a handoff queues a leader run whose caller is openclaw:wd and origin telegram",
-        "a repeated handoff with the same tool call id leaves one run",
-        "permit without req_id is refused before any waggledance call"
+        "every listed case passes and was seen red first",
+        "the live case shows the real daemon acking an inbox row only after wd's run ends"
       ],
-      "artifacts": [{"path": "integrations/wd/src/tools/", "substantive": "eight registered tools"}],
-      "key_links": ["tools spawn `waggledance mcp` with WAGGLEDANCE_CALLER=wd"],
-      "prohibitions": ["No code comments", "No change to waggledance's MCP surface"],
-      "open_choices": ["One module per tool or one shared wrapper"]
-    },
-    "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": true}
-  },
-  {
-    "id": "wdp-4",
-    "feature": "wd-pi-durable",
-    "title": "Test the tools' replay and error behavior",
-    "lane": "high-risk",
-    "role": "test",
-    "status": "open",
-    "deps": ["wdp-3"],
-    "decisions": ["D1", "D2"],
-    "files": ["integrations/wd/test/tools/"],
-    "read_first": [
-      "docs/history/wd-pi-durable/plan.md",
-      "integrations/wd/src/tools/"
-    ],
-    "affects_skills": [],
-    "affects_specs": [],
-    "action": "Judge the coverage wdp-3 shipped, then add node --test cases under integrations/wd/test/tools against a scratch HOME running the real `waggledance` binary with a registered throwaway project: a handoff rerun with the same tool call id leaves one run in `waggledance runs`; a crash in the middle of reply, then reopen, leaves one leader run, and the test records whether Pi Durable returned interrupted or reran the call; permit without req_id is refused with no waggledance call; a handoff to an unregistered project returns the tool error as text and queues no run; the handoff run's caller is openclaw:wd and its task origin is telegram. Each new case fails first against a stub.",
-    "verify": "npm --prefix integrations/wd test",
-    "must_haves": {
-      "why": "A duplicate leader run or a misrouted approval is the costliest failure wd can cause.",
-      "out_of_scope": ["Telegram and spool behavior (wdp-2)"],
-      "truths": [
-        "every listed case has a passing test seen red first",
-        "the reply crash case records the real interrupted-or-rerun behavior"
-      ],
-      "artifacts": [{"path": "integrations/wd/test/tools/", "substantive": "node --test files for tool replay and errors"}],
-      "key_links": ["tests run the real waggledance binary in a scratch HOME"],
+      "artifacts": [{"path": "integrations/wd/test/agent/", "substantive": "wake and submit tests including the scratch-HOME daemon case"}],
+      "key_links": ["the live case runs the real waggledance binary"],
       "prohibitions": ["No code comments", "Never touch the owner's real HOME or registry"],
       "open_choices": []
     },
