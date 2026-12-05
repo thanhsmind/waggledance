@@ -23,9 +23,9 @@ test("the real provider texts map to their cause, and a usage limit carries its 
 
 test("an outage keeps its start across repeated failures, and only a usage limit with a future resume time holds", () => {
 	const first = observe(undefined, { cause: "usage_limit", resumeAt: NOW + 60_000 }, NOW);
-	assert.deepEqual(first, { cause: "usage_limit", startedAt: NOW, resumeAt: NOW + 60_000, notified: false });
+	assert.deepEqual(first, { cause: "usage_limit", startedAt: NOW, resumeAt: NOW + 60_000, notified: false, closed: false });
 	const again = observe({ ...first, notified: true }, { cause: "usage_limit", resumeAt: NOW + 120_000 }, NOW + 5_000);
-	assert.deepEqual(again, { cause: "usage_limit", startedAt: NOW, resumeAt: NOW + 120_000, notified: true });
+	assert.deepEqual(again, { cause: "usage_limit", startedAt: NOW, resumeAt: NOW + 120_000, notified: true, closed: false });
 	assert.equal(heldUntil(first, NOW), NOW + 60_000);
 	assert.equal(heldUntil(first, NOW + 60_000), undefined);
 	assert.equal(heldUntil(observe(undefined, { cause: "usage_limit" }, NOW), NOW), undefined);

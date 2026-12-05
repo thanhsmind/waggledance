@@ -30,7 +30,7 @@ function seeded(): { home: string; envFile: string } {
 		}
 		if (row.key.startsWith("bad-")) spool.finish(row.seq, "failed", `boom ${TOKEN} chat ${OWNER === "42" ? "chat-42-x" : ""} ${row.key}`);
 	}
-	writeOutage(spool, { cause: "usage_limit", startedAt: Date.now() - 60_000, resumeAt: Date.now() + 3_600_000, notified: true });
+	writeOutage(spool, { cause: "usage_limit", startedAt: Date.now() - 60_000, resumeAt: Date.now() + 3_600_000, notified: true, closed: false });
 	spool.close();
 	writeFileSync(join(home, "auth.json"), JSON.stringify({ "openai-codex": { type: "oauth", access: ACCESS, refresh: REFRESH, expires: Date.now() + 86_400_000 } }), { mode: 0o600 });
 	writeFileSync(join(home, "wd.lock"), String(process.pid));

@@ -9,6 +9,7 @@ export type Outage = {
 	readonly startedAt: number;
 	readonly resumeAt: number | null;
 	readonly notified: boolean;
+	readonly closed: boolean;
 };
 
 const OUTAGE_KEY = "outage";
@@ -42,7 +43,7 @@ export function classify(reason: string, detail: string, now: number): Classifie
 
 export function observe(current: Outage | undefined, found: Classified, now: number): Outage {
 	const resumeAt = found.resumeAt ?? null;
-	if (current === undefined) return { cause: found.cause, startedAt: now, resumeAt, notified: false };
+	if (current === undefined || current.closed) return { cause: found.cause, startedAt: now, resumeAt, notified: false, closed: false };
 	return { ...current, cause: found.cause, resumeAt };
 }
 
@@ -57,6 +58,7 @@ export function readOutage(spool: Pick<Spool, "meta">): Outage | undefined {
 			startedAt: value.startedAt,
 			resumeAt: typeof value.resumeAt === "number" ? value.resumeAt : null,
 			notified: value.notified === true,
+			closed: value.closed === true,
 		};
 	} catch {
 		return undefined;
@@ -72,7 +74,7 @@ export function clearOutage(spool: Spool): void {
 }
 
 export function heldUntil(outage: Outage | undefined, now: number): number | undefined {
-	if (outage === undefined || outage.cause !== "usage_limit" || outage.resumeAt === null) return undefined;
+	if (outage === undefined || outage.closed || outage.cause !== "usage_limit" || outage.resumeAt === null) return undefined;
 	return outage.resumeAt > now ? outage.resumeAt : undefined;
 }
 

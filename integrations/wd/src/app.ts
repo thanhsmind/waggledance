@@ -186,11 +186,19 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		});
 	};
 
+	const queueBack = (outage: Outage) => {
+		queueNotice(backId(outage), BACK_LINE, () => {
+			const current = readOutage(spool);
+			if (current !== undefined && current.closed && current.startedAt === outage.startedAt) clearOutage(spool);
+		});
+	};
+
 	const recordOutage = (found: ReturnType<typeof classify>) => {
 		const current = readOutage(spool);
+		if (current?.closed) queueBack(current);
 		const next = observe(current, found, Date.now());
 		writeOutage(spool, next);
-		if (current === undefined) {
+		if (current === undefined || current.closed) {
 			log(`outage opened: ${next.cause}`);
 			queueOutageNotice(next);
 		}
@@ -198,10 +206,11 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 
 	const closeOutage = () => {
 		const open = readOutage(spool);
-		if (open === undefined) return;
-		clearOutage(spool);
+		if (open === undefined || open.closed) return;
+		const closed = { ...open, closed: true };
+		writeOutage(spool, closed);
 		log(`outage closed: ${open.cause}`);
-		queueNotice(backId(open), BACK_LINE, () => {});
+		queueBack(closed);
 	};
 
 	const queueDelivery = (row: SpoolRow) => {
@@ -331,6 +340,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 	for (const row of spool.undelivered()) queueDelivery(row);
 	const open = readOutage(spool);
 	if (open !== undefined && !open.notified) queueOutageNotice(open);
+	if (open?.closed) queueBack(open);
 	const loops = [drainLoop(), pollLoop()];
 
 	void Promise.all(loops).then(async () => {

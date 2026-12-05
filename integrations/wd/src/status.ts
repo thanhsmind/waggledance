@@ -94,7 +94,7 @@ export function buildStatus(home: string, env: Env): StatusReport {
 			home,
 			process: lockHolder(home),
 			model: modelInUse(env, file),
-			outage: outage === undefined ? null : { cause: outage.cause, startedAt: outage.startedAt, resumeAt: outage.resumeAt },
+			outage: outage === undefined || outage.closed ? null : { cause: outage.cause, startedAt: outage.startedAt, resumeAt: outage.resumeAt },
 			logins: loginsIn(home),
 			spool: counts.map((row) => ({ source: row.source, status: row.status, count: Number(row.count) })),
 			failed: failed.map((row) => ({ key: row.key, reason: row.result === null ? "no reason recorded" : scrub(row.result, secrets) })),

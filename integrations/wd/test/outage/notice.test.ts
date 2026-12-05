@@ -5,7 +5,7 @@ import { BACK_LINE, noticeLine, readOutage, writeOutage } from "../../src/outage
 import { collectLog, config, fakeModel, fakeTelegram, type FakeTelegram, message, OWNER, tempHome, timing, until, withSpool } from "../support.ts";
 import { modelError, pause, RAW_FRAGMENTS, REFUSED } from "./support.ts";
 
-const REFUSED_LINE = noticeLine({ cause: "refused_model", startedAt: 0, resumeAt: null, notified: false }, 0);
+const REFUSED_LINE = noticeLine({ cause: "refused_model", startedAt: 0, resumeAt: null, notified: false, closed: false }, 0);
 
 test("three refused-model runs send one owner line with no raw text, a restart sends nothing more, and the first good run sends one back line", async () => {
 	const home = tempHome();
@@ -66,7 +66,7 @@ async function refusedThenBack(
 
 test("an outage opened but not yet announced is announced once on start, and not again after another restart", async () => {
 	const home = tempHome();
-	const outage = { cause: "provider_down" as const, startedAt: 1_700_000_000_000, resumeAt: null, notified: false };
+	const outage = { cause: "provider_down" as const, startedAt: 1_700_000_000_000, resumeAt: null, notified: false, closed: false };
 	withSpool(home, (spool) => writeOutage(spool, outage));
 	const telegram = await fakeTelegram([]);
 	const { models } = fakeModel([]);
@@ -84,4 +84,44 @@ test("an outage opened but not yet announced is announced once on start, and not
 		await telegram.close();
 	}
 	assert.deepEqual(telegram.texts(), [noticeLine(outage, Date.now())]);
+});
+
+test("a back line not yet sent when wd stopped is sent once on restart and not again", async () => {
+	const home = tempHome();
+	const closed = { cause: "refused_model" as const, startedAt: 1_700_000_000_000, resumeAt: null, notified: true, closed: true };
+	withSpool(home, (spool) => writeOutage(spool, closed));
+	const telegram = await fakeTelegram([]);
+	const { models } = fakeModel([]);
+	try {
+		let wd = await startWd({ config: config(home, telegram.api), models, log: () => {}, fetch, timing });
+		try {
+			await until(() => withSpool(home, (spool) => readOutage(spool) === undefined), "the back line to be recorded");
+		} finally {
+			await wd.stop();
+		}
+		wd = await startWd({ config: config(home, telegram.api), models, log: () => {}, fetch, timing });
+		await pause(300);
+		await wd.stop();
+	} finally {
+		await telegram.close();
+	}
+	assert.deepEqual(telegram.texts(), [BACK_LINE]);
+});
+
+test("a usage-limit outage that is closed never holds the drain", async () => {
+	const home = tempHome();
+	const closed = { cause: "usage_limit" as const, startedAt: 1_700_000_000_000, resumeAt: Date.now() + 3_600_000, notified: true, closed: true };
+	withSpool(home, (spool) => writeOutage(spool, closed));
+	const telegram = await fakeTelegram([message(1, OWNER, "một")]);
+	const { models } = fakeModel(["Xong."]);
+	try {
+		const wd = await startWd({ config: config(home, telegram.api), models, log: () => {}, fetch, timing });
+		try {
+			await until(() => withSpool(home, (spool) => spool.get("tg-1")?.status === "done"), "the row to run");
+		} finally {
+			await wd.stop();
+		}
+	} finally {
+		await telegram.close();
+	}
 });

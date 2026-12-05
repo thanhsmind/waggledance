@@ -57,7 +57,7 @@ test("a usage-limit failure holds the row and a row that arrives mid-hold, start
 test("during a hold wd agent prints status ok without waiting and wd submit --wait exits non-zero naming the resume time", async () => {
 	const home = tempHome();
 	const resumeAt = Date.now() + 42 * MINUTE;
-	withSpool(home, (spool) => writeOutage(spool, { cause: "usage_limit", startedAt: Date.now(), resumeAt, notified: true }));
+	withSpool(home, (spool) => writeOutage(spool, { cause: "usage_limit", startedAt: Date.now(), resumeAt, notified: true, closed: false }));
 	const env = { WD_HOME: home, WD_AGENT_WAIT_SECS: "20" };
 
 	const frame = wakeFrame("t-hold01", 3, "báo cáo trong lúc giữ");
