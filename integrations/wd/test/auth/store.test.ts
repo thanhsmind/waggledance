@@ -8,8 +8,6 @@ import { syntheticCredential } from "./openai-auth-stub.ts";
 
 const FIXTURES = join(PACKAGE_DIR, "test", "auth", "fixtures");
 const mode = (path: string) => statSync(path).mode & 0o777;
-const LOCK_STEAL =
-	"src/lock.ts deletes a lock whose pid is not yet written, so a second writer can overwrite the first: remove this todo when lock.ts treats an unstamped lock as held";
 const onDisk = (home: string) => JSON.parse(readFileSync(authFile(home), "utf8")) as Record<string, Record<string, unknown>>;
 
 test("the store round-trips a credential, lists it without secrets and deletes only that provider", async () => {
@@ -76,7 +74,7 @@ test("a writer killed while writing the new credential leaves the old auth.json 
 	assert.deepEqual(await fileCredentialStore(home).read("openai-codex"), next);
 });
 
-test("two processes calling modify on the same provider at once never lose an update", { todo: LOCK_STEAL }, async () => {
+test("two processes calling modify on the same provider at once never lose an update", async () => {
 	const home = tempHome();
 	const count = 40;
 	const startAt = String(Date.now() + 700);
@@ -93,7 +91,7 @@ test("two processes calling modify on the same provider at once never lose an up
 	}
 });
 
-test("a second writer never overwrites the update of a writer that has just taken the lock", { todo: LOCK_STEAL }, async () => {
+test("a second writer never overwrites the update of a writer that has just taken the lock", async () => {
 	const home = tempHome();
 	const goFile = join(home, "go");
 	const slow = spawnTs(join(FIXTURES, "slow-lock-writer.ts"), [home, goFile, "slow"], {});

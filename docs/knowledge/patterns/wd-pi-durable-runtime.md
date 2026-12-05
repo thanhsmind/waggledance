@@ -35,6 +35,7 @@ Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-dur
 Locked by wd-pi-durable decisions 58376c1f and 386e86de. wd runs `gpt-6-astra` on the owner's ChatGPT subscription through pi-ai OAuth: the default model is `openai-codex/gpt-6-astra` (pi-ai 1.8.0 lists the model under both `openai` and `openai-codex`; only `openai-codex` has the subscription OAuth), and `OPENAI_API_KEY` is an optional fallback for `WD_MODEL=openai/...` only.
 
 - The credential lives in `<WD_HOME>/auth.json`, written by `wd login` and refreshed by the running wd through the same file-backed store. The store takes a lock file around every read-modify-write, so a login and a refresh never interleave.
+- A lock is never visible without its holder: the pid is written to a temp file and hard-linked onto the lock name, so a rival cannot read an empty lock and steal it. A lock whose text is not a pid counts as held until it is 10 s old, so a crash between steps cannot block forever.
 - Never copy pi's or Codex CLI's `auth.json`: the refresh token rotates, so the first tool to refresh invalidates the other's copy. wd keeps its own login.
 - Startup exits 2 with `wd: no credential for <provider>: run wd login` when the provider has neither a stored credential nor an API key. The store reports every secret it reads or writes to the logger's redaction list, because a refreshed access token is new after the logger was built.
 - `wd login` refuses to run without a terminal, which also keeps the docs test from starting a real OAuth flow.
