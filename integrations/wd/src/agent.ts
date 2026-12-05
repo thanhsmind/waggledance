@@ -173,6 +173,25 @@ function describeEvent(event: LoginEvent): string | undefined {
 	}
 }
 
+type LoginPrompt = Parameters<LoginInteraction["prompt"]>[0];
+type SelectPrompt = Extract<LoginPrompt, { type: "select" }>;
+
+export function chooseOption(prompt: SelectPrompt, answer: string): string | undefined {
+	const typed = answer.trim();
+	if (prompt.options.length === 0) return undefined;
+	if (typed === "") return (prompt.options[0] as SelectPrompt["options"][number]).id;
+	const numbered = /^\d+$/.test(typed) ? prompt.options[Number(typed) - 1] : undefined;
+	if (numbered !== undefined) return numbered.id;
+	const named = prompt.options.find((option) => option.id === typed) ?? prompt.options.find((option) => option.label.toLowerCase() === typed.toLowerCase());
+	return named?.id;
+}
+
+function describePrompt(prompt: LoginPrompt): string {
+	if (prompt.type !== "select") return prompt.message;
+	const lines = prompt.options.map((option, at) => `  ${at + 1}) ${option.label}${option.description === undefined ? "" : ` - ${option.description}`}`);
+	return `${prompt.message}\n${lines.join("\n")}\nEnter a number or id [1]:`;
+}
+
 function terminalInteraction(): LoginInteraction {
 	if (!process.stdin.isTTY) throw new UsageError("wd login needs a terminal: run it in an interactive shell");
 	return {
@@ -189,9 +208,17 @@ function terminalInteraction(): LoginInteraction {
 				},
 			});
 			const rl = createInterface({ input: process.stdin, output: sink, terminal: true });
-			process.stderr.write(`${prompt.message} `);
 			try {
-				return await rl.question("");
+				for (;;) {
+					process.stderr.write(`${describePrompt(prompt)} `);
+					const answer = await rl.question("", prompt.signal === undefined ? {} : { signal: prompt.signal });
+					if (prompt.type === "select") {
+						const id = chooseOption(prompt, answer);
+						if (id !== undefined) return id;
+						process.stderr.write(`Not an option: ${answer.trim()}\n`);
+					} else if (prompt.type === "manual_code") return answer.trim();
+					else return answer;
+				}
 			} finally {
 				rl.close();
 				if (muted) process.stderr.write("\n");

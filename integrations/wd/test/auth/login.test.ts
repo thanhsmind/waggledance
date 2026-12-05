@@ -67,3 +67,23 @@ test("wd login on a terminal prints the sign-in URL, stores the subscription cre
 	assert.equal(stored.accountId, ACCOUNT_ID);
 	assert.equal(statSync(authFile(home)).mode & 0o777, 0o600);
 });
+
+test("chooseOption maps a number, an id, a label or Enter to the option id and rejects an unknown answer", async () => {
+	const { chooseOption } = await import("../../src/agent.ts");
+	const prompt = {
+		type: "select" as const,
+		message: "Select login method:",
+		options: [
+			{ id: "browser", label: "Browser login" },
+			{ id: "device", label: "Device code" },
+		],
+	};
+	assert.equal(chooseOption(prompt, ""), "browser");
+	assert.equal(chooseOption(prompt, "2"), "device");
+	assert.equal(chooseOption(prompt, " device "), "device");
+	assert.equal(chooseOption(prompt, "browser login"), "browser");
+	assert.equal(chooseOption(prompt, "3"), undefined);
+	assert.equal(chooseOption(prompt, "0"), undefined);
+	assert.equal(chooseOption(prompt, "nope"), undefined);
+	assert.equal(chooseOption({ ...prompt, options: [] }, ""), undefined);
+});
