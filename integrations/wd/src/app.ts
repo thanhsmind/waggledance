@@ -101,6 +101,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 			model: config.model,
 			models: deps.models,
 			spool,
+			schedule,
 			...(board === undefined ? {} : { board }),
 			onFailure: fail,
 			onReport: (kind) => log(`pi-durable report: ${kind}`),

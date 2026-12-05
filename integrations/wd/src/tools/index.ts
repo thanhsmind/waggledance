@@ -4,6 +4,8 @@ import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { BoardCall } from "../board.ts";
 import { createBoardTools } from "./board.ts";
 import type { McpCall, McpResult } from "./mcp.ts";
+import { createScheduleTools, type ScheduleDeps } from "./schedule.ts";
+import type { Conversation } from "../spool.ts";
 
 export const ORIGINS = ["telegram", "board", "cron", "session"] as const;
 export type Origin = (typeof ORIGINS)[number];
@@ -12,6 +14,7 @@ export type WdToolDeps = {
 	readonly call: McpCall;
 	readonly originOf: (conversationId: number) => Origin;
 	readonly board: BoardCall;
+	readonly schedule?: ScheduleDeps;
 };
 
 const AS_WD = { WAGGLEDANCE_CALLER: "wd" };
@@ -20,8 +23,9 @@ export function corrFor(callId: string): string {
 	return `t-${createHash("sha256").update(callId).digest("hex").slice(0, 6)}`;
 }
 
-export function originFromSource(source: string | undefined, fallback: Origin): Origin {
-	return ORIGINS.find((origin) => origin === source) ?? fallback;
+export function originFromSource(source: string | undefined, lane: Conversation): Origin {
+	if (source === "schedule") return lane === "owner" ? "telegram" : "cron";
+	return ORIGINS.find((origin) => origin === source) ?? (lane === "owner" ? "telegram" : "session");
 }
 
 function present(value: string | undefined): value is string {
@@ -119,5 +123,6 @@ export function createWdTools(deps: WdToolDeps): ToolRegistration[] {
 			},
 		}),
 		...createBoardTools(deps.board),
+		...createScheduleTools(deps.schedule),
 	];
 }

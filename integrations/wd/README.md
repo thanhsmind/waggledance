@@ -45,7 +45,7 @@ Everything is under `WD_HOME`, default `~/.waggledance/wd/`:
 
 - `pi.sqlite`: the Pi Durable store. Only the one wd process opens it; a second process on the same home is refused by `wd.lock`. Nothing else may open this file.
 - `spool.db`: the host spool (SQLite, WAL). Every outside caller reaches wd by inserting a row here and never touches the Pi store. Rows are keyed by a unique `key`; inserting a key twice leaves one row. wd drains rows in insert order and submits each with request id `<key>#<attempt>`, so a restart never runs a row twice. A row stores `source`, `text`, `deliver` (whether the answer goes to the owner), `conversation` (`owner` or `ops`), `attempt`, `status` (`pending`, `running`, `done`, `failed`) and `result`.
-- `spool.db` also holds the `outbox` table (one row per Telegram part sent, keyed by submission id and part index) and the stored Telegram offset.
+- `spool.db` also holds the `outbox` table (one row per Telegram part sent, keyed by submission id and part index), the stored Telegram offset, and the `wakes` and `routines` tables of the schedule (below).
 
 ## Behavior
 
@@ -53,6 +53,29 @@ Everything is under `WD_HOME`, default `~/.waggledance/wd/`:
 - A finished answer of a row with `deliver` on goes to the owner as plain text, split at 4096 characters, with a typing indicator while the run goes. A failed send retries and is marked dead after 5 tries with one log line. A row with `deliver` off sends nothing.
 - Telegram has no idempotent send. A crash between Telegram's ok and the outbox write can repeat one message part; that window is accepted.
 - Compaction is set explicitly in `src/harness.ts`. The ops conversation takes rows whose answers never reach the owner.
+
+## Wake wd later: the schedule
+
+wd can be woken at a time. A wake fires once; a routine repeats, every a duration (`90s`, `30m`, `2h`, `1d`) or on a five-field cron expression in the host's local time zone. Both live in `spool.db`, survive a restart and run as ordinary spool rows with source `schedule`: a due time inserts one row keyed `wake-<id>` or `routine-<name>-<due ms>`, so it never runs twice. Every entry names its conversation: `owner` (the answer goes to Telegram) or `ops` (silent). A scheduled message starts with `[lịch: ...]`, naming the due time and who set it.
+
+On first start wd creates the routine `look` (cron `0 8-20/3 * * *`, owner conversation): wd reviews open handoffs, waggledance runs and the board, and speaks only about what needs the owner. Once `look` is removed or changed, wd never adds it again.
+
+The silence mark: a scheduled answer in the owner conversation that is empty or, after trimming, exactly `[im lặng]` is recorded done and not sent. wd uses it when `look` or a follow-up of its own has nothing worth the owner. A wake the owner asked for is always said, and wd says it is late when its due time has passed.
+
+wd's tools: `wake_set` (`note`, one of `at` as a local time like `2026-12-07 08:00` or `in` as a duration, `for_owner` when the owner asked for the reminder or timed task, `conversation` defaulting to the conversation wd is in), `wake_list`, `wake_cancel`, `routine_set` (`name`, `note`, one of `every` or `cron`, `conversation` default owner; an existing name is replaced), `routine_list` and `routine_remove`. `wake_set` is replay safe: the same tool call adds one wake. Each answer states the entry's next time in local time, and a bad input comes back as a tool error naming the problem.
+
+The same tables are written from a shell while wd runs. Both verbs open `spool.db` and never `pi.sqlite`, print one JSON object, and exit non-zero with the problem on a bad input:
+
+```sh
+wd wake --note <text> (--at <local time> | --in <duration>) [--conversation owner|ops]
+wd routine add <name> --note <text> (--every <duration> | --cron <expr>) [--conversation owner|ops]
+wd routine list
+wd routine remove <name>
+```
+
+`--conversation` defaults to `ops`, and a wake set this way records `cli` as who set it.
+
+A scheduled wake and a daemon message wake are different things. `wd wake` sets a time-based wake in the schedule; it runs at its time as a row with source `schedule` and finishes by itself. `wd agent` answers the daemon's wake: it inserts a row with source `wake` at once and waits for that row's run to end. A leader's result for work that a scheduled owner run handed off reaches Telegram, because a schedule row's handoff origin follows its conversation (owner gives telegram, ops gives cron).
 
 ## Answer the daemon's wake: `wd agent`
 
@@ -80,7 +103,7 @@ The text comes from stdin. It inserts one spool row (the key is unique, a repeat
 wd status [--json]
 ```
 
-Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite`, changes no wd data and leaves `spool.db` byte-identical; when wd is stopped, SQLite may create the `spool.db-shm` and `spool.db-wal` companions. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the newest five failed rows with their key and reason, and the rows whose Telegram send died. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
+Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite`, changes no wd data and leaves `spool.db` byte-identical; when wd is stopped, SQLite may create the `spool.db-shm` and `spool.db-wal` companions. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the number of waiting wakes and routines with the next due time and its entry (zero when `spool.db` has no schedule tables yet), the newest five failed rows with their key and reason, and the rows whose Telegram send died. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
 
 ## When the model cannot answer
 
