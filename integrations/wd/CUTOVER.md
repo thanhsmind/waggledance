@@ -23,7 +23,7 @@ npm --prefix "$WD_REPO/integrations/wd" ci
 npm --prefix "$WD_REPO/integrations/wd" test; echo "exit $?"
 ```
 
-**Check:** the branch is `main`; `on-main` prints (this file exists on main, so the feature is merged); Node is v22.19.0 or newer; the test run ends with `fail 0` and `exit 0`.
+**Check:** the branch is `main`; `on-main` prints (this file exists on main, so the feature is merged); Node is v22.19.0 or newer; the test summary shows `fail 0`, and the last line is `exit 0`.
 
 Then have the agent-works leader's hand-back in front of you. **Check:** it says the switch that sends main and the board to wd (through `wd submit`) is in place, names how to flip it, and its state is off. This runbook does not define that switch.
 
@@ -69,7 +69,7 @@ jq -c '[.agents.list[].id]' "$OPENCLAW_HOME/openclaw.json"
 
 **Check:** `valid-json` prints, and the id list is the backup's list minus wd's id.
 
-**Do NOT run `waggledance setup openclaw --remove`.** It does more than remove wd: `openclaw_remove` in `crates/waggledance/src/setup.rs` also removes every `bee-*` skill from OpenClaw's global skills (`$OPENCLAW_HOME/skills`), which main uses, deletes the hook token, and restores `openclaw.json` from the newest `openclaw.json.bak-<n>` backup, which would undo your edit. Edit the file by hand as above.
+**Do NOT run `waggledance setup openclaw --remove`.** It does more than remove wd: `openclaw_remove` in `crates/waggledance/src/setup.rs` also removes every `bee-*` skill that setup installed in OpenClaw's global skills (`$OPENCLAW_HOME/skills`, each one carrying a `VERSION` file), which main uses, deletes the hook token, and restores `openclaw.json` from the newest `openclaw.json.bak-<n>` backup, which would undo your edit. Edit the file by hand as above.
 
 Restart the OpenClaw gateway the way you normally do (setup never restarts it for you), then:
 
@@ -182,7 +182,7 @@ waggledance doctor
 rg -n '^\s*(cli|agent_id)\s*=' ~/.waggledance/config.toml
 ```
 
-**Check:** `restart` prints `Started daemon (pid <n>)`; `status` shows `running: pid <n>` with the same pid; `doctor` shows `[✓]` on its `daemon` line, and on its `service` line when the daemon runs as a systemd unit (run it without `--fix`; its other lines are not part of this cutover); the config shows `cli` pointing at `cli.ts` and `agent_id` still set.
+**Check:** `restart` prints `Started daemon (pid <n>).`; `status` shows `running: pid <n>` with the same pid; `doctor` shows `[✓]` on its `daemon` line, and on its `service` line when the daemon runs as a systemd unit (run it without `--fix`; its other lines are not part of this cutover); the config shows `cli` pointing at `cli.ts` and `agent_id` still set.
 
 Then check what the gap cost and that waiting reports reached wd:
 
