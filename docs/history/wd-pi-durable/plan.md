@@ -150,10 +150,10 @@ Epic map. Outcome: the owner talks to wd on Telegram, wd hands work to leaders a
 Slice queue: 1 → 2 → 3 → 4.
 
 - Slice 2: `wd agent` and `wd submit` (spool insert, wait for the run, status ok or non-zero); board, permission and report handling in wd's instructions; a scratch-HOME daemon proof that a wake acks only after the run.
-- Slice 3: a dispatch to the agent-works leader to repoint the dispatcher, board chat, board wakes and the `check-series-inventory` routine at `wd submit` (D2); retire `setup openclaw` for wd; a cutover runbook the owner walks (back up the OpenClaw config, list open tasks for the owner, stop OpenClaw's wd, clear any webhook on the bot, move the token into wd's env file, set `[openclaw] cli` to `wd`, start the unit); a live restart proof.
+- Slice 3: a dispatch to the agent-works leader to repoint the dispatcher, board chat, board wakes and the `check-series-inventory` routine at `wd submit` (D2); keep `setup openclaw` as is, because its `--remove` also strips the bee skills main uses (decision 3ee49e87), and warn against it in the runbook; a cutover runbook the owner walks (back up the OpenClaw config, list open tasks for the owner, stop OpenClaw's wd, clear any webhook on the bot, move the token into wd's env file, set `[openclaw] cli` to `wd`, start the unit); a live restart proof.
 - Slice 4: consolidation.
 
-Current slice to prepare: slice 2 (slice 1 capped).
+Current slice to prepare: slice 3 (slices 1 and 2 capped).
 
 ## Cells — current slice (preview)
 
@@ -164,88 +164,70 @@ Current slice to prepare: slice 2 (slice 1 capped).
 | wdp-3 | Give wd its eight waggledance tools | `integrations/wd/src/tools/` (new), `integrations/wd/src/harness.ts` | wdp-1 | "hand X to project Y" queues one leader run with caller `openclaw:wd` and origin `telegram`; reply, redo, accept and permit reach `waggledance_task` | `npm --prefix integrations/wd test` green, plus one scratch-HOME `waggledance` run |
 | wdp-4 | Test the tools' replay and error behavior | `integrations/wd/test/tools/` (new) | wdp-3 | a rerun `handoff` leaves one run; a crash in the middle of `reply` leaves one leader run, not two; a `permit` without `req_id` is refused; a hand-off to an unknown project reaches the owner as a plain error | `npm --prefix integrations/wd test` green |
 
-Slice 1 (wdp-1..wdp-4) is capped; its packets live in the persisted cells. Cell packets for the current slice, slice 2:
+Slices 1 (wdp-1..wdp-4) and 2 (wdp-5, wdp-6) are capped; their packets live in the persisted cells. Cell packets for the current slice, slice 3:
 
 ```json
 [
   {
-    "id": "wdp-5",
+    "id": "wdp-7",
     "feature": "wd-pi-durable",
-    "title": "Answer the daemon's wake with wd agent and take main and board work with wd submit",
+    "title": "Write the owner's cutover runbook for moving wd onto Pi Durable",
     "lane": "high-risk",
-    "role": "code",
+    "role": "docs",
     "status": "open",
     "deps": [],
-    "decisions": ["D1", "D2", "D7"],
-    "files": [
-      "integrations/wd/src/cli.ts",
-      "integrations/wd/src/agent.ts",
-      "integrations/wd/src/prompt.ts",
-      "integrations/wd/src/spool.ts",
-      "integrations/wd/package.json",
-      "integrations/wd/README.md",
-      "docs/knowledge/patterns/wd-pi-durable-runtime.md"
-    ],
+    "decisions": ["D10", "D11", "D12", "D13", "D7"],
+    "files": ["integrations/wd/CUTOVER.md", "integrations/wd/README.md"],
     "read_first": [
+      "docs/history/wd-pi-durable/CONTEXT.md",
       "docs/history/wd-pi-durable/plan.md",
+      "integrations/wd/README.md",
+      "integrations/wd/wd.service",
       "docs/knowledge/patterns/wd-pi-durable-runtime.md",
       "docs/knowledge/patterns/wd-direct-leader.md",
-      "crates/waggledance/src/wake.rs",
-      "integrations/wd/src/spool.ts",
-      "integrations/wd/src/app.ts"
+      "crates/waggledance/src/setup.rs"
     ],
     "affects_skills": [],
     "affects_specs": [],
-    "action": "Add a CLI entry integrations/wd/src/cli.ts with two verbs. (1) `wd agent` accepts exactly the argv the daemon's wake builds (crates/waggledance/src/wake.rs report_argv): `agent --agent <id> --message <frame> [--deliver --channel telegram] --json [--reply-to <to>]`. It parses seq and corr only from the first `[waggledance#<corr> #<seq>]` tag of the frame; a frame without that tag exits non-zero with a JSON error and never opens the spool. It inserts one spool row with key `inbox-<seq>-<first 12 hex of sha256(frame)>`, source wake, deliver on only when `--deliver --channel telegram` is present, conversation owner when deliver is on and ops otherwise. If that key already exists as failed, it resets the row to pending with attempt + 1. It then waits for that row's run to end, up to WD_AGENT_WAIT_SECS (default 840): done prints `{\"status\":\"ok\"}` on stdout and exits 0; failed or timeout prints a JSON error and exits non-zero, so the daemon retries and dead-letters as today. It never opens the Pi store. (2) `wd submit --key <key> --source <main|board> [--deliver] [--wait]` with the text on stdin inserts one spool row (unique key, conversation ops unless --deliver) and prints `{\"status\":\"queued\"}`; with --wait it waits like `wd agent` and prints the result text. Extend the system prompt in src/prompt.ts so wd handles waggledance frames by kind (result, question, progress, error, permission, closed, board): reports to the owner only for deliver rows, answers permission requests only through the permit tool with the req_id the frame names, and treats board rows as silent bookkeeping. Add `\"bin\": {\"wd\": \"src/cli.ts\"}` to package.json, document in README how to set `[openclaw] cli = \"node <abs path>/integrations/wd/src/cli.ts\"` with `agent_id` kept set, and extend docs/knowledge/patterns/wd-pi-durable-runtime.md with the wake and submit contract. No code comments; no Rust change.",
-    "verify": "npm --prefix integrations/wd test",
+    "action": "Write integrations/wd/CUTOVER.md, an ordered checklist the owner walks once, with every command spelled out and a check after each step: (1) preconditions: the feature is merged to waggledance main, `npm --prefix integrations/wd ci` and `npm --prefix integrations/wd test` are green there, and the agent-works switch from its leader is in place but still off; (2) list wd's open tasks (`waggledance runs`, open wd tasks) so the owner knows what the new wd will not remember (D8); (3) back up the OpenClaw configuration (openclaw.json) before touching it; (4) stop OpenClaw's wd only: remove or disable the wd agent and its Telegram binding in OpenClaw, restart the OpenClaw gateway, and confirm main still answers; state in bold that `waggledance setup openclaw --remove` must NOT be run, because it also removes every bee skill from OpenClaw's global skills that main uses (crates/waggledance/src/setup.rs openclaw_remove); (5) check the wd bot has no webhook (getWebhookInfo, deleteWebhook if set), since the new wd long-polls; (6) write wd's env file outside the repo with WD_TELEGRAM_TOKEN, WD_OWNER_CHAT_ID and OPENAI_API_KEY (values from the OpenClaw wd configuration, D12) and point wd.service at it; (7) install and start the systemd user unit and read its journal; (8) set `[openclaw] cli` in ~/.waggledance/config.toml to the node command for integrations/wd/src/cli.ts, keep `agent_id` set, run `waggledance restart` and `waggledance doctor`; (9) flip the agent-works switch; (10) live checks: a Telegram message gets a Vietnamese reply on gpt-6-astra (a model access refusal shows in the journal), a small hand-off reaches a leader and its result reaches Telegram, `systemctl --user restart` of wd mid-run leaves no duplicate message and no second leader run, and a board update does not reach the chat; (11) what failure means: no fallback (D11), wd is down until fixed, the daemon retries each inbox row 5 times then dead-letters it, and rows already in wd's spool run when wd comes back. Link CUTOVER.md from README.md. Never print or embed a secret value; name keys only.",
+    "verify": "rg -n 'setup openclaw --remove' integrations/wd/CUTOVER.md",
     "must_haves": {
-      "why": "The daemon wakes wd and main and the board hand it work only through processes other than the wd unit, and the Pi store allows one writer (plan claims 6, 8, 14, 16).",
-      "out_of_scope": ["any Rust change", "agent-works changes (slice 3)", "cutover"],
+      "why": "The cutover is direct with no fallback (D10, D11); the owner needs one exact, checkable sequence.",
+      "out_of_scope": ["code changes", "agent-works changes", "running the cutover"],
       "truths": [
-        "wd agent prints status ok only after the row's run ends done",
-        "a failed run or a timeout makes wd agent exit non-zero",
-        "a frame without a waggledance tag exits non-zero without touching the spool",
-        "the same seq with a different frame is a different spool key",
-        "wd agent and wd submit never open the Pi store"
+        "every step names its command and the check that proves it",
+        "the runbook warns not to run waggledance setup openclaw --remove",
+        "no secret value appears in the runbook"
       ],
-      "artifacts": [{"path": "integrations/wd/src/cli.ts", "substantive": "wd agent and wd submit verbs"}],
-      "key_links": ["[openclaw] cli points the daemon's wake at src/cli.ts", "spool rows are the only bridge into the wd unit"],
-      "prohibitions": ["No code comments", "No Rust change", "No change to the wake argv shape"],
-      "open_choices": ["Module split between cli.ts and agent.ts"]
+      "artifacts": [{"path": "integrations/wd/CUTOVER.md", "substantive": "ordered cutover checklist"}],
+      "key_links": ["README.md links CUTOVER.md"],
+      "prohibitions": ["No secret values", "No instruction that touches main or other OpenClaw agents beyond restarting the gateway"],
+      "open_choices": []
     },
-    "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": true}
+    "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": false}
   },
   {
-    "id": "wdp-6",
+    "id": "wdp-8",
     "feature": "wd-pi-durable",
-    "title": "Prove the wake path end to end against a scratch-HOME daemon",
+    "title": "Check the cutover runbook against the code it names",
     "lane": "high-risk",
-    "role": "test",
+    "role": "review",
     "status": "open",
-    "deps": ["wdp-5"],
-    "decisions": ["D1", "D2"],
-    "files": ["integrations/wd/test/agent/"],
-    "read_first": [
-      "docs/history/wd-pi-durable/plan.md",
-      "integrations/wd/src/cli.ts",
-      "integrations/wd/test/support.ts",
-      "integrations/wd/test/tools/scratch.ts",
-      "docs/knowledge/patterns/wd-direct-leader.md"
-    ],
+    "deps": ["wdp-7"],
+    "decisions": ["D10", "D11", "D12"],
+    "files": ["integrations/wd/CUTOVER.md"],
+    "read_first": ["integrations/wd/CUTOVER.md", "integrations/wd/README.md", "integrations/wd/wd.service", "integrations/wd/src/cli.ts", "crates/waggledance/src/wake.rs", "crates/waggledance/src/setup.rs"],
     "affects_skills": [],
     "affects_specs": [],
-    "action": "Judge wdp-5's coverage, then add node --test cases under integrations/wd/test/agent, each seen red against a stub first: argv parsing of the exact wake shape with and without --deliver and --reply-to; seq and corr taken from the first tag even when the body contains `#123`; a tagless frame exits non-zero and leaves the spool untouched; the same seq with two different frames gives two rows; a failed run makes wd agent exit non-zero, and the daemon-style retry with the same frame runs attempt 2 and prints status ok; a wait timeout exits non-zero and the row still runs once the unit starts; a silent (no --deliver) row sends nothing to Telegram while a deliver row does; wd submit queues and --wait returns the result. Then a live case: start the real `waggledance serve` in a scratch HOME (reuse test/tools/scratch.ts) with `[openclaw] agent_id = \"wd\"` and `cli` pointing at src/cli.ts, run wd with the faux model, put one row in the wd inbox (for example a wd hand-off plus `waggledance mail send --to wd`), and assert the daemon acks that inbox row only after wd's run ends. Never touch the owner's real HOME.",
+    "action": "Check every command, path, config key, env key and flag named in integrations/wd/CUTOVER.md against the code and files it refers to (wd.service, src/cli.ts, src/config.ts, wake.rs `[openclaw] cli` and `agent_id`, setup.rs openclaw_remove, `waggledance` CLI help). Run each read-only command it names where that is safe (help output, `npm --prefix integrations/wd test`), never the cutover itself. Fix only factual errors in CUTOVER.md (wrong flag, wrong path, wrong key) and list each fix in the cap.",
     "verify": "npm --prefix integrations/wd test",
     "must_haves": {
-      "why": "The wake is the contract the daemon depends on; with no fallback at cutover it must be proven against the real daemon.",
-      "out_of_scope": ["src changes"],
-      "truths": [
-        "every listed case passes and was seen red first",
-        "the live case shows the real daemon acking an inbox row only after wd's run ends"
-      ],
-      "artifacts": [{"path": "integrations/wd/test/agent/", "substantive": "wake and submit tests including the scratch-HOME daemon case"}],
-      "key_links": ["the live case runs the real waggledance binary"],
-      "prohibitions": ["No code comments", "Never touch the owner's real HOME or registry"],
+      "why": "A wrong command in a no-fallback cutover is an outage.",
+      "out_of_scope": ["rewriting the runbook's structure", "running the cutover"],
+      "truths": ["every command and key in CUTOVER.md matches the code"],
+      "artifacts": [{"path": "integrations/wd/CUTOVER.md", "substantive": "checked runbook"}],
+      "key_links": [],
+      "prohibitions": ["No secret values", "Never touch the owner's real OpenClaw or waggledance configuration"],
       "open_choices": []
     },
     "trace": {"worker": null, "outcome": null, "files_changed": [], "deviations": [], "friction": null, "capped_at": null, "behavior_change": false}
