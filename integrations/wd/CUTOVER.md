@@ -161,7 +161,7 @@ journalctl --user -u wd.service --no-pager | rg 'board is not configured'; echo 
 
 **Check:** `WorkingDirectory` is `$WD_REPO/integrations/wd`, `EnvironmentFiles` names `~/.config/waggledance/wd.service.env` and `Environment` shows `TASKBOARD_AGENT=wd` (if your checkout is not `$HOME/waggledance`, edit the installed unit, run `daemon-reload` and `show` again before you go on); `is-active` prints `active`; the journal shows `wd started` and no `telegram poll error` or `wd: missing required key <NAME>` line; `Linger=yes` (otherwise `loginctl enable-linger "$USER"`, or wd stops when you log out); `ls` shows `pi.sqlite`, `spool.db` and `wd.lock`; the last command prints nothing and `exit 1`, so the journal has no `board is not configured`.
 
-wd does not touch the board at start: it reads the token only when a board tool runs, so that last line cannot fail yet. The real proof of the board path is live check 5 in step 10.
+wd does not touch the board at start: it reads the token only when a board tool runs or when it posts a late board chat answer, and a new spool holds no late answer, so that last line cannot fail yet. Only a late answer writes a board error to the journal, as `late board answer failed: row <key>: <error>`; a board tool's error goes into wd's reply. The real proof of the board path is live check 5 in step 10.
 
 If the journal says Telegram reports a conflict (typically `Conflict: terminated by other getUpdates request`), something else still polls the wd bot: go back to step 4. If the unit fails to exec `node`, the unit's `PATH` lacks it: put the absolute path from `command -v node` in place of `/usr/bin/env node` in the installed unit. A missing key makes wd exit 2 naming the key; fix the file and the unit retries every 5 seconds.
 
@@ -228,7 +228,7 @@ test ! -e ~/.config/work-gogl-be/agents/wd.acw-key && test -f ~/.waggledance/bac
 test -s ~/.config/work-gogl-be/agents/wd.token && echo token-present
 ```
 
-**Check:** `moved` and `token-present` both print. Never `cat` either file. If the first `test` fails, the key was not in that folder: find where it is before you go on, and do not touch `wd.token`.
+**Check:** `moved` and `token-present` both print. Never `cat` either file. If `moved` does not print, find where the key is before you go on, and do not touch `wd.token`: when `mv` says `cannot stat`, the key was not in that folder; when `mv` says nothing, a backup of that name already exists and the key is still in the agents folder.
 
 ## 10. Live checks
 
