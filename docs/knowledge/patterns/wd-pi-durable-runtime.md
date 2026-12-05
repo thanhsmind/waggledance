@@ -39,6 +39,7 @@ Locked by wd-pi-durable decisions 58376c1f and 386e86de. wd runs `gpt-6-astra` o
 - Never copy pi's or Codex CLI's `auth.json`: the refresh token rotates, so the first tool to refresh invalidates the other's copy. wd keeps its own login.
 - Startup exits 2 with `wd: no credential for <provider>: run wd login` when the provider has neither a stored credential nor an API key. The store reports every secret it reads or writes to the logger's redaction list, because a refreshed access token is new after the logger was built.
 - `wd login` refuses to run without a terminal, which also keeps the docs test from starting a real OAuth flow.
+- pi-ai's login prompts are typed: a `select` prompt wants an option id back (openai-codex first asks for the login method), so the terminal interaction prints the options numbered and maps a number, an id or a label to the id, with Enter taking the first option. Returning the raw typed line made the library fail with `Unknown OpenAI Codex login method:` on an empty answer.
 
 ## Board tools
 
