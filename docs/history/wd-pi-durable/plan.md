@@ -54,7 +54,7 @@ Labels are `read` (file opened at that line) or `ran` (command executed, output 
 | 16 | An inbox seq can be reused after the newest rows are deleted, so seq alone is not a safe key | read | `crates/waggledance-core/src/repository.rs:1568` | `seq INTEGER PRIMARY KEY,` |
 | 17 | Two processes inserting the same keys into one SQLite file through `node:sqlite` keep exactly one row per key, without lock errors | ran | `bash .bee/tmp/spoolprobe/run.sh` (2 processes × 2000 keys, WAL, `INSERT OR IGNORE`) | `rows 2000` |
 | 18 | The board API refuses a call without a bearer token | ran | `curl -s -w '%{http_code}' http://127.0.0.1:8790/api/v1/me` | `401` |
-| 19 | The board dedupes a write by its `request_id` | read | `docs/history/wd-pi-durable/agent-works-contracts.md:36` | `A repeat returns the first record with` |
+| 19 | The board dedupes a write by its `request_id` | ran | `rg -n 'A repeat returns the first record' docs/history/wd-pi-durable/agent-works-contracts.md` (worktree) | `A repeat returns the first record with` |
 
 ## Discovery
 
