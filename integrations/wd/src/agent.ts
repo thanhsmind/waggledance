@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { DEFAULT_MODEL, providerOf } from "./config.ts";
 import { heldUntil, localTime, readOutage } from "./outage.ts";
 import { type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
+import { runStatus } from "./status.ts";
 
 export type CliResult = { readonly code: number; readonly stdout: string };
 
@@ -256,7 +257,8 @@ export async function runCli(argv: string[], readStdin: () => Promise<string>, c
 		if (verb === "agent") return await runAgent(rest, cli);
 		if (verb === "login") return await runLogin(rest, cli);
 		if (verb === "submit") return await runSubmit(rest, await readStdin(), cli);
-		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd login [--provider <id>]");
+		if (verb === "status") return runStatus(parse(rest, { json: { type: "boolean" } }).json === true, wdHome(cli.env), cli.env);
+		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd login [--provider <id>] | wd status [--json]");
 	} catch (error) {
 		return failure(error instanceof Error ? error.message : String(error));
 	}

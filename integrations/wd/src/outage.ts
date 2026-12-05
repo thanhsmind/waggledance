@@ -46,7 +46,7 @@ export function observe(current: Outage | undefined, found: Classified, now: num
 	return { ...current, cause: found.cause, resumeAt };
 }
 
-export function readOutage(spool: Spool): Outage | undefined {
+export function readOutage(spool: Pick<Spool, "meta">): Outage | undefined {
 	const raw = spool.meta(OUTAGE_KEY);
 	if (raw === undefined) return undefined;
 	try {

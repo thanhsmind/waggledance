@@ -24,7 +24,7 @@ test("loadConfig returns the secrets and defaults the model and home", () => {
 	assert.equal(config.telegramToken, "tok-secret-1");
 	assert.equal(config.ownerChatId, "42");
 	assert.equal(config.openaiApiKey, "sk-secret-2");
-	assert.equal(config.model, "openai-codex/gpt-6-astra");
+	assert.equal(config.model, "openai-codex/gpt-6.1-sol");
 	assert.match(config.home, /\.waggledance[/\\]wd$/);
 });
 

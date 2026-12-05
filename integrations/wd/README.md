@@ -20,7 +20,7 @@ WD_ENV_FILE=$HOME/.config/waggledance/wd.env npm --prefix integrations/wd start
 
 A missing key stops wd with a non-zero exit and a line naming the key, never its value. No log line carries a secret.
 
-Optional settings, from the environment or the same file: `WD_HOME` (state directory), `WD_MODEL` (`provider/model`, default `openai-codex/gpt-6-astra`), `OPENAI_API_KEY` (a fallback for the `openai` provider only; the default model uses the ChatGPT login below), `WD_TELEGRAM_API` (Telegram base URL, for a fake in tests).
+Optional settings, from the environment or the same file: `WD_HOME` (state directory), `WD_MODEL` (`provider/model`, default `openai-codex/gpt-6.1-sol`), `OPENAI_API_KEY` (a fallback for the `openai` provider only; the default model uses the ChatGPT login below), `WD_TELEGRAM_API` (Telegram base URL, for a fake in tests).
 
 wd runs on the owner's ChatGPT subscription. Run `wd login` once in a terminal: it prints a sign-in URL or device code, takes the answer you type, and stores the credential in `auth.json` under `WD_HOME` (mode 600, never in the repo). wd refreshes it by itself. `wd login --provider <id>` signs in another provider. This is wd's own login, separate from pi or Codex CLI: never copy their `auth.json`, because a refresh by one tool invalidates the other's copy. With no credential and no `OPENAI_API_KEY`, wd exits 2 with `wd: no credential for <provider>: run wd login`.
 
@@ -73,6 +73,18 @@ echo "text" | wd submit --key <key> --source <main|board> [--deliver] [--wait]
 ```
 
 The text comes from stdin. It inserts one spool row (the key is unique, a repeat is a no-op) in the ops conversation, or the owner conversation with `--deliver`, and prints `{"status":"queued"}`. With `--wait` it waits like `wd agent` and prints the answer text. `npm install` links it as `wd` through `bin`; without that, run `node src/cli.ts submit ...`.
+
+## See why wd is quiet: `wd status`
+
+```sh
+wd status [--json]
+```
+
+Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite` and writes nothing. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the newest five failed rows with their key and reason, and the rows whose Telegram send died. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
+
+## When the model cannot answer
+
+When a run fails because the model cannot answer (usage limit, refused model, missing or expired login, provider down), wd sends the owner one plain Vietnamese line naming the cause and, when known, when it expects to answer again, and one more line when it answers again. During a usage limit with a known reset time wd holds its spool rows and resumes at that time. `wd status` shows the same outage.
 
 ## One poller per bot
 

@@ -124,7 +124,7 @@ WD_TELEGRAM_TOKEN=
 WD_OWNER_CHAT_ID=
 ```
 
-`WD_OWNER_CHAT_ID` is your chat with the wd bot; `[openclaw] telegram_to` in `config.toml` holds a chat id when set, so make sure they agree. wd runs `gpt-6-astra` on your ChatGPT subscription through its own login (next step), so no OpenAI key is needed. `OPENAI_API_KEY` is only an optional fallback for `WD_MODEL=openai/gpt-6-astra`; add it to this file only if you choose that. wd refuses an env file inside the repo, and `~/.config` is outside it.
+`WD_OWNER_CHAT_ID` is your chat with the wd bot; `[openclaw] telegram_to` in `config.toml` holds a chat id when set, so make sure they agree. wd runs `gpt-6.1-sol` on your ChatGPT subscription through its own login (next step), so no OpenAI key is needed. `OPENAI_API_KEY` is only an optional fallback for `WD_MODEL=openai/gpt-6-astra`; add it to this file only if you choose that. wd refuses an env file inside the repo, and `~/.config` is outside it.
 
 Point the unit at the file. `wd.service` reads `~/.config/waggledance/wd.service.env`, which names the secrets file; systemd does not expand `~` or `$HOME` there, so the path must be absolute:
 
@@ -146,7 +146,7 @@ The board needs no key in this file: the token stays in `~/.config/work-gogl-be/
 
 ## 6b. Log wd in to ChatGPT, once
 
-wd bills `gpt-6-astra` to your ChatGPT subscription. Sign in with wd's own login, in a terminal, not through the unit:
+wd bills `gpt-6.1-sol` to your ChatGPT subscription. Sign in with wd's own login, in a terminal, not through the unit:
 
 ```sh
 WD_HOME=~/.waggledance/wd wd login
@@ -255,7 +255,7 @@ Run all five; each is a real round trip.
    journalctl --user -u wd.service --since '-10 min' --no-pager | rg 'run failed|submit error|run wait error'
    ```
 
-   The model is `openai-codex/gpt-6-astra` unless `WD_MODEL` is set in the env file; it runs on your ChatGPT subscription, so the usage shows there. A model access refusal shows in the journal as `run failed:` and no reply comes. Fixing it means your subscription must cover `gpt-6-astra`; changing the model is your call, because D13 locks `gpt-6-astra`.
+   The model is `openai-codex/gpt-6.1-sol` unless `WD_MODEL` is set in the env file; it runs on your ChatGPT subscription, so the usage shows there. A model access refusal shows in the journal as `run failed:` and no reply comes. Fixing it means your subscription must cover `gpt-6.1-sol`; changing the model is your call, because D13 locks the default model. wd also sends one Telegram line naming the cause, and `wd status` prints the open outage, so run it first to see why wd is quiet.
 
 2. **Hand-off and result.** Ask wd, in Vietnamese, to hand a small read-only task to a leader, for example `Giao cho project <project id> đọc README rồi báo lại một câu` (`waggledance projects` lists the ids). **Check:** `waggledance runs --project <project id> --limit 3` shows one new run for it, and when the leader finishes, the result reaches Telegram as Done, Proof, Left, Where.
 
@@ -288,7 +288,7 @@ Run all five; each is a real round trip.
 - **The daemon.** Each wake runs `wd agent` once per inbox row. If it exits non-zero, the daemon waits 30 seconds and tries again; after 5 failed tries it dead-letters the row, logs one warning with its seq, and does not revive it. A failed model run fails at once, so a broken key or model dead-letters rows in a few minutes. While the unit is down, `wd agent` waits up to 840 seconds per try before it exits non-zero.
 - **The spool.** A row `wd agent` or `wd submit` already put in `spool.db` stays there. It runs when wd comes back, even if the daemon dead-lettered its inbox row meanwhile. Telegram keeps updates for a bot that is not polling, for up to 24 hours, and the new wd reads them when it starts.
 - **The board.** If the board is down or refuses wd's token, wd stays up and answers on Telegram; only its board tools fail. Once the board or the token is fixed, wd needs no restart, because it reads the token file on every call.
-- **Where to look.** `journalctl --user -u wd.service -n 100 --no-pager` for wd, `waggledance status` for the daemon, and the two `sqlite3 -readonly` queries from step 8 for dead inbox rows and spool rows. After a fix, `systemctl --user restart wd.service`.
+- **Where to look.** `wd status` first: the process, the model, the open outage and its expected end, the logins' expiry, spool rows by status and the newest failures. Then `journalctl --user -u wd.service -n 100 --no-pager` for wd, `waggledance status` for the daemon, and the two `sqlite3 -readonly` queries from step 8 for dead inbox rows and spool rows. After a fix, `systemctl --user restart wd.service`.
 
 ## Not part of this cutover
 
