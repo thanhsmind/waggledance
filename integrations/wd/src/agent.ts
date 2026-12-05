@@ -8,8 +8,10 @@ import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { DEFAULT_MODEL, providerOf } from "./config.ts";
 import { heldUntil, localTime, readOutage } from "./outage.ts";
-import { type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
+import { Schedule } from "./schedule.ts";
+import { type Conversation, type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
 import { runStatus } from "./status.ts";
+import { everyOf, routineView, wakeView, whenOf } from "./tools/schedule.ts";
 
 export type CliResult = { readonly code: number; readonly stdout: string };
 
@@ -26,6 +28,7 @@ const DEFAULT_WAIT_SECS = 840;
 const DEFAULT_POLL_MS = 200;
 const TAG = /\[waggledance#([^\s\]]+) #(\d+)\]/;
 const SOURCES = ["main", "board"] as const;
+const LANES = ["owner", "ops"] as const;
 
 class UsageError extends Error {}
 
@@ -79,6 +82,15 @@ function parse<T extends Record<string, { type: "string" | "boolean" }>>(args: s
 	}
 }
 
+function parseWithPositionals<T extends Record<string, { type: "string" | "boolean" }>>(args: string[], options: T) {
+	try {
+		const { values, positionals } = parseArgs({ args, options, strict: true, allowPositionals: true });
+		return { values, positionals };
+	} catch (error) {
+		throw new UsageError(error instanceof Error ? error.message : String(error));
+	}
+}
+
 type Outcome =
 	| { readonly kind: "done"; readonly row: SpoolRow }
 	| { readonly kind: "failed"; readonly row: SpoolRow }
@@ -102,6 +114,90 @@ function openSpool(env: CliEnv["env"]): Spool {
 	const home = wdHome(env);
 	mkdirSync(home, { recursive: true, mode: 0o700 });
 	return Spool.open(join(home, "spool.db"));
+}
+
+function openSchedule(env: CliEnv["env"]): Schedule {
+	const home = wdHome(env);
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	const path = join(home, "spool.db");
+	Spool.open(path).close();
+	return Schedule.open(path);
+}
+
+function laneOption(value: string | undefined): Conversation {
+	if (value === undefined) return "ops";
+	const lane = LANES.find((name) => name === value);
+	if (lane === undefined) throw new UsageError(`--conversation must be one of ${LANES.join(", ")}`);
+	return lane;
+}
+
+function required(value: string | undefined, flag: string): string {
+	if (value === undefined || value.trim() === "") throw new UsageError(`${flag} is required`);
+	return value;
+}
+
+function printed(value: unknown): CliResult {
+	return { code: 0, stdout: `${JSON.stringify(value)}\n` };
+}
+
+export function runWake(args: string[], cli: CliEnv): CliResult {
+	const values = parse(args, { note: { type: "string" }, at: { type: "string" }, in: { type: "string" }, conversation: { type: "string" } });
+	const note = required(values.note, "--note");
+	const conversation = laneOption(values.conversation);
+	const now = Date.now();
+	const when = whenOf({ at: values.at, in: values.in }, now);
+	if (!when.ok) throw new UsageError(when.error);
+	const schedule = openSchedule(cli.env);
+	try {
+		const wake = schedule.addWake({ dueAt: when.value, note, conversation, setBy: "cli" }, now);
+		return printed({ status: "ok", wake: wakeView(wake, now) });
+	} finally {
+		schedule.close();
+	}
+}
+
+export function runRoutine(args: string[], cli: CliEnv): CliResult {
+	const [action, ...rest] = args;
+	if (action === "add") {
+		const { values, positionals } = parseWithPositionals(rest, { note: { type: "string" }, every: { type: "string" }, cron: { type: "string" }, conversation: { type: "string" } });
+		const [name, ...extra] = positionals;
+		if (name === undefined || extra.length > 0) throw new UsageError("routine add takes one name");
+		const note = required(values.note, "--note");
+		const conversation = laneOption(values.conversation);
+		const every = values.every === undefined ? undefined : everyOf(values.every);
+		if (every !== undefined && !every.ok) throw new UsageError(every.error);
+		const now = Date.now();
+		const schedule = openSchedule(cli.env);
+		try {
+			const set = schedule.setRoutine({ name, note, conversation, ...(every === undefined ? {} : { everyMs: every.value }), ...(values.cron === undefined ? {} : { cron: values.cron }) }, now);
+			if (!set.ok) throw new UsageError(set.error);
+			return printed({ status: "ok", routine: routineView(set.value, now) });
+		} finally {
+			schedule.close();
+		}
+	}
+	if (action === "list") {
+		parse(rest, {});
+		const now = Date.now();
+		const schedule = openSchedule(cli.env);
+		try {
+			return printed({ status: "ok", routines: schedule.listRoutines().map((routine) => routineView(routine, now)) });
+		} finally {
+			schedule.close();
+		}
+	}
+	if (action === "remove") {
+		const { positionals } = parseWithPositionals(rest, {});
+		const [name, ...extra] = positionals;
+		if (name === undefined || extra.length > 0) throw new UsageError("routine remove takes one name");
+		const schedule = openSchedule(cli.env);
+		try {
+			return schedule.removeRoutine(name) ? printed({ status: "ok", removed: name }) : failure(`no routine named ${JSON.stringify(name)}`);
+		} finally {
+			schedule.close();
+		}
+	}
+	throw new UsageError("routine needs add, list or remove");
 }
 
 function settled(outcome: Outcome, key: string, limitMs: number, onDone: (row: SpoolRow) => string, onHeld: (resumeAt: number) => CliResult): CliResult {
@@ -257,8 +353,10 @@ export async function runCli(argv: string[], readStdin: () => Promise<string>, c
 		if (verb === "agent") return await runAgent(rest, cli);
 		if (verb === "login") return await runLogin(rest, cli);
 		if (verb === "submit") return await runSubmit(rest, await readStdin(), cli);
+		if (verb === "wake") return runWake(rest, cli);
+		if (verb === "routine") return runRoutine(rest, cli);
 		if (verb === "status") return runStatus(parse(rest, { json: { type: "boolean" } }).json === true, wdHome(cli.env), cli.env);
-		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd login [--provider <id>] | wd status [--json]");
+		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd wake --note <text> (--at <local time> | --in <duration>) [--conversation owner|ops] | wd routine add <name> --note <text> (--every <duration> | --cron <expr>) [--conversation owner|ops] | wd routine list | wd routine remove <name> | wd login [--provider <id>] | wd status [--json]");
 	} catch (error) {
 		return failure(error instanceof Error ? error.message : String(error));
 	}

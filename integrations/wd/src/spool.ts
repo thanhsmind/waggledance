@@ -80,7 +80,7 @@ function toRow(raw: Raw): SpoolRow {
 
 const WAL_ATTEMPTS = 50;
 
-function enableWal(db: DatabaseSync): void {
+export function enableWal(db: DatabaseSync): void {
 	for (let attempt = 1; ; attempt++) {
 		try {
 			db.exec("PRAGMA journal_mode = WAL");

@@ -3,12 +3,19 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_MODEL, parseEnvFile } from "./config.ts";
 import { type Cause, localTime, type Outage, readOutage } from "./outage.ts";
+import { NEVER, Schedule } from "./schedule.ts";
 
 const FAILED_SHOWN = 5;
 const REASON_CHARS = 160;
 const SECRET_KEYS = ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID", "OPENAI_API_KEY"] as const;
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+export type ScheduleReport = {
+	readonly wakes: number;
+	readonly routines: number;
+	readonly next: { readonly at: number; readonly entry: string } | null;
+};
 
 export type StatusReport = {
 	readonly home: string;
@@ -17,6 +24,7 @@ export type StatusReport = {
 	readonly outage: { readonly cause: Cause; readonly startedAt: number; readonly resumeAt: number | null } | null;
 	readonly logins: readonly { readonly provider: string; readonly type: string; readonly expiresAt: number | null }[];
 	readonly spool: readonly { readonly source: string; readonly status: string; readonly count: number }[];
+	readonly schedule: ScheduleReport;
 	readonly failed: readonly { readonly key: string; readonly reason: string }[];
 	readonly dead: readonly string[];
 };
@@ -78,6 +86,23 @@ function scrub(text: string, secrets: readonly string[]): string {
 	return out.length > REASON_CHARS ? `${out.slice(0, REASON_CHARS)}...` : out;
 }
 
+function scheduleIn(db: DatabaseSync, dbPath: string): ScheduleReport {
+	const tables = db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('wakes', 'routines')").get() as { count: number };
+	if (Number(tables.count) < 2) return { wakes: 0, routines: 0, next: null };
+	const schedule = Schedule.openReadOnly(dbPath);
+	try {
+		const wakes = schedule.listWakes();
+		const routines = schedule.listRoutines();
+		const entries = [
+			...wakes.map((wake) => ({ at: wake.dueAt, entry: `wake ${wake.id}` })),
+			...routines.filter((routine) => routine.nextAt < NEVER).map((routine) => ({ at: routine.nextAt, entry: `routine ${routine.name}` })),
+		].sort((a, b) => a.at - b.at);
+		return { wakes: wakes.length, routines: routines.length, next: entries[0] ?? null };
+	} finally {
+		schedule.close();
+	}
+}
+
 export function buildStatus(home: string, env: Env): StatusReport {
 	const dbPath = join(home, "spool.db");
 	if (!existsSync(dbPath)) throw new Error(`no wd state: ${dbPath} does not exist`);
@@ -96,6 +121,7 @@ export function buildStatus(home: string, env: Env): StatusReport {
 			model: modelInUse(env, file),
 			outage: outage === undefined || outage.closed ? null : { cause: outage.cause, startedAt: outage.startedAt, resumeAt: outage.resumeAt },
 			logins: loginsIn(home),
+			schedule: scheduleIn(db, dbPath),
 			spool: counts.map((row) => ({ source: row.source, status: row.status, count: Number(row.count) })),
 			failed: failed.map((row) => ({ key: row.key, reason: row.result === null ? "no reason recorded" : scrub(row.result, secrets) })),
 			dead: dead.map((row) => row.key),
@@ -127,6 +153,9 @@ export function renderStatus(report: StatusReport, now: number): string {
 	lines.push("spool:");
 	if (report.spool.length === 0) lines.push("  empty");
 	for (const row of report.spool) lines.push(`  ${row.source} ${row.status}: ${row.count}`);
+	const { schedule } = report;
+	lines.push(`schedule: ${schedule.wakes} ${schedule.wakes === 1 ? "wake" : "wakes"}, ${schedule.routines} ${schedule.routines === 1 ? "routine" : "routines"}`);
+	lines.push(schedule.next === null ? "  next: none" : `  next: ${schedule.next.entry} at ${localTime(schedule.next.at, now)}`);
 	if (report.failed.length > 0) {
 		lines.push(`newest failed (up to ${FAILED_SHOWN}):`);
 		for (const row of report.failed) lines.push(`  ${row.key}: ${row.reason}`);
