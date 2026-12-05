@@ -144,12 +144,16 @@ impl Default for IntakeConfig {
 #[serde(default)]
 pub struct UpkeepConfig {
     pub interval_minutes: u64,
+    pub daily_at: Option<String>,
+    pub daily_utc_offset: Option<String>,
 }
 
 impl Default for UpkeepConfig {
     fn default() -> Self {
         Self {
             interval_minutes: 60,
+            daily_at: None,
+            daily_utc_offset: None,
         }
     }
 }
@@ -780,11 +784,20 @@ mod tests {
         assert_eq!(
             on.upkeep,
             Some(UpkeepConfig {
-                interval_minutes: 60
+                interval_minutes: 60,
+                ..Default::default()
             })
         );
         let five: Config = toml::from_str("[upkeep]\ninterval_minutes = 5\n").unwrap();
         assert_eq!(five.upkeep.unwrap().interval_minutes, 5);
+        let daily: Config = toml::from_str(
+            "[upkeep]\ndaily_at = \"01:00\"\ndaily_utc_offset = \"+07:00\"\nfuture = 1\n",
+        )
+        .unwrap();
+        let daily = daily.upkeep.unwrap();
+        assert_eq!(daily.interval_minutes, 60);
+        assert_eq!(daily.daily_at.as_deref(), Some("01:00"));
+        assert_eq!(daily.daily_utc_offset.as_deref(), Some("+07:00"));
     }
 
     #[test]

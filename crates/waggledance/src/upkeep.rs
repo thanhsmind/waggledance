@@ -1,23 +1,37 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use time::format_description::well_known::Rfc3339;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, Time, UtcOffset};
 use tokio::time::{interval_at, MissedTickBehavior};
 use waggledance_core::config::UpkeepConfig;
 use waggledance_core::domain::{Project, UpkeepDispatch, UpkeepTick};
-use waggledance_core::process::{run_with_deadline, RunError};
+use waggledance_core::process::{run_with_deadline, RunError, RunOutput};
 use waggledance_core::{project_settings, Config, Engine};
 
 use crate::intake::{Dispatcher, McpDispatcher};
+use crate::notify::Notifier;
 
 const FIRST_PASS_AFTER: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_CAP: usize = 1024 * 1024;
 const DUE_EXIT: i32 = 10;
 const REASON_CHARS: usize = 200;
+const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_CAP: usize = 8 * 1024 * 1024;
+const DAILY_WINDOW_HOURS: i64 = 24;
+const NAMED_PATHS: usize = 5;
+const DAILY_KINDS: [&str; 2] = ["knowledge", "verify"];
+const UPKEEP_PREFIXES: [&str; 5] = [
+    ".bee/",
+    "docs/knowledge/",
+    ".claude/skills/",
+    ".agents/skills/",
+    ".opencode/skills/",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueItem {
@@ -40,6 +54,7 @@ pub enum KindOutcome {
     SameWindow { run_id: String },
     Running { run_id: String },
     Failed { detail: String },
+    WouldDispatch { request_id: String },
     InvalidKind,
 }
 
@@ -65,6 +80,18 @@ pub struct Report {
 
 pub trait Prober {
     fn probe(&self, root: &Path) -> Probe;
+    fn present_kinds(&self, root: &Path) -> Probe;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changes {
+    NotGit,
+    Error(String),
+    Paths(Vec<String>),
+}
+
+pub trait ChangeProber {
+    fn changes(&self, root: &Path, now: OffsetDateTime) -> Changes;
 }
 
 #[derive(Deserialize)]
@@ -81,55 +108,85 @@ struct DueDocItem {
     invoke: String,
     #[serde(default)]
     due: bool,
+    #[serde(default)]
+    present: bool,
 }
 
 pub struct BeeProber;
 
+fn run_bee(root: &Path) -> Result<RunOutput, Probe> {
+    let bee = root.join(".bee").join("bin").join("bee");
+    if !bee.is_file() {
+        return Err(Probe::NoBee);
+    }
+    let mut cmd = std::process::Command::new(&bee);
+    cmd.args(["upkeep", "due", "--json"]).current_dir(root);
+    match run_with_deadline(&mut cmd, None, PROBE_TIMEOUT, PROBE_CAP) {
+        Ok(out) => Ok(out),
+        Err(RunError::Spawn(e)) => Err(Probe::Skipped(format!("could not run bee: {e}"))),
+        Err(RunError::Timeout(secs)) => {
+            Err(Probe::Skipped(format!("bee timed out after {secs} s")))
+        }
+    }
+}
+
+fn exit_skip(out: &RunOutput) -> Probe {
+    match out.code {
+        Some(code) => Probe::Skipped(format!(
+            "bee exited {code}: {}",
+            out.stderr
+                .trim()
+                .chars()
+                .take(REASON_CHARS)
+                .collect::<String>()
+        )),
+        None => Probe::Skipped("bee was killed by a signal".into()),
+    }
+}
+
+fn items_where(out: &RunOutput, keep: fn(&DueDocItem) -> bool) -> Probe {
+    match serde_json::from_slice::<DueDoc>(&out.stdout) {
+        Ok(doc) => {
+            let items: Vec<DueItem> = doc
+                .items
+                .into_iter()
+                .filter(|i| keep(i) && !i.invoke.trim().is_empty())
+                .map(|i| DueItem {
+                    kind: i.kind,
+                    invoke: i.invoke,
+                })
+                .collect();
+            if items.is_empty() {
+                Probe::NothingDue
+            } else {
+                Probe::Due(items)
+            }
+        }
+        Err(e) => Probe::Skipped(format!("bee printed unparseable JSON: {e}")),
+    }
+}
+
 impl Prober for BeeProber {
     fn probe(&self, root: &Path) -> Probe {
-        let bee = root.join(".bee").join("bin").join("bee");
-        if !bee.is_file() {
-            return Probe::NoBee;
-        }
-        let mut cmd = std::process::Command::new(&bee);
-        cmd.args(["upkeep", "due", "--json"]).current_dir(root);
-        let out = match run_with_deadline(&mut cmd, None, PROBE_TIMEOUT, PROBE_CAP) {
+        let out = match run_bee(root) {
             Ok(out) => out,
-            Err(RunError::Spawn(e)) => return Probe::Skipped(format!("could not run bee: {e}")),
-            Err(RunError::Timeout(secs)) => {
-                return Probe::Skipped(format!("bee timed out after {secs} s"))
-            }
+            Err(probe) => return probe,
         };
         match out.code {
             Some(0) => Probe::NothingDue,
-            Some(DUE_EXIT) => match serde_json::from_slice::<DueDoc>(&out.stdout) {
-                Ok(doc) => {
-                    let items: Vec<DueItem> = doc
-                        .items
-                        .into_iter()
-                        .filter(|i| i.due && !i.invoke.trim().is_empty())
-                        .map(|i| DueItem {
-                            kind: i.kind,
-                            invoke: i.invoke,
-                        })
-                        .collect();
-                    if items.is_empty() {
-                        Probe::NothingDue
-                    } else {
-                        Probe::Due(items)
-                    }
-                }
-                Err(e) => Probe::Skipped(format!("bee printed unparseable JSON: {e}")),
-            },
-            Some(code) => Probe::Skipped(format!(
-                "bee exited {code}: {}",
-                out.stderr
-                    .trim()
-                    .chars()
-                    .take(REASON_CHARS)
-                    .collect::<String>()
-            )),
-            None => Probe::Skipped("bee was killed by a signal".into()),
+            Some(DUE_EXIT) => items_where(&out, |i| i.due),
+            _ => exit_skip(&out),
+        }
+    }
+
+    fn present_kinds(&self, root: &Path) -> Probe {
+        let out = match run_bee(root) {
+            Ok(out) => out,
+            Err(probe) => return probe,
+        };
+        match out.code {
+            Some(0) | Some(DUE_EXIT) => items_where(&out, |i| i.present),
+            _ => exit_skip(&out),
         }
     }
 }
@@ -186,15 +243,25 @@ fn still_running(engine: &Engine, run_id: &str) -> bool {
     )
 }
 
+struct Stamp<'a> {
+    window: &'a str,
+    at: &'a str,
+    dry_run: bool,
+}
+
 fn dispatch_kind(
     engine: &Engine,
     dispatcher: &dyn Dispatcher,
     project: &str,
     item: &DueItem,
-    window: &str,
-    at: &str,
+    stamp: &Stamp,
     previous: Option<&UpkeepDispatch>,
 ) -> KindOutcome {
+    let Stamp {
+        window,
+        at,
+        dry_run,
+    } = *stamp;
     if !valid_kind(&item.kind) {
         return KindOutcome::InvalidKind;
     }
@@ -210,6 +277,9 @@ fn dispatch_kind(
                 run_id: prev.run_id.clone(),
             };
         }
+    }
+    if dry_run {
+        return KindOutcome::WouldDispatch { request_id };
     }
     match dispatcher.dispatch(project, &item.invoke, &request_id) {
         Ok(run_id) => {
@@ -254,6 +324,10 @@ fn summarize(kinds: &[KindReport]) -> (String, String) {
     let dispatched = of(|r| matches!(r, KindOutcome::Dispatched { .. }));
     if !dispatched.is_empty() {
         return ("dispatched".into(), dispatched.join(", "));
+    }
+    let would = of(|r| matches!(r, KindOutcome::WouldDispatch { .. }));
+    if !would.is_empty() {
+        return ("would-dispatch".into(), would.join(", "));
     }
     let waiting = of(|r| {
         matches!(
@@ -302,8 +376,11 @@ fn tick_project(
                         dispatcher,
                         &project.id,
                         item,
-                        window,
-                        at,
+                        &Stamp {
+                            window,
+                            at,
+                            dry_run: false,
+                        },
                         dispatches
                             .iter()
                             .find(|d| d.project_id == project.id && d.kind == item.kind),
@@ -313,6 +390,18 @@ fn tick_project(
             let (outcome, detail) = summarize(&kinds);
             report(&outcome, detail, kinds)
         }
+    }
+}
+
+fn record_tick(engine: &Engine, project: &str, at: &str, outcome: &str, detail: &str) {
+    let recorded = engine.upsert_upkeep_tick(&UpkeepTick {
+        project_id: project.to_string(),
+        ticked_at: at.to_string(),
+        outcome: outcome.to_string(),
+        detail: detail.to_string(),
+    });
+    if let Err(e) = recorded {
+        tracing::warn!("upkeep: {project} tick not recorded: {e}");
     }
 }
 
@@ -336,15 +425,7 @@ pub fn pass(
             &at,
             &dispatches,
         );
-        let recorded = engine.upsert_upkeep_tick(&UpkeepTick {
-            project_id: project.id.clone(),
-            ticked_at: at.clone(),
-            outcome: done.outcome.clone(),
-            detail: done.detail.clone(),
-        });
-        if let Err(e) = recorded {
-            tracing::warn!("upkeep: {} tick not recorded: {e}", project.id);
-        }
+        record_tick(engine, &project.id, &at, &done.outcome, &done.detail);
         report.projects.push(done);
     }
     Ok(report)
@@ -385,6 +466,530 @@ pub async fn run(engine: Arc<Engine>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailySchedule {
+    pub hour: u8,
+    pub minute: u8,
+    pub offset: UtcOffset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Daily {
+    Off,
+    On(DailySchedule),
+    Invalid(String),
+}
+
+fn two_digits(text: &str) -> Option<u8> {
+    if text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit()) {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn parse_clock(text: &str) -> Result<(u8, u8), String> {
+    let bad = || format!("daily_at {text:?} is not HH:MM");
+    let (h, m) = text.trim().split_once(':').ok_or_else(bad)?;
+    match (two_digits(h), two_digits(m)) {
+        (Some(h), Some(m)) if h < 24 && m < 60 => Ok((h, m)),
+        _ => Err(bad()),
+    }
+}
+
+fn parse_offset(text: &str) -> Result<UtcOffset, String> {
+    let bad = || format!("daily_utc_offset {text:?} is not +HH:MM");
+    let text = text.trim();
+    let sign: i8 = match text.chars().next() {
+        Some('+') => 1,
+        Some('-') => -1,
+        _ => return Err(bad()),
+    };
+    let (h, m) = text[1..].split_once(':').ok_or_else(bad)?;
+    let (h, m) = match (two_digits(h), two_digits(m)) {
+        (Some(h), Some(m)) if m < 60 => (h as i8, m as i8),
+        _ => return Err(bad()),
+    };
+    UtcOffset::from_hms(sign * h, sign * m, 0).map_err(|_| bad())
+}
+
+fn configured_offset(cfg: &Config) -> Result<UtcOffset, String> {
+    match cfg
+        .upkeep
+        .as_ref()
+        .and_then(|u| u.daily_utc_offset.as_deref())
+    {
+        Some(text) => parse_offset(text),
+        None => Ok(UtcOffset::UTC),
+    }
+}
+
+pub fn daily(cfg: &Config) -> Daily {
+    let Some(at) = cfg.upkeep.as_ref().and_then(|u| u.daily_at.as_deref()) else {
+        return Daily::Off;
+    };
+    match (parse_clock(at), configured_offset(cfg)) {
+        (Ok((hour, minute)), Ok(offset)) => Daily::On(DailySchedule {
+            hour,
+            minute,
+            offset,
+        }),
+        (Err(why), _) | (_, Err(why)) => Daily::Invalid(why),
+    }
+}
+
+pub fn manual_schedule(cfg: &Config) -> Result<DailySchedule, String> {
+    let offset = configured_offset(cfg)?;
+    Ok(match daily(cfg) {
+        Daily::On(schedule) => schedule,
+        _ => DailySchedule {
+            hour: 0,
+            minute: 0,
+            offset,
+        },
+    })
+}
+
+pub fn next_daily(now: OffsetDateTime, schedule: &DailySchedule) -> OffsetDateTime {
+    let local = now.to_offset(schedule.offset);
+    let at = Time::from_hms(schedule.hour, schedule.minute, 0).unwrap_or(Time::MIDNIGHT);
+    let today = local.replace_time(at);
+    if today > local {
+        today
+    } else {
+        today + time::Duration::days(1)
+    }
+}
+
+fn offset_text(offset: UtcOffset) -> String {
+    format!(
+        "{}{:02}:{:02}",
+        if offset.is_negative() { '-' } else { '+' },
+        offset.whole_hours().abs(),
+        offset.minutes_past_hour().abs()
+    )
+}
+
+fn day_in(offset: UtcOffset, now: OffsetDateTime) -> String {
+    let local = now.to_offset(offset);
+    format!(
+        "{:04}{:02}{:02}",
+        local.year(),
+        u8::from(local.month()),
+        local.day()
+    )
+}
+
+pub fn is_upkeep_path(path: &str) -> bool {
+    UPKEEP_PREFIXES
+        .iter()
+        .any(|p| path.starts_with(p) || (path.ends_with('/') && p.starts_with(path)))
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<RunOutput, String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["-c", "core.quotepath=off"])
+        .args(args)
+        .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    match run_with_deadline(&mut cmd, None, GIT_TIMEOUT, GIT_CAP) {
+        Ok(out) if out.truncated => Err("git output was too large".into()),
+        Ok(out) => Ok(out),
+        Err(RunError::Spawn(e)) => Err(format!("could not run git: {e}")),
+        Err(RunError::Timeout(secs)) => Err(format!("git timed out after {secs} s")),
+    }
+}
+
+fn git_failure(out: &RunOutput) -> String {
+    out.stderr
+        .trim()
+        .chars()
+        .take(REASON_CHARS)
+        .collect::<String>()
+}
+
+fn status_entries(stdout: &[u8]) -> Vec<(String, bool)> {
+    let text = String::from_utf8_lossy(stdout);
+    let mut entries = text.split('\0').filter(|e| !e.is_empty());
+    let mut found = Vec::new();
+    while let Some(entry) = entries.next() {
+        let (Some(xy), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        if xy.contains('R') || xy.contains('C') {
+            entries.next();
+        }
+        found.push((path.to_string(), xy.contains('D')));
+    }
+    found
+}
+
+fn touched_since(path: &Path, since: SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t >= since)
+}
+
+pub struct GitChangeProber;
+
+impl GitChangeProber {
+    fn probe(&self, root: &Path, now: OffsetDateTime) -> Result<Changes, String> {
+        let top = git(
+            root,
+            &["rev-parse", "--is-inside-work-tree", "--show-toplevel"],
+        )?;
+        let top_text = String::from_utf8_lossy(&top.stdout).into_owned();
+        let mut lines = top_text.lines();
+        if !top.ok {
+            let why = git_failure(&top);
+            return if why.contains("not a git repository") {
+                Ok(Changes::NotGit)
+            } else {
+                Err(why)
+            };
+        }
+        let (Some("true"), Some(toplevel)) = (lines.next(), lines.next()) else {
+            return Ok(Changes::NotGit);
+        };
+        let since = now - time::Duration::hours(DAILY_WINDOW_HOURS);
+        let since_arg = format!("--since=@{}", since.unix_timestamp());
+        let log = git(
+            root,
+            &["log", "--no-merges", &since_arg, "--format=", "--name-only"],
+        )?;
+        let mut paths: BTreeSet<String> = BTreeSet::new();
+        if log.ok {
+            paths.extend(
+                String::from_utf8_lossy(&log.stdout)
+                    .lines()
+                    .filter(|l| !l.is_empty() && !is_upkeep_path(l))
+                    .map(str::to_string),
+            );
+        } else if !git_failure(&log).contains("does not have any commits") {
+            return Err(git_failure(&log));
+        }
+        let status = git(
+            root,
+            &["status", "--porcelain", "-z", "--untracked-files=normal"],
+        )?;
+        if !status.ok {
+            return Err(git_failure(&status));
+        }
+        let since_time = SystemTime::from(since);
+        let base = Path::new(toplevel);
+        for (path, deleted) in status_entries(&status.stdout) {
+            if is_upkeep_path(&path) {
+                continue;
+            }
+            let full = base.join(&path);
+            let probe_path = if deleted {
+                full.parent().unwrap_or(base).to_path_buf()
+            } else {
+                full
+            };
+            if touched_since(&probe_path, since_time) {
+                paths.insert(path);
+            }
+        }
+        Ok(Changes::Paths(paths.into_iter().collect()))
+    }
+}
+
+impl ChangeProber for GitChangeProber {
+    fn changes(&self, root: &Path, now: OffsetDateTime) -> Changes {
+        self.probe(root, now).unwrap_or_else(Changes::Error)
+    }
+}
+
+fn daily_task(invoke: &str, paths: &[String], since: &str) -> String {
+    let named = paths
+        .iter()
+        .take(NAMED_PATHS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = paths.len().saturating_sub(NAMED_PATHS);
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(
+        "{invoke}\n\nThis is the daily upkeep run: {} source path(s) changed since {since} ({named}{more}). Run the full pass even when `bee upkeep due` says nothing is due.",
+        paths.len()
+    )
+}
+
+struct DailyRun<'a> {
+    engine: &'a Engine,
+    prober: &'a dyn Prober,
+    changes: &'a dyn ChangeProber,
+    dispatcher: &'a dyn Dispatcher,
+    now: OffsetDateTime,
+    since: String,
+    day: String,
+    at: String,
+    dry_run: bool,
+}
+
+fn daily_project(
+    run: &DailyRun,
+    project: &Project,
+    dispatches: &[UpkeepDispatch],
+) -> ProjectReport {
+    let report = |outcome: &str, detail: String, kinds: Vec<KindReport>| ProjectReport {
+        project: project.id.clone(),
+        outcome: outcome.into(),
+        detail,
+        kinds,
+    };
+    let skipped = |why: String| report("skipped", why, Vec::new());
+    if let Some(why) = opt_out(&project.root_path) {
+        return report("opted-out", why, Vec::new());
+    }
+    let paths = match run.changes.changes(&project.root_path, run.now) {
+        Changes::NotGit => return skipped("not a git repository".into()),
+        Changes::Error(why) => return skipped(format!("git error: {why}")),
+        Changes::Paths(paths) if paths.is_empty() => {
+            return report("unchanged", String::new(), Vec::new())
+        }
+        Changes::Paths(paths) => paths,
+    };
+    let items = match run.prober.present_kinds(&project.root_path) {
+        Probe::NoBee => return report("no-bee", String::new(), Vec::new()),
+        Probe::Skipped(why) => return skipped(format!("bee error: {why}")),
+        Probe::NothingDue => return skipped("no upkeep kind present".into()),
+        Probe::Due(items) => items,
+    };
+    let (items, ignored): (Vec<DueItem>, Vec<DueItem>) = items
+        .into_iter()
+        .partition(|item| DAILY_KINDS.contains(&item.kind.as_str()));
+    let ignored = if ignored.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<&str> = ignored.iter().map(|item| item.kind.as_str()).collect();
+        format!("not run daily: {}", names.join(", "))
+    };
+    let with_ignored = |detail: String| match (detail.is_empty(), ignored.is_empty()) {
+        (_, true) => detail,
+        (true, false) => ignored.clone(),
+        (false, false) => format!("{detail}; {ignored}"),
+    };
+    if items.is_empty() {
+        return skipped(with_ignored("no knowledge or verify upkeep present".into()));
+    }
+    let kinds: Vec<KindReport> = items
+        .iter()
+        .map(|item| KindReport {
+            kind: item.kind.clone(),
+            result: dispatch_kind(
+                run.engine,
+                run.dispatcher,
+                &project.id,
+                &DueItem {
+                    kind: item.kind.clone(),
+                    invoke: daily_task(&item.invoke, &paths, &run.since),
+                },
+                &Stamp {
+                    window: &run.day,
+                    at: &run.at,
+                    dry_run: run.dry_run,
+                },
+                dispatches
+                    .iter()
+                    .find(|d| d.project_id == project.id && d.kind == item.kind),
+            ),
+        })
+        .collect();
+    match summarize(&kinds) {
+        (outcome, _) if outcome == "nothing-due" => {
+            let mut done = skipped(with_ignored("no valid upkeep kind".into()));
+            done.kinds = kinds;
+            done
+        }
+        (outcome, detail) => report(&outcome, with_ignored(detail), kinds),
+    }
+}
+
+pub fn daily_pass(
+    engine: &Engine,
+    prober: &dyn Prober,
+    changes: &dyn ChangeProber,
+    dispatcher: &dyn Dispatcher,
+    now: OffsetDateTime,
+    schedule: &DailySchedule,
+    dry_run: bool,
+) -> Result<Report> {
+    let since = (now - time::Duration::hours(DAILY_WINDOW_HOURS)).to_offset(schedule.offset);
+    let run = DailyRun {
+        engine,
+        prober,
+        changes,
+        dispatcher,
+        now,
+        since: since.format(&Rfc3339)?,
+        day: format!("daily-{}", day_in(schedule.offset, now)),
+        at: now.format(&Rfc3339)?,
+        dry_run,
+    };
+    let mut report = Report::default();
+    for project in engine.list_projects()? {
+        let dispatches = engine.list_upkeep_dispatches().unwrap_or_default();
+        let done = daily_project(&run, &project, &dispatches);
+        if !dry_run {
+            record_tick(
+                engine,
+                &project.id,
+                &run.at,
+                &done.outcome,
+                &format!("daily: {}", done.detail),
+            );
+        }
+        report.projects.push(done);
+    }
+    Ok(report)
+}
+
+pub fn run_daily_pass(
+    engine: &Engine,
+    now: OffsetDateTime,
+    schedule: &DailySchedule,
+    dry_run: bool,
+) -> Result<Report> {
+    daily_pass(
+        engine,
+        &BeeProber,
+        &GitChangeProber,
+        &McpDispatcher { engine },
+        now,
+        schedule,
+        dry_run,
+    )
+}
+
+pub fn daily_summary(report: &Report) -> (String, Option<String>) {
+    const ORDER: [&str; 7] = [
+        "dispatched",
+        "running",
+        "failed",
+        "skipped",
+        "no-bee",
+        "unchanged",
+        "opted-out",
+    ];
+    let of = |outcome: &str| -> Vec<&ProjectReport> {
+        report
+            .projects
+            .iter()
+            .filter(|p| p.outcome == outcome)
+            .collect()
+    };
+    let counts: Vec<String> = ORDER
+        .iter()
+        .filter(|o| !of(o).is_empty())
+        .map(|o| format!("{} {o}", of(o).len()))
+        .collect();
+    let line = format!(
+        "daily upkeep: {} projects, {}",
+        report.projects.len(),
+        if counts.is_empty() {
+            "none".to_string()
+        } else {
+            counts.join(", ")
+        }
+    );
+    let groups: Vec<String> = ORDER[..5]
+        .iter()
+        .filter(|o| !of(o).is_empty())
+        .map(|o| {
+            let items: Vec<String> = of(o)
+                .iter()
+                .map(|p| {
+                    if p.detail.is_empty() {
+                        p.project.clone()
+                    } else {
+                        format!("{} ({})", p.project, p.detail)
+                    }
+                })
+                .collect();
+            format!("{o}: {}", items.join("; "))
+        })
+        .collect();
+    let message = (!groups.is_empty()).then(|| format!("{line}\n{}", groups.join("\n")));
+    (line, message)
+}
+
+pub async fn run_daily(engine: Arc<Engine>, notifier: Arc<dyn Notifier>) {
+    let Daily::On(schedule) = daily(&engine.config) else {
+        return;
+    };
+    loop {
+        let now = OffsetDateTime::now_utc();
+        let next = next_daily(now, &schedule);
+        tokio::time::sleep((next - now).unsigned_abs()).await;
+        let at = OffsetDateTime::now_utc().max(next);
+        let e = engine.clone();
+        match tokio::task::spawn_blocking(move || run_daily_pass(&e, at, &schedule, false)).await {
+            Ok(Ok(report)) => {
+                let (line, message) = daily_summary(&report);
+                tracing::info!("{line}");
+                if let Some(message) = message {
+                    if let Err(e) = notifier.send("upkeep", &message).await {
+                        tracing::warn!("daily upkeep notice not sent: {e}");
+                    }
+                }
+            }
+            Ok(Err(e)) => tracing::warn!("daily upkeep pass failed: {e}"),
+            Err(e) => tracing::warn!("daily upkeep pass task failed: {e}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum DailyStatus {
+    Off,
+    On {
+        at: String,
+        utc_offset: String,
+        next_utc: String,
+        next_local: String,
+    },
+    Invalid {
+        reason: String,
+    },
+}
+
+pub fn daily_status(cfg: &Config, now: OffsetDateTime) -> DailyStatus {
+    match daily(cfg) {
+        Daily::Off => DailyStatus::Off,
+        Daily::Invalid(reason) => DailyStatus::Invalid { reason },
+        Daily::On(schedule) => {
+            let next = next_daily(now, &schedule);
+            let rfc = |t: OffsetDateTime| t.format(&Rfc3339).unwrap_or_default();
+            DailyStatus::On {
+                at: format!("{:02}:{:02}", schedule.hour, schedule.minute),
+                utc_offset: offset_text(schedule.offset),
+                next_utc: rfc(next.to_offset(UtcOffset::UTC)),
+                next_local: rfc(next),
+            }
+        }
+    }
+}
+
+fn daily_line(status: &DailyStatus) -> String {
+    match status {
+        DailyStatus::Off => "daily: off".into(),
+        DailyStatus::Invalid { reason } => format!("daily: invalid {reason}"),
+        DailyStatus::On {
+            at,
+            utc_offset,
+            next_utc,
+            next_local,
+        } => format!("daily: on at {at} {utc_offset}, next {next_utc} ({next_local})"),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DispatchView {
     pub kind: String,
@@ -407,6 +1012,7 @@ pub struct ProjectView {
 pub struct Status {
     pub enabled: bool,
     pub interval_minutes: Option<u64>,
+    pub daily: DailyStatus,
     pub last_tick: Option<String>,
     pub projects: Vec<ProjectView>,
 }
@@ -451,6 +1057,7 @@ pub fn status(engine: &Engine) -> Result<Status> {
             .as_ref()
             .filter(|_| enabled(&engine.config))
             .map(|u| u.interval_minutes),
+        daily: daily_status(&engine.config, OffsetDateTime::now_utc()),
         last_tick: ticks.iter().map(|t| t.ticked_at.clone()).max(),
         projects,
     })
@@ -461,6 +1068,7 @@ pub fn status_lines(status: &Status) -> Vec<String> {
         Some(m) => format!("upkeep: on, every {m} min"),
         None => "upkeep: off".to_string(),
     }];
+    lines.push(daily_line(&status.daily));
     lines.push(format!(
         "  last tick: {}",
         status.last_tick.as_deref().unwrap_or("never")
@@ -499,6 +1107,10 @@ mod tests {
 
     impl Prober for Canned {
         fn probe(&self, _root: &Path) -> Probe {
+            self.0.clone()
+        }
+
+        fn present_kinds(&self, _root: &Path) -> Probe {
             self.0.clone()
         }
     }
@@ -891,8 +1503,830 @@ mod tests {
         assert_eq!(every(&config), Duration::from_secs(3600));
         config.upkeep = Some(UpkeepConfig {
             interval_minutes: 0,
+            ..Default::default()
         });
         assert!(!enabled(&config));
+    }
+
+    fn schedule(hour: u8, minute: u8, offset: &str) -> DailySchedule {
+        DailySchedule {
+            hour,
+            minute,
+            offset: parse_offset(offset).unwrap(),
+        }
+    }
+
+    #[test]
+    fn next_daily_is_the_next_occurrence_strictly_after_now() {
+        let vn = schedule(1, 0, "+07:00");
+        for (now, next) in [
+            ("2026-12-05T17:59:59Z", "2026-12-06T01:00:00+07:00"),
+            ("2026-12-05T18:00:00Z", "2026-12-07T01:00:00+07:00"),
+            ("2026-12-05T18:00:01Z", "2026-12-07T01:00:00+07:00"),
+            ("2026-12-06T10:00:00Z", "2026-12-07T01:00:00+07:00"),
+            ("2026-12-31T10:00:00Z", "2027-01-01T01:00:00+07:00"),
+        ] {
+            assert_eq!(next_daily(at(now), &vn), at(next), "{now}");
+        }
+        let west = schedule(23, 30, "-05:00");
+        assert_eq!(
+            next_daily(at("2026-12-06T04:29:00Z"), &west),
+            at("2026-12-05T23:30:00-05:00")
+        );
+        let utc = schedule(0, 0, "+00:00");
+        assert_eq!(
+            next_daily(at("2026-12-06T00:00:00Z"), &utc),
+            at("2026-12-07T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn upkeep_owned_paths_are_not_source_changes() {
+        for path in [
+            ".bee/state.json",
+            "docs/knowledge/areas/a.md",
+            ".claude/skills/x/SKILL.md",
+            ".agents/skills/x/SKILL.md",
+            ".opencode/skills/x/SKILL.md",
+            ".claude/",
+        ] {
+            assert!(is_upkeep_path(path), "{path}");
+        }
+        for path in [
+            "src/main.rs",
+            "docs/usage.md",
+            "docs/history/f/CONTEXT.md",
+            ".claude/settings.json",
+            "crates/x/.bee/y",
+        ] {
+            assert!(!is_upkeep_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn status_entries_follow_renames_and_flag_deletions() {
+        let raw = b" M src/a.rs\0R  new.rs\0old.rs\0 D gone.rs\0?? fresh/\0";
+        assert_eq!(
+            status_entries(raw),
+            vec![
+                ("src/a.rs".to_string(), false),
+                ("new.rs".to_string(), false),
+                ("gone.rs".to_string(), true),
+                ("fresh/".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_daily_schedule_parses_once_and_an_unparseable_value_turns_it_off() {
+        let with = |at: Option<&str>, offset: Option<&str>| {
+            daily(&Config {
+                upkeep: Some(UpkeepConfig {
+                    daily_at: at.map(str::to_string),
+                    daily_utc_offset: offset.map(str::to_string),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        assert_eq!(daily(&Config::default()), Daily::Off);
+        assert_eq!(with(None, Some("+07:00")), Daily::Off);
+        assert_eq!(
+            with(Some("01:00"), None),
+            Daily::On(schedule(1, 0, "+00:00"))
+        );
+        assert_eq!(
+            with(Some("01:00"), Some("+07:00")),
+            Daily::On(schedule(1, 0, "+07:00"))
+        );
+        for (at, offset) in [
+            (Some("1:00"), None),
+            (Some("24:00"), None),
+            (Some("01:60"), None),
+            (Some("0100"), None),
+            (Some("01:00"), Some("07:00")),
+            (Some("01:00"), Some("+7:00")),
+            (Some("01:00"), Some("+99:00")),
+        ] {
+            assert!(
+                matches!(with(at, offset), Daily::Invalid(_)),
+                "{at:?} {offset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_shows_the_daily_schedule_the_next_run_and_the_invalid_reason() {
+        let mut config = Config::default();
+        let now = at("2026-12-06T10:00:00Z");
+        assert_eq!(daily_line(&daily_status(&config, now)), "daily: off");
+        config.upkeep = Some(UpkeepConfig {
+            daily_at: Some("01:00".into()),
+            daily_utc_offset: Some("+07:00".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            daily_line(&daily_status(&config, now)),
+            "daily: on at 01:00 +07:00, next 2026-12-06T18:00:00Z (2026-12-07T01:00:00+07:00)"
+        );
+        config.upkeep = Some(UpkeepConfig {
+            daily_at: Some("soon".into()),
+            ..Default::default()
+        });
+        let status = daily_status(&config, now);
+        assert!(daily_line(&status).starts_with("daily: invalid "));
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["state"], "invalid");
+    }
+
+    struct Changed(Changes);
+
+    impl ChangeProber for Changed {
+        fn changes(&self, _root: &Path, _now: OffsetDateTime) -> Changes {
+            self.0.clone()
+        }
+    }
+
+    fn paths() -> Changes {
+        Changes::Paths(vec!["src/a.rs".into(), "src/b.rs".into()])
+    }
+
+    fn daily_run(
+        engine: &Engine,
+        probe: Probe,
+        changes: Changes,
+        dispatcher: &Recording,
+        now: &str,
+        dry_run: bool,
+    ) -> Report {
+        daily_pass(
+            engine,
+            &Canned(probe),
+            &Changed(changes),
+            dispatcher,
+            at(now),
+            &schedule(1, 0, "+07:00"),
+            dry_run,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_changed_project_is_dispatched_with_the_daily_request_id_and_task() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let report = daily_run(
+            &engine,
+            due("knowledge"),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        let calls = dispatcher.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].2,
+            format!("upkeep-{project}-knowledge-daily-20261206")
+        );
+        assert!(
+            calls[0].1.starts_with("run the knowledge\n\n"),
+            "{}",
+            calls[0].1
+        );
+        assert!(calls[0].1.contains("2 source path(s)"), "{}", calls[0].1);
+        assert!(calls[0].1.contains("src/a.rs, src/b.rs"), "{}", calls[0].1);
+        assert!(
+            calls[0].1.contains("2026-12-05T01:00:00+07:00"),
+            "{}",
+            calls[0].1
+        );
+        assert_eq!(report.projects[0].outcome, "dispatched");
+        let ticks = engine.list_upkeep_ticks().unwrap();
+        assert_eq!(ticks[0].outcome, "dispatched");
+        assert_eq!(ticks[0].detail, "daily: knowledge");
+    }
+
+    #[test]
+    fn more_than_five_changed_paths_name_five_and_count_the_rest() {
+        let many: Vec<String> = (0..8).map(|i| format!("f{i}.rs")).collect();
+        let task = daily_task("go", &many, "then");
+        assert!(task.contains("8 source path(s)"), "{task}");
+        assert!(task.contains("f4.rs and 3 more"), "{task}");
+        assert!(!task.contains("f5.rs"), "{task}");
+    }
+
+    #[test]
+    fn a_second_pass_the_same_local_day_dispatches_nothing() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        daily_run(
+            &engine,
+            due("knowledge"),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        put_run(&engine, "run-1", &project, "done");
+        let again = daily_run(
+            &engine,
+            due("knowledge"),
+            paths(),
+            &dispatcher,
+            "2026-12-06T10:00:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 1);
+        assert_eq!(again.projects[0].outcome, "running");
+        daily_run(
+            &engine,
+            due("knowledge"),
+            paths(),
+            &dispatcher,
+            "2026-12-06T18:00:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_daily_run_over_an_open_hourly_dispatch_waits() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        pass(
+            &engine,
+            &Canned(due("knowledge")),
+            &dispatcher,
+            at("2026-12-05T17:05:00Z"),
+        )
+        .unwrap();
+        put_run(&engine, "run-1", &project, "working");
+        let report = daily_run(
+            &engine,
+            due("knowledge"),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 1);
+        assert_eq!(report.projects[0].outcome, "running");
+    }
+
+    #[test]
+    fn an_unchanged_project_is_never_probed_or_dispatched() {
+        let (engine, _project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let report = daily_run(
+            &engine,
+            Probe::Skipped("must not be asked".into()),
+            Changes::Paths(Vec::new()),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        assert!(dispatcher.calls.borrow().is_empty());
+        assert_eq!(report.projects[0].outcome, "unchanged");
+        assert_eq!(engine.list_upkeep_ticks().unwrap()[0].detail, "daily: ");
+    }
+
+    #[test]
+    fn daily_outcomes_name_why_a_project_was_skipped_or_has_no_bee() {
+        let cases = [
+            (
+                Probe::NothingDue,
+                Changes::NotGit,
+                "skipped",
+                "not a git repository",
+            ),
+            (
+                Probe::NothingDue,
+                Changes::Error("boom".into()),
+                "skipped",
+                "git error: boom",
+            ),
+            (
+                Probe::Skipped("bee exited 2: x".into()),
+                paths(),
+                "skipped",
+                "bee error: bee exited 2: x",
+            ),
+            (
+                Probe::NothingDue,
+                paths(),
+                "skipped",
+                "no upkeep kind present",
+            ),
+            (Probe::NoBee, paths(), "no-bee", ""),
+        ];
+        for (probe, changes, outcome, detail) in cases {
+            let (engine, _project, _dir) = engine();
+            let dispatcher = Recording::default();
+            let report = daily_run(
+                &engine,
+                probe,
+                changes,
+                &dispatcher,
+                "2026-12-05T18:00:00Z",
+                false,
+            );
+            assert!(dispatcher.calls.borrow().is_empty());
+            assert_eq!(report.projects[0].outcome, outcome);
+            assert_eq!(report.projects[0].detail, detail);
+        }
+    }
+
+    #[test]
+    fn the_daily_pass_dispatches_only_knowledge_and_verify_and_names_the_rest() {
+        let (engine, _project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let item = |kind: &str| DueItem {
+            kind: kind.into(),
+            invoke: format!("run the {kind}"),
+        };
+        let report = daily_run(
+            &engine,
+            Probe::Due(vec![item("knowledge"), item("verify"), item("fix-at")]),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+        assert!(dispatcher
+            .calls
+            .borrow()
+            .iter()
+            .all(|call| !call.1.contains("fix-at")));
+        assert_eq!(report.projects[0].outcome, "dispatched");
+        assert_eq!(
+            report.projects[0].detail,
+            "knowledge, verify; not run daily: fix-at"
+        );
+        let only_other = daily_run(
+            &engine,
+            Probe::Due(vec![item("fix-at")]),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+        assert_eq!(only_other.projects[0].outcome, "skipped");
+        assert_eq!(
+            only_other.projects[0].detail,
+            "no knowledge or verify upkeep present; not run daily: fix-at"
+        );
+    }
+
+    #[test]
+    fn a_project_with_only_fix_at_present_dispatches_nothing_live_or_dry() {
+        for dry_run in [false, true] {
+            let (engine, _project, _dir) = engine();
+            let dispatcher = Recording::default();
+            let report = daily_run(
+                &engine,
+                due("fix-at"),
+                paths(),
+                &dispatcher,
+                "2026-12-05T18:00:00Z",
+                dry_run,
+            );
+            assert!(dispatcher.calls.borrow().is_empty());
+            assert!(engine.list_upkeep_dispatches().unwrap().is_empty());
+            let project = &report.projects[0];
+            assert_eq!(project.outcome, "skipped");
+            assert!(project.kinds.is_empty());
+            assert!(
+                project.detail.contains("not run daily: fix-at"),
+                "{}",
+                project.detail
+            );
+            if !dry_run {
+                let ticks = engine.list_upkeep_ticks().unwrap();
+                assert_eq!(ticks[0].outcome, "skipped");
+                assert!(ticks[0].detail.contains("fix-at"), "{}", ticks[0].detail);
+            }
+        }
+    }
+
+    #[test]
+    fn an_opted_out_project_is_not_looked_at_in_the_daily_pass() {
+        let (engine, _project, dir) = engine();
+        std::fs::write(dir.path().join(".waggledance.toml"), "upkeep = false\n").unwrap();
+        let dispatcher = Recording::default();
+        let report = daily_run(
+            &engine,
+            due("knowledge"),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            false,
+        );
+        assert!(dispatcher.calls.borrow().is_empty());
+        assert_eq!(report.projects[0].outcome, "opted-out");
+    }
+
+    #[test]
+    fn a_dry_run_dispatches_nothing_and_writes_no_record() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let report = daily_run(
+            &engine,
+            due("knowledge"),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:00:00Z",
+            true,
+        );
+        assert!(dispatcher.calls.borrow().is_empty());
+        assert!(engine.list_upkeep_dispatches().unwrap().is_empty());
+        assert!(engine.list_upkeep_ticks().unwrap().is_empty());
+        assert_eq!(report.projects[0].outcome, "would-dispatch");
+        assert_eq!(
+            report.projects[0].kinds[0].result,
+            KindOutcome::WouldDispatch {
+                request_id: format!("upkeep-{project}-knowledge-daily-20261206")
+            }
+        );
+    }
+
+    #[test]
+    fn the_summary_lists_what_happened_and_stays_silent_when_nothing_did() {
+        let row = |project: &str, outcome: &str, detail: &str| ProjectReport {
+            project: project.into(),
+            outcome: outcome.into(),
+            detail: detail.into(),
+            kinds: Vec::new(),
+        };
+        let quiet = Report {
+            projects: vec![row("a", "unchanged", ""), row("b", "opted-out", "off")],
+        };
+        let (line, message) = daily_summary(&quiet);
+        assert_eq!(line, "daily upkeep: 2 projects, 1 unchanged, 1 opted-out");
+        assert_eq!(message, None);
+        let busy = Report {
+            projects: vec![
+                row("a", "unchanged", ""),
+                row("b", "dispatched", "knowledge, verify"),
+                row("c", "failed", "paseo is down"),
+                row("d", "skipped", "not a git repository"),
+                row("e", "no-bee", ""),
+            ],
+        };
+        let (_, message) = daily_summary(&busy);
+        let message = message.unwrap();
+        for part in [
+            "1 dispatched",
+            "1 unchanged",
+            "dispatched: b (knowledge, verify)",
+            "failed: c (paseo is down)",
+            "skipped: d (not a git repository)",
+            "no-bee: e",
+        ] {
+            assert!(message.contains(part), "{part} in {message}");
+        }
+        assert!(!message.contains("\nunchanged"), "{message}");
+    }
+
+    fn both_kinds() -> Probe {
+        Probe::Due(vec![
+            DueItem {
+                kind: "knowledge".into(),
+                invoke: "/bee-knowledge-upkeep".into(),
+            },
+            DueItem {
+                kind: "verify".into(),
+                invoke: "/bee-verify-upkeep".into(),
+            },
+        ])
+    }
+
+    #[test]
+    fn each_present_kind_dispatches_once_under_the_local_day_of_a_plus_seven_offset() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let report = daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:30:00Z",
+            false,
+        );
+        let ids: Vec<String> = dispatcher
+            .calls
+            .borrow()
+            .iter()
+            .map(|c| c.2.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                format!("upkeep-{project}-knowledge-daily-20261206"),
+                format!("upkeep-{project}-verify-daily-20261206"),
+            ]
+        );
+        assert_eq!(report.projects[0].outcome, "dispatched");
+        assert_eq!(engine.list_upkeep_dispatches().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_later_pass_the_same_local_day_with_both_runs_finished_dispatches_nothing() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:30:00Z",
+            false,
+        );
+        put_run(&engine, "run-1", &project, "done");
+        put_run(&engine, "run-2", &project, "done");
+        let again = daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-06T16:59:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+        assert!(again.projects[0]
+            .kinds
+            .iter()
+            .all(|k| matches!(k.result, KindOutcome::SameWindow { .. })));
+    }
+
+    #[test]
+    fn an_unchanged_project_sits_beside_a_changed_one_without_a_dispatch() {
+        let (engine, changed, _dir) = engine();
+        let quiet_dir = tempfile::tempdir().unwrap();
+        let quiet = engine.register(quiet_dir.path(), Some("quiet")).unwrap();
+        struct Only(std::path::PathBuf);
+        impl ChangeProber for Only {
+            fn changes(&self, root: &Path, _now: OffsetDateTime) -> Changes {
+                if root == self.0 {
+                    paths()
+                } else {
+                    Changes::Paths(Vec::new())
+                }
+            }
+        }
+        let changed_root = engine
+            .list_projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == changed)
+            .unwrap()
+            .root_path;
+        let dispatcher = Recording::default();
+        let report = daily_pass(
+            &engine,
+            &Canned(due("knowledge")),
+            &Only(changed_root),
+            &dispatcher,
+            at("2026-12-05T18:30:00Z"),
+            &schedule(1, 0, "+07:00"),
+            false,
+        )
+        .unwrap();
+        let calls = dispatcher.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, changed);
+        let outcome = |id: &str| {
+            report
+                .projects
+                .iter()
+                .find(|p| p.project == id)
+                .unwrap()
+                .outcome
+                .clone()
+        };
+        assert_eq!(outcome(&changed), "dispatched");
+        assert_eq!(outcome(&quiet.id), "unchanged");
+    }
+
+    #[test]
+    fn a_dry_run_of_both_kinds_leaves_the_next_real_pass_free_to_dispatch() {
+        let (engine, _project, _dir) = engine();
+        let dispatcher = Recording::default();
+        let dry = daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:30:00Z",
+            true,
+        );
+        assert_eq!(dry.projects[0].outcome, "would-dispatch");
+        assert!(dispatcher.calls.borrow().is_empty());
+        assert!(engine.list_upkeep_ticks().unwrap().is_empty());
+        assert!(engine.list_upkeep_dispatches().unwrap().is_empty());
+        daily_run(
+            &engine,
+            both_kinds(),
+            paths(),
+            &dispatcher,
+            "2026-12-05T18:30:00Z",
+            false,
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn one_in_the_morning_at_plus_seven_is_eighteen_hundred_utc() {
+        let vn = schedule(1, 0, "+07:00");
+        assert_eq!(
+            next_daily(at("2026-12-06T10:00:00Z"), &vn),
+            at("2026-12-06T18:00:00Z")
+        );
+        assert_eq!(
+            next_daily(at("2026-12-06T18:00:00Z"), &vn),
+            at("2026-12-07T18:00:00Z")
+        );
+    }
+
+    #[cfg(unix)]
+    mod real_git {
+        use super::*;
+
+        fn git_ok(root: &Path, args: &[&str]) {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t.test"])
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out);
+        }
+
+        fn write(root: &Path, rel: &str, text: &str) {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        #[test]
+        fn only_source_changes_in_the_window_count_and_upkeep_output_never_does() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            assert_eq!(
+                GitChangeProber.changes(root, OffsetDateTime::now_utc()),
+                Changes::NotGit
+            );
+            git_ok(root, &["init", "-q"]);
+            assert_eq!(
+                GitChangeProber.changes(root, OffsetDateTime::now_utc()),
+                Changes::Paths(Vec::new())
+            );
+            write(root, "src/a.rs", "1");
+            write(root, "docs/knowledge/areas/k.md", "1");
+            write(root, ".bee/state.json", "1");
+            git_ok(root, &["add", "-A"]);
+            git_ok(root, &["commit", "-q", "-m", "first"]);
+            let now = OffsetDateTime::now_utc();
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(vec!["src/a.rs".into()])
+            );
+            assert_eq!(
+                GitChangeProber.changes(root, now + time::Duration::hours(30)),
+                Changes::Paths(Vec::new())
+            );
+            write(root, "docs/knowledge/areas/k.md", "2");
+            write(root, ".claude/skills/x/SKILL.md", "2");
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(vec!["src/a.rs".into()])
+            );
+            write(root, "src/new.rs", "2");
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(vec!["src/a.rs".into(), "src/new.rs".into()])
+            );
+            assert_eq!(
+                GitChangeProber.changes(root, now + time::Duration::hours(30)),
+                Changes::Paths(Vec::new())
+            );
+        }
+
+        #[test]
+        fn present_kinds_come_from_both_exit_codes_whatever_is_due() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = |exit: i32| {
+                format!(
+                    "echo '{{\"items\":[{{\"kind\":\"knowledge\",\"invoke\":\"/k\",\"present\":true,\"due\":false}},{{\"kind\":\"verify\",\"invoke\":\"\",\"present\":true}},{{\"kind\":\"other\",\"invoke\":\"/o\",\"present\":false,\"due\":true}}]}}'; exit {exit}"
+                )
+            };
+            for exit in [0, 10] {
+                super::real_script::bee_script(dir.path(), &body(exit));
+                assert_eq!(
+                    BeeProber.present_kinds(dir.path()),
+                    Probe::Due(vec![DueItem {
+                        kind: "knowledge".into(),
+                        invoke: "/k".into()
+                    }])
+                );
+            }
+            super::real_script::bee_script(dir.path(), "exit 3");
+            assert!(matches!(
+                BeeProber.present_kinds(dir.path()),
+                Probe::Skipped(_)
+            ));
+        }
+
+        fn age(root: &Path, rel: &str, hours: u64) {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(root.join(rel))
+                .unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
+                .unwrap();
+        }
+
+        fn repo_with_an_old_commit() -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            git_ok(root, &["init", "-q"]);
+            write(root, "src/old.rs", "1");
+            git_ok(root, &["add", "-A"]);
+            let old = "2026-01-01T00:00:00Z";
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t.test"])
+                .args(["commit", "-q", "-m", "old", "--date", old])
+                .env("GIT_COMMITTER_DATE", old)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            age(root, "src/old.rs", 48);
+            dir
+        }
+
+        #[test]
+        fn a_recent_commit_counts_and_one_older_than_a_day_does_not() {
+            let dir = repo_with_an_old_commit();
+            let root = dir.path();
+            let now = OffsetDateTime::now_utc();
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(Vec::new())
+            );
+            write(root, "src/fresh.rs", "1");
+            git_ok(root, &["add", "-A"]);
+            git_ok(root, &["commit", "-q", "-m", "fresh"]);
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(vec!["src/fresh.rs".into()])
+            );
+        }
+
+        #[test]
+        fn a_commit_touching_only_bee_and_knowledge_paths_is_no_change() {
+            let dir = repo_with_an_old_commit();
+            let root = dir.path();
+            write(root, ".bee/state.json", "1");
+            write(root, "docs/knowledge/areas/k.md", "1");
+            git_ok(root, &["add", "-A"]);
+            git_ok(root, &["commit", "-q", "-m", "upkeep"]);
+            assert_eq!(
+                GitChangeProber.changes(root, OffsetDateTime::now_utc()),
+                Changes::Paths(Vec::new())
+            );
+        }
+
+        #[test]
+        fn an_uncommitted_edit_counts_only_while_its_mtime_is_inside_the_day() {
+            let dir = repo_with_an_old_commit();
+            let root = dir.path();
+            write(root, "src/old.rs", "2");
+            write(root, "src/untracked.rs", "1");
+            let now = OffsetDateTime::now_utc();
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(vec!["src/old.rs".into(), "src/untracked.rs".into()])
+            );
+            age(root, "src/old.rs", 25);
+            age(root, "src/untracked.rs", 48);
+            assert_eq!(
+                GitChangeProber.changes(root, now),
+                Changes::Paths(Vec::new())
+            );
+        }
+
+        #[test]
+        fn a_plain_directory_is_not_git() {
+            let dir = tempfile::tempdir().unwrap();
+            write(dir.path(), "src/a.rs", "1");
+            assert_eq!(
+                GitChangeProber.changes(dir.path(), OffsetDateTime::now_utc()),
+                Changes::NotGit
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -900,7 +2334,7 @@ mod tests {
         use super::*;
         use std::os::unix::fs::PermissionsExt;
 
-        fn bee_script(root: &Path, body: &str) {
+        pub(super) fn bee_script(root: &Path, body: &str) {
             let dir = root.join(".bee").join("bin");
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("bee");
@@ -914,12 +2348,12 @@ mod tests {
             assert_eq!(BeeProber.probe(dir.path()), Probe::NoBee);
             bee_script(
                 dir.path(),
-                "echo '{\"schema\":\"bee-upkeep-due/v1\",\"extra\":1,\"items\":[{\"kind\":\"curator\",\"invoke\":\"go\",\"due\":true,\"more\":1},{\"kind\":\"x\",\"invoke\":\"n\",\"due\":false}]}'; exit 10",
+                "echo '{\"schema\":\"bee-upkeep-due/v1\",\"extra\":1,\"items\":[{\"kind\":\"knowledge\",\"invoke\":\"go\",\"due\":true,\"more\":1},{\"kind\":\"x\",\"invoke\":\"n\",\"due\":false}]}'; exit 10",
             );
             assert_eq!(
                 BeeProber.probe(dir.path()),
                 Probe::Due(vec![DueItem {
-                    kind: "curator".into(),
+                    kind: "knowledge".into(),
                     invoke: "go".into()
                 }])
             );
@@ -942,7 +2376,7 @@ mod tests {
                 ("exit 2", "skipped", false),
                 ("echo garbage; exit 10", "skipped", false),
                 (
-                    "echo '{\"items\":[{\"kind\":\"curator\",\"invoke\":\"go\",\"due\":true}]}'; exit 10",
+                    "echo '{\"items\":[{\"kind\":\"knowledge\",\"invoke\":\"go\",\"due\":true}]}'; exit 10",
                     "dispatched",
                     true,
                 ),

@@ -212,7 +212,7 @@ pub enum Command {
         action: IntakeAction,
     },
     #[command(
-        about = "Run scheduled upkeep: `upkeep run` asks each project's bee what is due and hands it to the leader."
+        about = "Run scheduled upkeep: `upkeep run` asks each project's bee what is due and hands it to the leader; `upkeep daily` re-runs upkeep for projects changed in the last day."
     )]
     Upkeep {
         #[command(subcommand)]
@@ -258,6 +258,16 @@ pub enum UpkeepAction {
         about = "Make one upkeep pass now, whatever [upkeep] says, and print what each project did."
     )]
     Run,
+    #[command(
+        about = "Make one daily upkeep pass now: projects with a git change in the last 24 hours get their knowledge and verify upkeep dispatched."
+    )]
+    Daily {
+        #[arg(
+            long,
+            help = "Report the changed projects and kinds without dispatching or recording anything"
+        )]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]

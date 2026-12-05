@@ -107,6 +107,7 @@ pub struct TerminalBackground {
     sweep: Mutex<Option<JoinHandle<()>>>,
     intake: Mutex<Option<JoinHandle<()>>>,
     upkeep: Mutex<Option<JoinHandle<()>>>,
+    daily_upkeep: Mutex<Option<JoinHandle<()>>>,
     /// The most recently stopped task's handle, kept only until the next
     /// switch-on has waited for it to finish.
     supervisor_stopping: Mutex<Option<JoinHandle<()>>>,
@@ -262,6 +263,12 @@ impl TerminalBackground {
             telegram.clone(),
         );
         self.reconcile_upkeep(engine.clone().filter(|e| upkeep::enabled(&e.config)));
+        self.reconcile_daily_upkeep(
+            engine
+                .clone()
+                .filter(|e| matches!(upkeep::daily(&e.config), upkeep::Daily::On(_))),
+            telegram.clone(),
+        );
         self.reconcile_notify(cfg.notify_enabled, herdr, notify_store, telegram, engine);
     }
 
@@ -289,6 +296,30 @@ impl TerminalBackground {
             (None, Some(running)) => running.abort(),
             (None, None) => {}
         }
+    }
+
+    fn reconcile_daily_upkeep(
+        &self,
+        engine: Option<Arc<waggledance_core::Engine>>,
+        telegram: Option<(String, String)>,
+    ) {
+        let mut slot = self.daily_upkeep.lock().unwrap();
+        match (engine, slot.take()) {
+            (Some(_), Some(running)) => *slot = Some(running),
+            (Some(engine), None) => {
+                *slot = Some(tokio::spawn(upkeep::run_daily(
+                    engine,
+                    notifier_for(telegram),
+                )))
+            }
+            (None, Some(running)) => running.abort(),
+            (None, None) => {}
+        }
+    }
+
+    #[cfg(test)]
+    fn daily_upkeep_running(&self) -> bool {
+        self.daily_upkeep.lock().unwrap().is_some()
     }
 
     #[cfg(test)]
@@ -853,6 +884,9 @@ impl Drop for TerminalBackground {
             h.abort();
         }
         if let Some(h) = self.upkeep.lock().unwrap().take() {
+            h.abort();
+        }
+        if let Some(h) = self.daily_upkeep.lock().unwrap().take() {
             h.abort();
         }
         if let Some(t) = self.reaper.lock().unwrap().take() {
@@ -1454,6 +1488,7 @@ mod terminal_background_tests {
             config.paseo.enabled = Some(false);
             config.upkeep = upkeep.map(|interval_minutes| waggledance_core::config::UpkeepConfig {
                 interval_minutes,
+                ..Default::default()
             });
             Arc::new(waggledance_core::Engine::new(
                 waggledance_core::SqliteStore::open_in_memory().unwrap(),
@@ -1477,6 +1512,46 @@ mod terminal_background_tests {
         assert!(bg.upkeep_running(), "a section starts the loop");
         reconcile(with(None));
         assert!(!bg.upkeep_running(), "removing the section stops the loop");
+    }
+
+    #[tokio::test]
+    async fn the_daily_upkeep_loop_runs_only_when_daily_at_parses() {
+        let bg = TerminalBackground::new();
+        let fake = Arc::new(FakeHerdr::new());
+        let with = |daily_at: Option<&str>| {
+            let mut config = waggledance_core::Config::default();
+            config.paseo.enabled = Some(false);
+            config.upkeep = Some(waggledance_core::config::UpkeepConfig {
+                interval_minutes: 0,
+                daily_at: daily_at.map(str::to_string),
+                daily_utc_offset: Some("+07:00".into()),
+            });
+            Arc::new(waggledance_core::Engine::new(
+                waggledance_core::SqliteStore::open_in_memory().unwrap(),
+                config,
+            ))
+        };
+        let reconcile = |e| {
+            bg.reconcile(
+                &TerminalConfig::default(),
+                fake.clone(),
+                store(),
+                None,
+                Some(e),
+            )
+        };
+        reconcile(with(None));
+        assert!(!bg.daily_upkeep_running(), "no daily_at keeps it off");
+        reconcile(with(Some("soon")));
+        assert!(
+            !bg.daily_upkeep_running(),
+            "an invalid daily_at keeps it off"
+        );
+        reconcile(with(Some("01:00")));
+        assert!(bg.daily_upkeep_running(), "a valid daily_at starts it");
+        assert!(!bg.upkeep_running(), "the hourly loop stays off");
+        reconcile(with(None));
+        assert!(!bg.daily_upkeep_running(), "removing daily_at stops it");
     }
 
     #[test]
