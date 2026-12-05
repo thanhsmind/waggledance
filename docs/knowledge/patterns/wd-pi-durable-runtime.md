@@ -7,7 +7,7 @@ bee:
   id: wd-pi-durable-runtime
   lifecycle: active
   areas: [orchestration]
-  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/test/docs.test.ts, integrations/wd/wd.service]
+  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/auth.ts, integrations/wd/src/main.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/test/docs.test.ts, integrations/wd/wd.service]
   sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md, docs/history/wd-pi-durable/delivery.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
@@ -29,6 +29,16 @@ Locked by wd-pi-durable D1, D2, D4-D7, D8, D9, D12, D13 (`docs/history/wd-pi-dur
 - The eight waggledance tools each spawn `waggledance mcp` per call, as `wd-bridge.py` does. `handoff` derives its corr from the tool call id as `t-<6 hex>` (a `:` in it skips the daemon's hand-off origin logic) and is the one replay-safe tool, because the daemon refuses a second run for the same request id; a 6 hex corr can collide across two different calls in one project, a guess accepted as rare. Its origin comes from the running spool row of the calling conversation, since a tool cannot see its submission's source. `permit` refuses without `req_id` before any call.
 - `reply`, `redo` and `permit` must stay not replay-safe. The daemon's `reply` and `redo` dispatch with request id `corr:1`, `corr:2`, … and skip a taken number, so a rerun after a crash would queue a second leader run. Against Pi Durable 1.8.0 a crash in the middle of `reply` is not rerun on reopen: the model gets an error result "Tool reply was interrupted and may have partially run". A crash in the middle of `handoff` is rerun with the same call id and the daemon answers "request already accepted". The model may still call `reply` again after the interrupted result; that is the model's choice, not a replay, and nothing guards it today.
 - The tool tests run the real `waggledance` binary in a scratch HOME. `[paseo] enabled = true` with a missing binary lets `reply` queue a run with no Paseo, and setting `tasks.leader_id` stands in for the daemon's delivery. A `waggledance` shim first on PATH logs each tool call, so a test can prove that no call was made.
+
+## Model credential: the owner's ChatGPT login, not an API key
+
+Locked by wd-pi-durable decisions 58376c1f and 386e86de. wd runs `gpt-6-astra` on the owner's ChatGPT subscription through pi-ai OAuth: the default model is `openai-codex/gpt-6-astra` (pi-ai 1.8.0 lists the model under both `openai` and `openai-codex`; only `openai-codex` has the subscription OAuth), and `OPENAI_API_KEY` is an optional fallback for `WD_MODEL=openai/...` only.
+
+- The credential lives in `<WD_HOME>/auth.json`, written by `wd login` and refreshed by the running wd through the same file-backed store. The store takes a lock file around every read-modify-write, so a login and a refresh never interleave.
+- A lock is never visible without its holder: the pid is written to a temp file and hard-linked onto the lock name, so a rival cannot read an empty lock and steal it. A lock whose text is not a pid counts as held until it is 10 s old, so a crash between steps cannot block forever.
+- Never copy pi's or Codex CLI's `auth.json`: the refresh token rotates, so the first tool to refresh invalidates the other's copy. wd keeps its own login.
+- Startup exits 2 with `wd: no credential for <provider>: run wd login` when the provider has neither a stored credential nor an API key. The store reports every secret it reads or writes to the logger's redaction list, because a refreshed access token is new after the logger was built.
+- `wd login` refuses to run without a terminal, which also keeps the docs test from starting a real OAuth flow.
 
 ## Board tools
 

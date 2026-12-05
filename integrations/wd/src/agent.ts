@@ -1,8 +1,12 @@
+import type { Models } from "@earendil-works/pi-ai/models";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import { DEFAULT_MODEL, providerOf } from "./config.ts";
 import { type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
 
 export type CliResult = { readonly code: number; readonly stdout: string };
@@ -10,7 +14,11 @@ export type CliResult = { readonly code: number; readonly stdout: string };
 export type CliEnv = {
 	readonly env: Readonly<Record<string, string | undefined>>;
 	readonly pollMs?: number;
+	readonly interaction?: LoginInteraction;
 };
+
+export type LoginInteraction = Parameters<Models["login"]>[2];
+type LoginEvent = Parameters<LoginInteraction["notify"]>[0];
 
 const DEFAULT_WAIT_SECS = 840;
 const DEFAULT_POLL_MS = 200;
@@ -151,12 +159,65 @@ export async function runSubmit(args: string[], text: string, cli: CliEnv): Prom
 	}
 }
 
+function describeEvent(event: LoginEvent): string | undefined {
+	switch (event.type) {
+		case "auth_url":
+			return `Open this URL to sign in: ${event.url}${event.instructions === undefined ? "" : `\n${event.instructions}`}`;
+		case "device_code":
+			return `Open ${event.verificationUri} and enter the code ${event.userCode}`;
+		case "info":
+		case "progress":
+			return event.message;
+		default:
+			return undefined;
+	}
+}
+
+function terminalInteraction(): LoginInteraction {
+	if (!process.stdin.isTTY) throw new UsageError("wd login needs a terminal: run it in an interactive shell");
+	return {
+		notify(event) {
+			const line = describeEvent(event);
+			if (line !== undefined) process.stderr.write(`${line}\n`);
+		},
+		async prompt(prompt) {
+			const muted = prompt.type === "secret";
+			const sink = new Writable({
+				write(chunk, _encoding, done) {
+					if (!muted) process.stderr.write(chunk);
+					done();
+				},
+			});
+			const rl = createInterface({ input: process.stdin, output: sink, terminal: true });
+			process.stderr.write(`${prompt.message} `);
+			try {
+				return await rl.question("");
+			} finally {
+				rl.close();
+				if (muted) process.stderr.write("\n");
+			}
+		},
+	};
+}
+
+export async function runLogin(args: string[], cli: CliEnv): Promise<CliResult> {
+	const values = parse(args, { provider: { type: "string" } });
+	const model = cli.env.WD_MODEL;
+	const provider = values.provider ?? providerOf(model === undefined || model === "" ? DEFAULT_MODEL : model);
+	const interaction = cli.interaction ?? terminalInteraction();
+	const { createWdModels, fileCredentialStore } = await import("./auth.ts");
+	const models = createWdModels(fileCredentialStore(wdHome(cli.env)));
+	await models.login(provider, "oauth", interaction);
+	return { code: 0, stdout: `${JSON.stringify({ status: "ok", provider })}\n` };
+}
+
 export async function runCli(argv: string[], readStdin: () => Promise<string>, cli: CliEnv): Promise<CliResult> {
 	const [verb, ...rest] = argv;
 	try {
 		if (verb === "agent") return await runAgent(rest, cli);
+		if (verb === "login") return await runLogin(rest, cli);
 		if (verb === "submit") return await runSubmit(rest, await readStdin(), cli);
-		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait]");
+		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd login [--provider <id>]");
 	} catch (error) {
 		return failure(error instanceof Error ? error.message : String(error));
 	}

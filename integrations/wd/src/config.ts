@@ -11,7 +11,7 @@ export type BoardSettings = {
 export type Config = {
 	readonly telegramToken: string;
 	readonly ownerChatId: string;
-	readonly openaiApiKey: string;
+	readonly openaiApiKey: string | undefined;
 	readonly home: string;
 	readonly model: string;
 	readonly telegramApi: string;
@@ -20,8 +20,8 @@ export type Config = {
 
 export class ConfigError extends Error {}
 
-const REQUIRED_KEYS = ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID", "OPENAI_API_KEY"] as const;
-const DEFAULT_MODEL = "openai/gpt-6-astra";
+const REQUIRED_KEYS = ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID"] as const;
+export const DEFAULT_MODEL = "openai-codex/gpt-6-astra";
 const DEFAULT_TELEGRAM_API = "https://api.telegram.org";
 const DEFAULT_BOARD_URL = "http://127.0.0.1:8790";
 
@@ -64,6 +64,10 @@ function canonical(path: string): string {
 	}
 }
 
+export function providerOf(model: string): string {
+	return model.slice(0, model.indexOf("/"));
+}
+
 export type LoadOptions = {
 	readonly readFile?: (path: string) => string;
 	readonly repoRoot?: string | undefined;
@@ -88,7 +92,8 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, op
 		if (value === undefined || value === "") throw new ConfigError(`missing required key ${name}`);
 		return value;
 	};
-	const [telegramToken, ownerChatId, openaiApiKey] = REQUIRED_KEYS.map(secret) as [string, string, string];
+	const [telegramToken, ownerChatId] = REQUIRED_KEYS.map(secret) as [string, string];
+	const openaiApiKey = file.get("OPENAI_API_KEY") || undefined;
 	if (!/^-?\d+$/.test(ownerChatId)) throw new ConfigError("WD_OWNER_CHAT_ID must be an integer");
 	const plain = (name: string, fallback: string): string => {
 		const value = env[name] ?? file.get(name);
