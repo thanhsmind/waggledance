@@ -7,11 +7,18 @@ import type { Config } from "./config.ts";
 import { answerText, context, openWdHarness, type WdHarness } from "./harness.ts";
 import { acquireLock } from "./lock.ts";
 import { describeError, type Logger } from "./log.ts";
-import { BACK_LINE, backId, classify, clearOutage, heldUntil, noticeId, noticeLine, observe, type Outage, readOutage, writeOutage } from "./outage.ts";
-import { type Conversation, Spool, type SpoolRow } from "./spool.ts";
+import { BACK_LINE, backId, classify, clearOutage, heldUntil, localTime, noticeId, noticeLine, observe, type Outage, readOutage, writeOutage } from "./outage.ts";
+import { LATE_MS, Schedule } from "./schedule.ts";
+import { type Conversation, type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
 import { createTelegram, inboundRow, splitParts } from "./telegram.ts";
 
 export const MAX_SEND_TRIES = 5;
+
+const SILENCE = "[im lặng]";
+
+function scheduleRow(key: string, conversation: Conversation, header: string, note: string): NewSpoolRow {
+	return { key, source: "schedule", text: `${header}\n${note}`, deliver: conversation === "owner", conversation };
+}
 
 const TASK_HEADER = /về task (\S+):$/;
 
@@ -64,6 +71,10 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 	mkdirSync(config.home, { recursive: true, mode: 0o700 });
 	const release = acquireLock(join(config.home, "wd.lock"));
 	const spool = Spool.open(join(config.home, "spool.db"));
+	const schedule = Schedule.open(join(config.home, "spool.db"));
+	const startedAt = Date.now();
+	schedule.settle(startedAt);
+	schedule.seedLook(startedAt, spool);
 	const board = config.board === undefined ? undefined : createBoard(config.board, deps.hide === undefined ? {} : { onToken: deps.hide });
 	const telegram = createTelegram({
 		token: config.telegramToken,
@@ -95,6 +106,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 			onReport: (kind) => log(`pi-durable report: ${kind}`),
 		});
 	} catch (error) {
+		schedule.close();
 		spool.close();
 		release();
 		throw error;
@@ -146,6 +158,10 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 	const deliver = async (row: SpoolRow): Promise<void> => {
 		const submissionId = row.submissionId;
 		if (!row.deliver || submissionId === null || row.result === null) return;
+		if (row.source === "schedule" && [SILENCE, ""].includes(row.result.trim())) {
+			spool.setDelivered(row.seq, 1);
+			return;
+		}
 		const parts = splitParts(row.result);
 		for (const [index, part] of parts.entries()) {
 			if (spool.hasPart(submissionId, index)) continue;
@@ -275,16 +291,42 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		background.add(task);
 	};
 
+	const routinePending = (name: string): boolean => {
+		const prefix = `routine-${name}-`;
+		return spool.runnable().some((row) => row.key.startsWith(prefix) && /^[0-9]+$/.test(row.key.slice(prefix.length)));
+	};
+
+	const fireDue = () => {
+		const now = Date.now();
+		const due = schedule.due(now);
+		for (const wake of due.wakes) {
+			const header = `[lịch: wake ${wake.id}, hẹn ${localTime(wake.dueAt, now)}, đặt bởi ${wake.setBy}]`;
+			spool.insert(scheduleRow(`wake-${wake.id}`, wake.conversation, header, wake.note));
+			schedule.markFired(wake.id, now);
+		}
+		for (const routine of due.routines) {
+			if (now - routine.nextAt > LATE_MS || routinePending(routine.name)) {
+				schedule.advance(routine.name, now);
+				continue;
+			}
+			const header = `[lịch: routine ${routine.name}, hẹn ${localTime(routine.nextAt, now)}]`;
+			spool.insert(scheduleRow(`routine-${routine.name}-${routine.nextAt}`, routine.conversation, header, routine.note));
+			schedule.advance(routine.name, now, true);
+		}
+	};
+
 	const drain = async () => {
+		fireDue();
 		track(postLate());
 		if (heldUntil(readOutage(spool), Date.now()) !== undefined) return;
 		for (const row of spool.runnable()) {
 			if (signal.aborted) return;
 			if (inflight.has(row.key)) continue;
 			inflight.add(row.key);
+			const typing = row.deliver && row.source !== "schedule";
 			try {
 				const conv = conversations[row.conversation];
-				if (row.deliver) typingStart();
+				if (typing) typingStart();
 				const submission = await conv.submit(
 					{ type: "input", content: row.text, requestId: `${row.key}#${row.attempt}` },
 					context,
@@ -296,13 +338,13 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 					})
 					.finally(() => {
 						inflight.delete(row.key);
-						if (row.deliver) typingStop();
+						if (typing) typingStop();
 						background.delete(task);
 					});
 				background.add(task);
 			} catch (error) {
 				inflight.delete(row.key);
-				if (row.deliver) typingStop();
+				if (typing) typingStop();
 				if (!signal.aborted) log(`submit error: row ${row.key}: ${describeError(error)}`);
 				return;
 			}
@@ -349,6 +391,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		if (typingTimer !== undefined) clearInterval(typingTimer);
 		await wdHarness.close().catch(() => {});
 		spool.close();
+		schedule.close();
 		release();
 		resolveClosed();
 	});
