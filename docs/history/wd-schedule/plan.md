@@ -31,19 +31,19 @@ Labels are `read` (file opened at that line) or `ran` (command executed, output 
 
 | # | Claim | Label | Anchor | Verbatim evidence |
 |---|-------|-------|--------|-------------------|
-| 1 | A spool insert with a taken key is a no-op, so firing a due entry twice queues one row | read | `integrations/wd/src/spool.ts:115` | `"INSERT OR IGNORE INTO spool (key, source, text, deliver, conversation, created_at) VALUES (?, ?, ?, ?, ?, ?)",` |
-| 2 | The drain runs on a short tick, so the due check rides on it instead of a new loop | read | `integrations/wd/src/app.ts:278` | `const drain = async () => {` |
-| 3 | Delivery reads row.deliver and the result before sending, so the silence mark is honored there | read | `integrations/wd/src/app.ts:148` | `if (!row.deliver \|\| submissionId === null \|\| row.result === null) return;` |
-| 4 | A tool sees its call id and conversation id, enough for an idempotent wake_set and a default conversation | read | `integrations/wd/src/tools/index.ts:83` | `const corr = corrFor(api.callId);` |
-| 5 | The harness maps conversation ids to owner and ops, the default conversation source for wake_set | read | `integrations/wd/src/harness.ts:97` | `ids.set(Number(owner.id), "owner");` |
-| 6 | Tools reach the model through one extension install, where the schedule tools join | read | `integrations/wd/src/harness.ts:74` | `registry.install(wdExtension(options.waggledance ?? spawnWaggledance, originOf, options.board));` |
-| 7 | CLI verbs dispatch by name in runCli, where wake and routine join | read | `integrations/wd/src/agent.ts:260` | `if (verb === "status") return runStatus(` |
-| 8 | A source outside the known origins falls back by lane, so the schedule source needs an explicit origin | read | `integrations/wd/src/tools/index.ts:24` | `return ORIGINS.find((origin) => origin === source) ?? fallback;` |
-| 9 | The prompt already treats scheduler messages as quiet work notes | read | `integrations/wd/src/prompt.ts:34` | `Messages from the board, schedulers and sessions are work notes` |
+| 1 | A spool insert with a taken key is a no-op, so firing a due entry twice queues one row | ran | `git show f65803a:integrations/wd/src/spool.ts \| sed -n 115p` | `"INSERT OR IGNORE INTO spool (key, source, text, deliver, conversation, created_at) VALUES (?, ?, ?, ?, ?, ?)",` |
+| 2 | The drain runs on a short tick, so the due check rides on it instead of a new loop | ran | `git show f65803a:integrations/wd/src/app.ts \| sed -n 278p` | `const drain = async () => {` |
+| 3 | Delivery reads row.deliver and the result before sending, so the silence mark is honored there | ran | `git show f65803a:integrations/wd/src/app.ts \| sed -n 148p` | `if (!row.deliver \|\| submissionId === null \|\| row.result === null) return;` |
+| 4 | A tool sees its call id and conversation id, enough for an idempotent wake_set and a default conversation | ran | `git show f65803a:integrations/wd/src/tools/index.ts \| sed -n 83p` | `const corr = corrFor(api.callId);` |
+| 5 | The harness maps conversation ids to owner and ops, the default conversation source for wake_set | ran | `git show f65803a:integrations/wd/src/harness.ts \| sed -n 97p` | `ids.set(Number(owner.id), "owner");` |
+| 6 | Tools reach the model through one extension install, where the schedule tools join | ran | `git show f65803a:integrations/wd/src/harness.ts \| sed -n 74p` | `registry.install(wdExtension(options.waggledance ?? spawnWaggledance, originOf, options.board));` |
+| 7 | CLI verbs dispatch by name in runCli, where wake and routine join | ran | `git show f65803a:integrations/wd/src/agent.ts \| sed -n 260p` | `if (verb === "status") return runStatus(` |
+| 8 | A source outside the known origins falls back by lane, so the schedule source needs an explicit origin | ran | `git show f65803a:integrations/wd/src/tools/index.ts \| sed -n 24p` | `return ORIGINS.find((origin) => origin === source) ?? fallback;` |
+| 9 | The prompt already treats scheduler messages as quiet work notes | ran | `git show f65803a:integrations/wd/src/prompt.ts \| sed -n 34p` | `Messages from the board, schedulers and sessions are work notes` |
 | 11 | The daemon delivers a leader's result to Telegram only for a telegram-origin task, so a scheduled owner row must hand off with origin telegram | read | `crates/waggledance/src/wake.rs:63` | `Some(TaskOrigin::Telegram) if kind != "board" => Delivery::Telegram,` |
-| 12 | A tool's origin comes from the running row's source with a lane fallback | read | `integrations/wd/src/harness.ts:71` | `return originFromSource(running?.source, lane === "owner" ? "telegram" : "session");` |
-| 13 | Every delivered row shows typing today, so schedule rows need an explicit skip | read | `integrations/wd/src/app.ts:287` | `if (row.deliver) typingStart();` |
-| 10 | Local time formatting for owner lines already exists | read | `integrations/wd/src/outage.ts:81` | `export function localTime(at: number, now: number): string {` |
+| 12 | A tool's origin comes from the running row's source with a lane fallback | ran | `git show f65803a:integrations/wd/src/harness.ts \| sed -n 71p` | `return originFromSource(running?.source, lane === "owner" ? "telegram" : "session");` |
+| 13 | Every delivered row shows typing today, so schedule rows need an explicit skip | ran | `git show f65803a:integrations/wd/src/app.ts \| sed -n 287p` | `if (row.deliver) typingStart();` |
+| 10 | Local time formatting for owner lines already exists | ran | `git show f65803a:integrations/wd/src/outage.ts \| sed -n 81p` | `export function localTime(at: number, now: number): string {` |
 
 ## Discovery
 
@@ -124,6 +124,7 @@ One slice, epic map:
 | wsch-3 | Schedule tools, CLI, status, prompt, README | src/tools/schedule.ts (new), src/tools/index.ts, src/harness.ts, src/app.ts, src/agent.ts, src/status.ts, src/prompt.ts, README.md, test/docs.test.ts | wsch-1 | wd sets its own reminders; `wd routine list` and `wd status` show them | npm test |
 | wsch-4 | Tests for wsch-3 | test/schedule-surfaces/ (new) | wsch-3 | — | npm test |
 | wsch-5 | Consolidation | docs/knowledge/, docs/history/wd-schedule/delivery.md | wsch-1..4 | — | knowledge check |
+| wsch-6 | Docs parity check for wsch-5 | docs/history/wd-schedule/delivery.md | wsch-5 | — | knowledge check |
 
 Cell packets for the current slice:
 
@@ -506,6 +507,70 @@ Cell packets for the current slice:
       ],
       "prohibitions": [
         "No restating of code",
+        "No secret values"
+      ],
+      "open_choices": []
+    },
+    "trace": {
+      "worker": null,
+      "outcome": null,
+      "files_changed": [],
+      "deviations": [],
+      "friction": null,
+      "capped_at": null,
+      "behavior_change": false
+    }
+  },
+  {
+    "id": "wsch-6",
+    "feature": "wd-schedule",
+    "title": "Check wd-schedule docs parity and pointers",
+    "lane": "standard",
+    "role": "test",
+    "status": "open",
+    "deps": [
+      "wsch-5"
+    ],
+    "decisions": [
+      "D1",
+      "D2",
+      "D3",
+      "D4",
+      "D5",
+      "D6",
+      "D7"
+    ],
+    "files": [
+      "docs/history/wd-schedule/delivery.md"
+    ],
+    "read_first": [
+      "docs/history/wd-schedule/delivery.md",
+      "docs/knowledge/patterns/wd-pi-durable-runtime.md",
+      "integrations/wd/README.md",
+      "docs/history/wd-schedule/CONTEXT.md"
+    ],
+    "affects_skills": [],
+    "affects_specs": [],
+    "action": "Read-only parity check of the docs wsch-5 and wsch-3 wrote: every file path, verb, flag, tool name and table named in docs/history/wd-schedule/delivery.md, the schedule part of docs/knowledge/patterns/wd-pi-durable-runtime.md and the schedule part of integrations/wd/README.md exists in the code (integrations/wd/src) under that name; every new source file is in the pattern's anchors; commit hashes in delivery.md exist on this branch. Run `.bee/bin/bee knowledge check` and `npm --prefix integrations/wd test` (docs.test.ts keeps README names true). Fix only a wrong name or path in delivery.md; report any other mismatch as a finding. One commit if anything changed, else cap with no commit.",
+    "verify": ".bee/bin/bee knowledge check",
+    "must_haves": {
+      "why": "A docs-only cell gets a second worker for its parity and pointer checks.",
+      "out_of_scope": [
+        "code changes"
+      ],
+      "truths": [
+        "every name the schedule docs cite exists in the code",
+        "knowledge check passes"
+      ],
+      "artifacts": [
+        {
+          "path": "docs/history/wd-schedule/delivery.md",
+          "substantive": "checked delivery record"
+        }
+      ],
+      "key_links": [],
+      "prohibitions": [
+        "No code edits",
         "No secret values"
       ],
       "open_choices": []
