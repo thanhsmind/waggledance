@@ -7,7 +7,7 @@ bee:
   id: wd-pi-durable-runtime
   lifecycle: active
   areas: [orchestration]
-  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/auth.ts, integrations/wd/src/main.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/test/docs.test.ts, integrations/wd/wd.service]
+  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/outage.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/auth.ts, integrations/wd/src/main.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/tools/board.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/test/docs.test.ts, integrations/wd/wd.service]
   sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md, docs/history/wd-pi-durable/delivery.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
@@ -74,6 +74,12 @@ Locked by wd-pi-durable decisions 58376c1f and 386e86de. wd runs `gpt-6-astra` o
 - It checks by behavior, not by reading the source: a key counts as read when setting or removing it changes what `loadConfig`, `wdHome` or `wd agent` does. A grep of the source for the key name was rejected, because a key can still appear in the source while nothing reads it. The test also accepts a key that `wd.service` sets as `Environment=` (`TASKBOARD_AGENT`) and a shell variable the runbook assigns itself (`export`, `read`).
 - The `wd agent` probe runs in a child process with `HOME` and `WD_HOME` in a temp directory and a 5 second kill. If a key were renamed in the code, an in-process probe would fall back to the owner's real `~/.waggledance/wd` spool, or wait 840 seconds.
 - A token-shaped hit (40 or more `[A-Za-z0-9_:-]` characters) is reported by offset and length only, never by value.
+
+## An outage is one meta record, and a usage limit holds rows
+
+- Read when: wd goes quiet on Telegram or a leader report dead-letters while the model cannot answer. A run that fails with `model_error` or `no_model` is classified from its detail text (`src/outage.ts`) into usage limit, refused model, login, provider down or other; unknown text stays `other`. pi-durable hands the provider's message over as a plain string, so the cause and the resume time come from matching pi-ai's wording, which is a guess that holds only while pi-ai 1.8.0 keeps it.
+- One outage is one `meta` record (cause, start, resume time, notified). It sends one owner line keyed by its start through the outbox, so a restart neither resends nor loses an unsent line, and the first run that succeeds clears it and queues one back line. The owner never sees the raw provider text.
+- A usage limit with a known resume time puts the failed row back to pending (attempt still advances, since `requestId` is `key#attempt`) and the drain starts no run until that time. `wd agent` and `wd submit --wait` read the same record: `agent` answers ok once the row is in the spool, because waiting would spend the daemon's wake attempts and dead-letter the report; `submit --wait` exits non-zero naming the time. Every other cause keeps the fail path.
 
 ## Find the current shape
 

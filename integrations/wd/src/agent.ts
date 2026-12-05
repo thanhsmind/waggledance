@@ -7,6 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { DEFAULT_MODEL, providerOf } from "./config.ts";
+import { heldUntil, localTime, readOutage } from "./outage.ts";
 import { type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
 
 export type CliResult = { readonly code: number; readonly stdout: string };
@@ -77,7 +78,11 @@ function parse<T extends Record<string, { type: "string" | "boolean" }>>(args: s
 	}
 }
 
-type Outcome = { readonly kind: "done"; readonly row: SpoolRow } | { readonly kind: "failed"; readonly row: SpoolRow } | { readonly kind: "timeout" };
+type Outcome =
+	| { readonly kind: "done"; readonly row: SpoolRow }
+	| { readonly kind: "failed"; readonly row: SpoolRow }
+	| { readonly kind: "held"; readonly resumeAt: number }
+	| { readonly kind: "timeout" };
 
 async function waitForRow(spool: Spool, key: string, limitMs: number, pollMs: number): Promise<Outcome> {
 	const deadline = Date.now() + limitMs;
@@ -85,6 +90,8 @@ async function waitForRow(spool: Spool, key: string, limitMs: number, pollMs: nu
 		const row = spool.get(key);
 		if (row?.status === "done") return { kind: "done", row };
 		if (row?.status === "failed") return { kind: "failed", row };
+		const resumeAt = heldUntil(readOutage(spool), Date.now());
+		if (resumeAt !== undefined) return { kind: "held", resumeAt };
 		if (Date.now() >= deadline) return { kind: "timeout" };
 		await new Promise((resolve) => setTimeout(resolve, pollMs));
 	}
@@ -96,8 +103,9 @@ function openSpool(env: CliEnv["env"]): Spool {
 	return Spool.open(join(home, "spool.db"));
 }
 
-function settled(outcome: Outcome, key: string, limitMs: number, onDone: (row: SpoolRow) => string): CliResult {
+function settled(outcome: Outcome, key: string, limitMs: number, onDone: (row: SpoolRow) => string, onHeld: (resumeAt: number) => CliResult): CliResult {
 	if (outcome.kind === "done") return { code: 0, stdout: onDone(outcome.row) };
+	if (outcome.kind === "held") return onHeld(outcome.resumeAt);
 	if (outcome.kind === "failed") return failure(`run of ${key} failed: ${outcome.row.result ?? "no reason recorded"}`);
 	return failure(`run of ${key} did not end within ${Math.round(limitMs / 1000)} seconds`);
 }
@@ -123,7 +131,8 @@ export async function runAgent(args: string[], cli: CliEnv): Promise<CliResult> 
 		const row: NewSpoolRow = { key, source: "wake", text: frame, deliver, conversation: deliver ? "owner" : "ops" };
 		if (!spool.insert(row)) spool.retryFailed(key);
 		const outcome = await waitForRow(spool, key, limitMs, cli.pollMs ?? DEFAULT_POLL_MS);
-		return settled(outcome, key, limitMs, () => `${JSON.stringify({ status: "ok" })}\n`);
+		const ok = { code: 0, stdout: `${JSON.stringify({ status: "ok" })}\n` };
+		return settled(outcome, key, limitMs, () => ok.stdout, () => ok);
 	} finally {
 		spool.close();
 	}
@@ -153,7 +162,10 @@ export async function runSubmit(args: string[], text: string, cli: CliEnv): Prom
 			if (row?.status === "done") outcome = { kind: "done", row };
 			else if (row?.status === "failed") outcome = { kind: "failed", row };
 		}
-		return settled(outcome, key, limitMs, (done) => `${done.result ?? ""}\n`);
+		return settled(outcome, key, limitMs, (done) => `${done.result ?? ""}\n`, (resumeAt) => {
+			if (source === "board") spool.abandon(key);
+			return failure(`wd is holding work through a usage limit until ${localTime(resumeAt, Date.now())}; ${key} stays queued and runs then`);
+		});
 	} finally {
 		spool.close();
 	}
