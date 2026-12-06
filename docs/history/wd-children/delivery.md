@@ -22,7 +22,7 @@ wd starts children: background conversations on a brief wd writes, which read ac
 
 ## What the owner checks live
 
-1. Ask wd on Telegram for a status sweep of all projects. It should answer at once that it is looking, and the sweep result should arrive later as a separate message, not as the first answer.
+1. Ask wd on Telegram for a status sweep of all projects. It should answer at once that it is looking, and the sweep result should arrive afterwards as a separate message, not as the first answer.
 2. While it runs, `wd children` lists the child as `working`; afterwards it shows `done` with the answer cut short.
 3. Start a long one and run `wd children stop <n>`: it prints `queued`, wd marks the child `stopped` on its next pass, and no report arrives.
 4. Run `wd status`: the working children and waiting stops show.
