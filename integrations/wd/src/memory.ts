@@ -13,7 +13,7 @@ const SOURCE = /^(owner|wd|board|leader:[a-z0-9][a-z0-9-]{0,63})$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const TOKEN_PREFIX = /(^|[^A-Za-z0-9])(sk-|ghp_|gho_|github_pat_|xox|AKIA|glpat-|Bearer |-----BEGIN)/;
 const RUN = /[A-Za-z0-9_+/=-]{32,}/g;
-const URL_TOKEN = /^[a-z][a-z0-9+.-]*:\/\//;
+const URL_ANYWHERE = /[a-z][a-z0-9+.-]*:\/\/\S*/i;
 const LINK_TOKEN = /^[a-z0-9-]+(\.[a-z0-9-]+)+\//;
 const PATH_TOKEN = /^(\/|~\/|\.\/)/;
 const DAY_MS = 86_400_000;
@@ -52,20 +52,20 @@ function afterPath(token: string, from: number): string {
 	return cut < 0 ? "" : token.slice(from + cut);
 }
 
-function tokenSecret(token: string): boolean {
-	if (URL_TOKEN.test(token)) {
+function tokenSecret(raw: string): boolean {
+	const token = raw.replace(/^[([<"']+/, "").replace(/[)\]>"',.;:]+$/, "");
+	const found = URL_ANYWHERE.exec(token);
+	if (found) {
+		if (mixedRun(token.slice(0, found.index))) return true;
+		const link = found[0].replace(/[)\]>"',.;:]+$/, "");
 		try {
-			const url = new URL(token);
+			const url = new URL(link);
 			return [url.username, url.password, url.search, url.hash].some(mixedRun);
 		} catch {
-			return mixedRun(token);
+			return mixedRun(link);
 		}
 	}
-	if (LINK_TOKEN.test(token)) return mixedRun(afterPath(token, 0));
-	if (PATH_TOKEN.test(token)) {
-		const query = token.indexOf("?");
-		return query < 0 ? false : mixedRun(token.slice(query));
-	}
+	if (LINK_TOKEN.test(token) || PATH_TOKEN.test(token)) return mixedRun(afterPath(token, 0));
 	return mixedRun(token);
 }
 

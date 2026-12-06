@@ -161,6 +161,7 @@ test("a mixed run in a URL query or userinfo or a bare key is refused, links and
 		`https://maps.example.com/api/js?key=${key}`,
 		"https://user:Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0LmNbVcXz12@host/x",
 		key,
+		`/a/b#${key}`,
 	];
 	for (const [index, secret] of refused.entries()) {
 		const { home, memory } = open();
@@ -174,6 +175,11 @@ test("a mixed run in a URL query or userinfo or a bare key is refused, links and
 	const accepted = [
 		`https://docs.google.com/spreadsheets/d/${id}/edit`,
 		`docs.google.com/spreadsheets/d/${id}/edit`,
+		`[sheet](https://docs.google.com/spreadsheets/d/${id}/edit)`,
+		`(https://docs.google.com/spreadsheets/d/${id}/edit)`,
+		`<https://docs.google.com/spreadsheets/d/${id}/edit>`,
+		`"https://docs.google.com/spreadsheets/d/${id}/edit"`,
+		`link:https://docs.google.com/spreadsheets/d/${id}/edit`,
 		"/mnt/data/Projects/anphabe/Q4-2026/Reports",
 		"c6790bff955e8fae0387176543c1bf8c9f13cfd8",
 		"owner-briefs-for-every-open-work-item-in-q1x",
