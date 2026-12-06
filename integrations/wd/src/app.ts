@@ -340,7 +340,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 				if (row.conversation === lane) spool.finish(row.seq, "failed", "stopped");
 			}
 			if (child.conversationId !== null) {
-				void 0;
+				track(wdHarness.childConversation(child).then((conversation) => conversation.abort(context)));
 			}
 		}
 	};
