@@ -31,6 +31,7 @@ export type NewRoutine = {
 	readonly cron?: string;
 	readonly note: string;
 	readonly conversation: Conversation;
+	readonly child?: boolean;
 };
 
 export type Routine = {
@@ -39,6 +40,7 @@ export type Routine = {
 	readonly cron: string | null;
 	readonly note: string;
 	readonly conversation: Conversation;
+	readonly child: boolean;
 	readonly createdAt: number;
 	readonly nextAt: number;
 	readonly lastFiredAt: number | null;
@@ -83,7 +85,8 @@ CREATE TABLE IF NOT EXISTS routines (
 	conversation TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	next_at INTEGER NOT NULL,
-	last_fired_at INTEGER
+	last_fired_at INTEGER,
+	child INTEGER NOT NULL DEFAULT 0
 );
 `;
 
@@ -105,6 +108,7 @@ type RawRoutine = {
 	cron: string | null;
 	note: string;
 	conversation: string;
+	child?: number;
 	created_at: number;
 	next_at: number;
 	last_fired_at: number | null;
@@ -133,6 +137,7 @@ function toRoutine(raw: RawRoutine): Routine {
 		cron: raw.cron,
 		note: raw.note,
 		conversation: conversationOf(raw.conversation),
+		child: raw.child === 1,
 		createdAt: raw.created_at,
 		nextAt: raw.next_at,
 		lastFiredAt: raw.last_fired_at,
@@ -163,6 +168,8 @@ export class Schedule {
 		enableWal(db);
 		db.exec("PRAGMA synchronous = NORMAL");
 		db.exec(SCHEMA);
+		const columns = db.prepare("PRAGMA table_info(routines)").all() as { name: string }[];
+		if (!columns.some((column) => column.name === "child")) db.exec("ALTER TABLE routines ADD COLUMN child INTEGER NOT NULL DEFAULT 0");
 		return new Schedule(db);
 	}
 
@@ -214,12 +221,12 @@ export class Schedule {
 		if (nextAt === NEVER) return { ok: false, error: `bad cron expression ${JSON.stringify(input.cron)}: its time never comes` };
 		this.#db
 			.prepare(
-				`INSERT INTO routines (name, every_ms, cron, note, conversation, created_at, next_at, last_fired_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+				`INSERT INTO routines (name, every_ms, cron, note, conversation, child, created_at, next_at, last_fired_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
 				ON CONFLICT(name) DO UPDATE SET every_ms = excluded.every_ms, cron = excluded.cron, note = excluded.note,
-				conversation = excluded.conversation, created_at = excluded.created_at, next_at = excluded.next_at, last_fired_at = NULL`,
+				conversation = excluded.conversation, child = excluded.child, created_at = excluded.created_at, next_at = excluded.next_at, last_fired_at = NULL`,
 			)
-			.run(input.name, entry.everyMs, entry.cron, input.note, input.conversation, now, nextAt);
+			.run(input.name, entry.everyMs, entry.cron, input.note, input.conversation, input.child === true ? 1 : 0, now, nextAt);
 		return { ok: true, value: toRoutine(this.#db.prepare("SELECT * FROM routines WHERE name = ?").get(input.name) as RawRoutine) };
 	}
 

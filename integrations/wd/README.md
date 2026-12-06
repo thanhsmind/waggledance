@@ -44,8 +44,8 @@ wd reads the token file on each board call and never logs a token. With no token
 Everything is under `WD_HOME`, default `~/.waggledance/wd/`:
 
 - `pi.sqlite`: the Pi Durable store. Only the one wd process opens it; a second process on the same home is refused by `wd.lock`. Nothing else may open this file.
-- `spool.db`: the host spool (SQLite, WAL). Every outside caller reaches wd by inserting a row here and never touches the Pi store. Rows are keyed by a unique `key`; inserting a key twice leaves one row. wd drains rows in insert order and submits each with request id `<key>#<attempt>`, so a restart never runs a row twice. A row stores `source`, `text`, `deliver` (whether the answer goes to the owner), `conversation` (`owner` or `ops`), `attempt`, `status` (`pending`, `running`, `done`, `failed`) and `result`.
-- `spool.db` also holds the `outbox` table (one row per Telegram part sent, keyed by submission id and part index), the stored Telegram offset, and the `wakes` and `routines` tables of the schedule (below).
+- `spool.db`: the host spool (SQLite, WAL). Every outside caller reaches wd by inserting a row here and never touches the Pi store. Rows are keyed by a unique `key`; inserting a key twice leaves one row. wd drains rows in insert order and submits each with request id `<key>#<attempt>`, so a restart never runs a row twice. A row stores `source`, `text`, `deliver` (whether the answer goes to the owner), `conversation` (`owner`, `ops` or a child's lane `child-<n>`), `attempt`, `status` (`pending`, `running`, `done`, `failed`) and `result`.
+- `spool.db` also holds the `outbox` table (one row per Telegram part sent, keyed by submission id and part index), the stored Telegram offset, and the `wakes` and `routines` tables of the schedule and the `children` table (below).
 
 - `memory/`: one markdown file per memory (below). wd writes it through its memory tools; the owner reads and removes memories with `wd memory`.
 
@@ -64,20 +64,37 @@ On first start wd creates the routine `look` (cron `0 8-20/3 * * *`, owner conve
 
 The silence mark: a scheduled answer in the owner conversation that is empty or, after trimming, exactly `[im lặng]` is recorded done and not sent. wd uses it when `look` or a follow-up of its own has nothing worth the owner. A wake the owner asked for is always said, and wd says it is late when its due time has passed.
 
-wd's tools: `wake_set` (`note`, one of `at` as a local time like `2026-12-07 08:00` or `in` as a duration, `for_owner` when the owner asked for the reminder or timed task, `conversation` defaulting to the conversation wd is in), `wake_list`, `wake_cancel`, `routine_set` (`name`, `note`, one of `every` or `cron`, `conversation` default owner; an existing name is replaced), `routine_list` and `routine_remove`. `wake_set` is replay safe: the same tool call adds one wake. Each answer states the entry's next time in local time, and a bad input comes back as a tool error naming the problem.
+A routine can instead start a child (below) each time: `routine_set` with `child` true, or `wd routine add --child`. The note becomes the child's brief, headed `[lịch: routine <name>, hẹn <time>]`, and the child reports into the routine's conversation. Nothing is added to that conversation when the routine fires, so a check that finds nothing leaves nothing. A child routine is skipped, and moves to its next time, while its previous child still works. When 5 children already work, the routine moves on and leaves one row `[lịch: routine <name> bỏ qua: đã đủ 5 con]` in its conversation, once until that routine next starts a child. A child routine defaults to the owner conversation on the command line as it does in the tool. The seeded `look` stays an ordinary routine.
+
+wd's tools: `wake_set` (`note`, one of `at` as a local time like `2026-12-07 08:00` or `in` as a duration, `for_owner` when the owner asked for the reminder or timed task, `conversation` defaulting to the conversation wd is in), `wake_list`, `wake_cancel`, `routine_set` (`name`, `note`, one of `every` or `cron`, `conversation` default owner, `child` to start a child each time; an existing name is replaced), `routine_list` and `routine_remove`. `wake_set` is replay safe: the same tool call adds one wake. Each answer states the entry's next time in local time, and a bad input comes back as a tool error naming the problem.
 
 The same tables are written from a shell while wd runs. Both verbs open `spool.db` and never `pi.sqlite`, print one JSON object, and exit non-zero with the problem on a bad input:
 
 ```sh
 wd wake --note <text> (--at <local time> | --in <duration>) [--conversation owner|ops]
-wd routine add <name> --note <text> (--every <duration> | --cron <expr>) [--conversation owner|ops]
+wd routine add <name> --note <text> (--every <duration> | --cron <expr>) [--conversation owner|ops] [--child]
 wd routine list
 wd routine remove <name>
 ```
 
-`--conversation` defaults to `ops`, and a wake set this way records `cli` as who set it.
+`--conversation` defaults to `ops` (`owner` for a `--child` routine), and a wake set this way records `cli` as who set it.
 
 A scheduled wake and a daemon message wake are different things. `wd wake` sets a time-based wake in the schedule; it runs at its time as a row with source `schedule` and finishes by itself. `wd agent` answers the daemon's wake: it inserts a row with source `wake` at once and waits for that row's run to end. A leader's result for work that a scheduled owner run handed off reaches Telegram, because a schedule row's handoff origin follows its conversation (owner gives telegram, ops gives cron).
+
+## Read in the background: children
+
+A child is a background conversation on a brief wd writes, so wd stays free to answer the owner while it reads across projects, runs, the board and memory. A child has only read tools (`projects`, `state`, `runs`, `board_me`, `board_standard`, `board_inbox`, `board_list`, `board_get`, `board_subtasks`, `memory_read`, `memory_list`, `wake_list`, `routine_list`): it cannot hand work to leaders, write to the board, memory or schedule, or start children of its own.
+
+wd starts and follows children with one tool, `task`: `start` (`brief`), `list`, `result` (`id`), `message` (`id`, `text`) and `stop` (`id`). A child's brief and messages are spool rows in its lane `child-<n>`, so a restart resumes it; the `children` table of `spool.db` holds each child's parent conversation, brief, status (`working`, `done`, `failed`, `stopped`), times and last answer. At most 5 children work at once; a start beyond that comes back as a tool error naming the cap. A child's answer never goes to Telegram. When its run ends, one row headed `[con <n> xong]` with the answer goes to the parent conversation, `[con <n> lỗi: <reason>]` once when it failed, and nothing when the answer is exactly `[im lặng]` or the child was stopped. wd then decides what the owner hears.
+
+The owner lists and stops children from a shell, while wd runs:
+
+```sh
+wd children
+wd children stop <n>
+```
+
+`wd children` prints a JSON array of `id`, `parent`, `status`, `started`, `ended`, `routine`, `brief` and `answer` (the last two cut to 120 characters). `wd children stop <n>` prints `{"id":<n>,"stop":"queued"}`: it only marks the stop, and the running wd aborts the child's conversation and marks it `stopped` on its next pass. An unknown number, or a child that is not working, exits non-zero with the problem. Both verbs open only `spool.db`, never `pi.sqlite`, and exit non-zero when `WD_HOME` holds no `spool.db`.
 
 ## What wd remembers: the memory
 
@@ -139,7 +156,7 @@ The text comes from stdin. It inserts one spool row (the key is unique, a repeat
 wd status [--json]
 ```
 
-Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite`, changes no wd data and leaves `spool.db` byte-identical; when wd is stopped, SQLite may create the `spool.db-shm` and `spool.db-wal` companions. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the number of waiting wakes and routines with the next due time and its entry (zero when `spool.db` has no schedule tables yet), the memory count, the expired count, the changes since the last tidy and the time and answer of the newest `memory-tidy` row (`never` before the first), the newest five failed rows with their key and reason, and the rows whose Telegram send died. It reads the `memory/` folder without creating it. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
+Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite`, changes no wd data and leaves `spool.db` byte-identical; when wd is stopped, SQLite may create the `spool.db-shm` and `spool.db-wal` companions. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the number of waiting wakes and routines with the next due time and its entry (zero when `spool.db` has no schedule tables yet), the number of children working and of stops waiting for wd to apply (zero when `spool.db` has no `children` table yet), the memory count, the expired count, the changes since the last tidy and the time and answer of the newest `memory-tidy` row (`never` before the first), the newest five failed rows with their key and reason, and the rows whose Telegram send died. It reads the `memory/` folder without creating it. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
 
 ## When the model cannot answer
 

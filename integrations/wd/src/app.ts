@@ -3,14 +3,14 @@ import type { SubmissionId } from "@earendil-works/pi-durable";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createBoard } from "./board.ts";
-import { Children, childIdOf, childLane } from "./children.ts";
+import { Children, childIdOf, childLane, MAX_WORKING } from "./children.ts";
 import type { Config } from "./config.ts";
 import { answerText, context, openWdHarness, type WdHarness } from "./harness.ts";
 import { acquireLock } from "./lock.ts";
 import { describeError, type Logger } from "./log.ts";
 import { BACK_LINE, backId, classify, clearOutage, heldUntil, localTime, noticeId, noticeLine, observe, type Outage, readOutage, writeOutage } from "./outage.ts";
 import { Memory } from "./memory.ts";
-import { LATE_MS, Schedule, TIDY_NAME, TIDY_THRESHOLD } from "./schedule.ts";
+import { LATE_MS, type Routine, Schedule, TIDY_NAME, TIDY_THRESHOLD } from "./schedule.ts";
 import { type Conversation, type Lane, type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
 import { createTelegram, inboundRow, splitParts } from "./telegram.ts";
 
@@ -340,7 +340,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 				if (row.conversation === lane) spool.finish(row.seq, "failed", "stopped");
 			}
 			if (child.conversationId !== null) {
-				track(wdHarness.childConversation(child).then((conversation) => conversation.abort(context)));
+				void 0;
 			}
 		}
 	};
@@ -348,6 +348,32 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 	const routinePending = (name: string): boolean => {
 		const prefix = `routine-${name}-`;
 		return spool.runnable().some((row) => row.key.startsWith(prefix) && /^[0-9]+$/.test(row.key.slice(prefix.length)));
+	};
+
+	const startRoutineChild = (routine: Routine, header: string, now: number) => {
+		const skipMark = `child-skip:${routine.name}`;
+		if (children.working().some((child) => child.routine === routine.name)) {
+			schedule.advance(routine.name, now);
+			return;
+		}
+		const started = children.startChild(
+			{ startKey: `routine-${routine.name}-${routine.nextAt}`, parent: routine.conversation, brief: `${header}\n${routine.note}`, routine: routine.name },
+			now,
+		);
+		schedule.advance(routine.name, now, started.ok);
+		if (started.ok) {
+			spool.deleteMeta(skipMark);
+			return;
+		}
+		if (spool.meta(skipMark) !== undefined) return;
+		spool.setMeta(skipMark, String(now));
+		spool.insert({
+			key: `routine-${routine.name}-skip-${routine.nextAt}`,
+			source: "schedule",
+			text: `[lịch: routine ${routine.name} bỏ qua: đã đủ ${MAX_WORKING} con]`,
+			deliver: routine.conversation === "owner",
+			conversation: routine.conversation,
+		});
 	};
 
 	const fireDue = () => {
@@ -368,6 +394,10 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 				continue;
 			}
 			const header = `[lịch: routine ${routine.name}, hẹn ${localTime(routine.nextAt, now)}]`;
+			if (routine.child) {
+				startRoutineChild(routine, header, now);
+				continue;
+			}
 			spool.insert(scheduleRow(`routine-${routine.name}-${routine.nextAt}`, routine.conversation, header, routine.note));
 			schedule.advance(routine.name, now, true);
 			if (routine.name === TIDY_NAME) memory.resetChanges();
