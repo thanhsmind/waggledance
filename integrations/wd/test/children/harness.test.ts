@@ -300,11 +300,38 @@ test("a failed child run fails the rows queued behind it and runs no turn for th
 		await s.ask(1, "start alpha");
 		await until(() => s.spool.get("child-1-brief")?.status === "running", "the brief to run");
 		await s.ask(2, "msg 1 also beta");
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		assert.equal(rows(s.home, "child-1").find((row) => row.key.includes("-msg-"))?.status, "pending");
 		brief.open();
 		await until(() => s.children.get(1)?.status === "failed", "the child to fail");
 		await until(() => rows(s.home, "child-1").every((row) => row.status === "failed"), "the lane rows to fail");
 		assert.equal(rows(s.home, "child-1").length, 2);
 		assert.ok(!s.requests.some((request) => isChild(request, 1) && lastText(request).includes("also beta")));
+	} finally {
+		brief.open();
+		await s.close();
+	}
+});
+
+test("a message queued behind a running brief runs after it and each reports once", async () => {
+	const brief = gate();
+	const s = await scene((request) => {
+		if (owner(request)) return ownerTasks(request);
+		const text = lastText(request);
+		if (text.startsWith("[con 1 của wd")) return brief.opened.then(() => "brief answer");
+		return `msg answer`;
+	});
+	try {
+		await s.ask(1, "start alpha");
+		await until(() => s.spool.get("child-1-brief")?.status === "running", "the brief to run");
+		await s.ask(2, "msg 1 also beta");
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		assert.equal(rows(s.home, "child-1").find((row) => row.key.includes("-msg-"))?.status, "pending");
+		assert.equal(s.children.get(1)?.status, "working");
+		brief.open();
+		await until(() => s.children.get(1)?.status === "done", "the child to finish");
+		assert.deepEqual(rows(s.home, "child-1").map((row) => row.status), ["done", "done"]);
+		assert.deepEqual(reportsIn(s.home).map((row) => row.text), ["[con 1 xong]\nbrief answer", "[con 1 xong]\nmsg answer"]);
 	} finally {
 		brief.open();
 		await s.close();

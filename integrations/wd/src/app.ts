@@ -407,6 +407,9 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		}
 	};
 
+	const laneBusy = (row: SpoolRow): boolean =>
+		spool.runnable().some((other) => other.conversation === row.conversation && other.key !== row.key && inflight.has(other.key));
+
 	const drain = async () => {
 		fireDue();
 		applyStops();
@@ -415,6 +418,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		for (const row of spool.runnable()) {
 			if (signal.aborted) return;
 			if (inflight.has(row.key)) continue;
+			if (childIdOf(row.conversation) !== undefined && laneBusy(row)) continue;
 			inflight.add(row.key);
 			const typing = row.deliver && row.source !== "schedule" && row.source !== "child";
 			try {
