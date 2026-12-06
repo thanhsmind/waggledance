@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 
 export type Conversation = "owner" | "ops";
+export type Lane = Conversation | `child-${number}`;
 export type SpoolStatus = "pending" | "running" | "done" | "failed";
 export type Delivered = 0 | 1 | 2;
 
@@ -9,7 +10,7 @@ export type NewSpoolRow = {
 	readonly source: string;
 	readonly text: string;
 	readonly deliver: boolean;
-	readonly conversation: Conversation;
+	readonly conversation: Lane;
 };
 
 export type SpoolRow = NewSpoolRow & {
@@ -35,7 +36,7 @@ type Raw = {
 	delivered: number;
 };
 
-const SCHEMA = `
+export const SPOOL_SCHEMA = `
 CREATE TABLE IF NOT EXISTS spool (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT,
 	key TEXT NOT NULL UNIQUE,
@@ -62,6 +63,13 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 `;
 
+const CHILD_LANE = /^child-\d+$/;
+
+function laneOf(value: string): Lane {
+	if (value === "ops") return "ops";
+	return CHILD_LANE.test(value) ? (value as Lane) : "owner";
+}
+
 function toRow(raw: Raw): SpoolRow {
 	return {
 		seq: raw.seq,
@@ -69,7 +77,7 @@ function toRow(raw: Raw): SpoolRow {
 		source: raw.source,
 		text: raw.text,
 		deliver: raw.deliver === 1,
-		conversation: raw.conversation === "ops" ? "ops" : "owner",
+		conversation: laneOf(raw.conversation),
 		attempt: raw.attempt,
 		status: raw.status as SpoolStatus,
 		result: raw.result,
@@ -93,6 +101,13 @@ export function enableWal(db: DatabaseSync): void {
 	}
 }
 
+export function insertSpoolRow(db: DatabaseSync, row: NewSpoolRow, now: number): boolean {
+	const result = db
+		.prepare("INSERT OR IGNORE INTO spool (key, source, text, deliver, conversation, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+		.run(row.key, row.source, row.text, row.deliver ? 1 : 0, row.conversation, now);
+	return Number(result.changes) > 0;
+}
+
 export class Spool {
 	readonly #db: DatabaseSync;
 
@@ -105,17 +120,12 @@ export class Spool {
 		db.exec("PRAGMA busy_timeout = 5000");
 		enableWal(db);
 		db.exec("PRAGMA synchronous = NORMAL");
-		db.exec(SCHEMA);
+		db.exec(SPOOL_SCHEMA);
 		return new Spool(db);
 	}
 
 	insert(row: NewSpoolRow): boolean {
-		const result = this.#db
-			.prepare(
-				"INSERT OR IGNORE INTO spool (key, source, text, deliver, conversation, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-			)
-			.run(row.key, row.source, row.text, row.deliver ? 1 : 0, row.conversation, Date.now());
-		return Number(result.changes) > 0;
+		return insertSpoolRow(this.#db, row, Date.now());
 	}
 
 	get(key: string): SpoolRow | undefined {

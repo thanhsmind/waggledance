@@ -1,11 +1,12 @@
 import type { Models } from "@earendil-works/pi-ai/models";
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import { type Child, Children } from "./children.ts";
 import { DEFAULT_MODEL, providerOf } from "./config.ts";
 import { heldUntil, localTime, readOutage } from "./outage.ts";
 import { Schedule } from "./schedule.ts";
@@ -124,8 +125,8 @@ function openSchedule(env: CliEnv["env"]): Schedule {
 	return Schedule.open(path);
 }
 
-function laneOption(value: string | undefined): Conversation {
-	if (value === undefined) return "ops";
+function laneOption(value: string | undefined, fallback: Conversation = "ops"): Conversation {
+	if (value === undefined) return fallback;
 	const lane = LANES.find((name) => name === value);
 	if (lane === undefined) throw new UsageError(`--conversation must be one of ${LANES.join(", ")}`);
 	return lane;
@@ -159,17 +160,18 @@ export function runWake(args: string[], cli: CliEnv): CliResult {
 export function runRoutine(args: string[], cli: CliEnv): CliResult {
 	const [action, ...rest] = args;
 	if (action === "add") {
-		const { values, positionals } = parseWithPositionals(rest, { note: { type: "string" }, every: { type: "string" }, cron: { type: "string" }, conversation: { type: "string" } });
+		const { values, positionals } = parseWithPositionals(rest, { note: { type: "string" }, every: { type: "string" }, cron: { type: "string" }, conversation: { type: "string" }, child: { type: "boolean" } });
 		const [name, ...extra] = positionals;
 		if (name === undefined || extra.length > 0) throw new UsageError("routine add takes one name");
 		const note = required(values.note, "--note");
-		const conversation = laneOption(values.conversation);
+		const child = values.child === true;
+		const conversation = laneOption(values.conversation, child ? "owner" : "ops");
 		const every = values.every === undefined ? undefined : everyOf(values.every);
 		if (every !== undefined && !every.ok) throw new UsageError(every.error);
 		const now = Date.now();
 		const schedule = openSchedule(cli.env);
 		try {
-			const set = schedule.setRoutine({ name, note, conversation, ...(every === undefined ? {} : { everyMs: every.value }), ...(values.cron === undefined ? {} : { cron: values.cron }) }, now);
+			const set = schedule.setRoutine({ name, note, conversation, ...(child ? { child } : {}), ...(every === undefined ? {} : { everyMs: every.value }), ...(values.cron === undefined ? {} : { cron: values.cron }) }, now);
 			if (!set.ok) throw new UsageError(set.error);
 			return printed({ status: "ok", routine: routineView(set.value, now) });
 		} finally {
@@ -198,6 +200,55 @@ export function runRoutine(args: string[], cli: CliEnv): CliResult {
 		}
 	}
 	throw new UsageError("routine needs add, list or remove");
+}
+
+const HEAD = 120;
+
+function head(text: string | null): string | null {
+	return text === null || text.length <= HEAD ? text : `${text.slice(0, HEAD)}…`;
+}
+
+function childView(child: Child) {
+	return {
+		id: child.id,
+		parent: child.parent,
+		status: child.status,
+		started: new Date(child.startedAt).toISOString(),
+		ended: child.endedAt === null ? null : new Date(child.endedAt).toISOString(),
+		routine: child.routine,
+		brief: head(child.brief),
+		answer: head(child.answer),
+	};
+}
+
+function openChildren(env: CliEnv["env"]): Children | undefined {
+	const path = join(wdHome(env), "spool.db");
+	return existsSync(path) ? Children.open(path) : undefined;
+}
+
+export function runChildren(args: string[], cli: CliEnv): CliResult {
+	const [action, ...rest] = args;
+	if (action !== undefined && action !== "stop") throw new UsageError("children takes no verb or stop <n>");
+	const stopping = action === "stop";
+	let id = 0;
+	if (stopping) {
+		const { positionals } = parseWithPositionals(rest, {});
+		const [text, ...extra] = positionals;
+		id = text !== undefined && /^\d+$/.test(text) ? Number(text) : 0;
+		if (text === undefined || extra.length > 0) throw new UsageError("children stop takes one child number");
+	} else parse(rest, {});
+	const children = openChildren(cli.env);
+	if (children === undefined) return failure(`no wd state: ${join(wdHome(cli.env), "spool.db")} does not exist`);
+	try {
+		if (!stopping) return printed(children.list().map(childView));
+		const child = children.get(id);
+		if (child === undefined) return failure(`no child ${rest[0]}`);
+		if (child.status !== "working") return failure(`child ${id} is ${child.status}, not working`);
+		if (!children.requestStop(id)) return failure(`child ${id} is not working`);
+		return printed({ id, stop: "queued" });
+	} finally {
+		children.close();
+	}
 }
 
 export function runMemory(args: string[], cli: CliEnv): CliResult {
@@ -388,8 +439,9 @@ export async function runCli(argv: string[], readStdin: () => Promise<string>, c
 		if (verb === "wake") return runWake(rest, cli);
 		if (verb === "routine") return runRoutine(rest, cli);
 		if (verb === "memory") return runMemory(rest, cli);
+		if (verb === "children") return runChildren(rest, cli);
 		if (verb === "status") return runStatus(parse(rest, { json: { type: "boolean" } }).json === true, wdHome(cli.env), cli.env);
-		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd wake --note <text> (--at <local time> | --in <duration>) [--conversation owner|ops] | wd routine add <name> --note <text> (--every <duration> | --cron <expr>) [--conversation owner|ops] | wd routine list | wd routine remove <name> | wd memory list | wd memory show <name> | wd memory forget <name> | wd login [--provider <id>] | wd status [--json]");
+		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd wake --note <text> (--at <local time> | --in <duration>) [--conversation owner|ops] | wd routine add <name> --note <text> (--every <duration> | --cron <expr>) [--conversation owner|ops] [--child] | wd routine list | wd routine remove <name> | wd children [stop <n>] | wd memory list | wd memory show <name> | wd memory forget <name> | wd login [--provider <id>] | wd status [--json]");
 	} catch (error) {
 		return failure(error instanceof Error ? error.message : String(error));
 	}

@@ -64,6 +64,7 @@ export function routineView(routine: Routine, now: number) {
 		name: routine.name,
 		...(routine.everyMs === null ? { cron: routine.cron } : { everyMs: routine.everyMs }),
 		conversation: routine.conversation,
+		...(routine.child ? { child: true } : {}),
 		next: localTime(routine.nextAt, now),
 		nextAt: routine.nextAt,
 		note: routine.note,
@@ -139,8 +140,8 @@ export function createScheduleTools(schedule: ScheduleDeps | undefined): ToolReg
 		defineTool({
 			name: "routine_set",
 			description:
-				"Create or replace a named routine that wakes you again and again with a note. Give exactly one of every (a duration like 30m, 2h, 1d) or cron (five fields, minute hour day-of-month month day-of-week, in local time). conversation is owner or ops and defaults to owner. Setting a name that exists replaces that routine. The reply states the routine's next time in local time.",
-			parameters: obj({ name: str(), note: str(), every: opt(str()), cron: opt(str()), conversation: opt(oneOf(LANES)) }),
+				"Create or replace a named routine that wakes you again and again with a note. Give exactly one of every (a duration like 30m, 2h, 1d) or cron (five fields, minute hour day-of-month month day-of-week, in local time). conversation is owner or ops and defaults to owner. Set child true to start a background child at each time with the note as its brief, reporting into that conversation, instead of waking you with the note; it is skipped while its previous child still works. Setting a name that exists replaces that routine. The reply states the routine's next time in local time.",
+			parameters: obj({ name: str(), note: str(), every: opt(str()), cron: opt(str()), conversation: opt(oneOf(LANES)), child: opt(bool()) }),
 			replay: "safe",
 			execute: guarded((deps, args) => {
 				if (!present(args.note)) return refused("routine_set needs a note.");
@@ -152,6 +153,7 @@ export function createScheduleTools(schedule: ScheduleDeps | undefined): ToolReg
 						name: args.name,
 						note: args.note,
 						conversation: args.conversation ?? "owner",
+						...(args.child === true ? { child: true } : {}),
 						...(every === undefined ? {} : { everyMs: every.value }),
 						...(present(args.cron) ? { cron: args.cron } : {}),
 					},

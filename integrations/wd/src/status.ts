@@ -18,6 +18,11 @@ export type ScheduleReport = {
 	readonly next: { readonly at: number; readonly entry: string } | null;
 };
 
+export type ChildrenReport = {
+	readonly working: number;
+	readonly stops: number;
+};
+
 export type MemoryReport = {
 	readonly count: number;
 	readonly expired: number;
@@ -34,6 +39,7 @@ export type StatusReport = {
 	readonly spool: readonly { readonly source: string; readonly status: string; readonly count: number }[];
 	readonly schedule: ScheduleReport;
 	readonly memory: MemoryReport;
+	readonly children: ChildrenReport;
 	readonly failed: readonly { readonly key: string; readonly reason: string }[];
 	readonly dead: readonly string[];
 };
@@ -59,6 +65,15 @@ function memoryIn(db: DatabaseSync, home: string, secrets: readonly string[], no
 		changes: Number(changes?.value ?? "0"),
 		tidy: tidy === undefined ? null : { at: Number(tidy.created_at), answer: tidy.result === null ? "no answer yet" : scrub(tidy.result, secrets) },
 	};
+}
+
+function childrenIn(db: DatabaseSync): ChildrenReport {
+	const table = db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'children'").get() as { count: number };
+	if (Number(table.count) < 1) return { working: 0, stops: 0 };
+	const row = db
+		.prepare("SELECT COUNT(*) AS working, COALESCE(SUM(stop_requested), 0) AS stops FROM children WHERE status = 'working'")
+		.get() as { working: number; stops: number };
+	return { working: Number(row.working), stops: Number(row.stops) };
 }
 
 function alive(pid: number): boolean {
@@ -155,6 +170,7 @@ export function buildStatus(home: string, env: Env, now: number = Date.now()): S
 			logins: loginsIn(home),
 			schedule: scheduleIn(db, dbPath),
 			memory: memoryIn(db, home, secrets, now),
+			children: childrenIn(db),
 			spool: counts.map((row) => ({ source: row.source, status: row.status, count: Number(row.count) })),
 			failed: failed.map((row) => ({ key: row.key, reason: row.result === null ? "no reason recorded" : scrub(row.result, secrets) })),
 			dead: dead.map((row) => row.key),
@@ -192,6 +208,8 @@ export function renderStatus(report: StatusReport, now: number): string {
 	const { memory } = report;
 	lines.push(`memory: ${memory.count} ${memory.count === 1 ? "memory" : "memories"}, ${memory.expired} expired, ${memory.changes} ${memory.changes === 1 ? "change" : "changes"} since the last tidy`);
 	lines.push(memory.tidy === null ? "  last tidy: never" : `  last tidy: ${localTime(memory.tidy.at, now)}: ${memory.tidy.answer}`);
+	const { children } = report;
+	lines.push(`children: ${children.working} working, ${children.stops} ${children.stops === 1 ? "stop" : "stops"} pending`);
 	if (report.failed.length > 0) {
 		lines.push(`newest failed (up to ${FAILED_SHOWN}):`);
 		for (const row of report.failed) lines.push(`  ${row.key}: ${row.reason}`);
