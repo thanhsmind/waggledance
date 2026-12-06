@@ -35,7 +35,10 @@ export function createMemoryTools(deps: MemoryDeps | undefined): ToolRegistratio
 		];
 	}
 	const { store } = deps;
-	const tidying = (conversationId: unknown) => TIDY_KEY.test(deps.runningOf(Number(conversationId))?.key ?? "");
+	const tidying = (conversationId: unknown) => {
+		const running = deps.runningOf(Number(conversationId));
+		return running?.source === "schedule" && TIDY_KEY.test(running.key);
+	};
 	return [
 		defineTool({
 			name: "memory_save",

@@ -154,3 +154,33 @@ test("the 250-memory cut keeps 200 lines and names the 50 left out", () => {
 	assert.equal(lines.length, 202);
 	assert.equal(lines.at(-1), "(50 more memories left out of this index; use memory_list)");
 });
+
+test("a mixed run in a URL query or userinfo or a bare key is refused, links and paths are accepted", () => {
+	const key = "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY";
+	const refused = [
+		`https://maps.example.com/api/js?key=${key}`,
+		"https://user:Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0LmNbVcXz12@host/x",
+		key,
+	];
+	for (const [index, secret] of refused.entries()) {
+		const { home, memory } = open();
+		assert.throws(
+			() => memory.save(input(`leak${index}`, { body: `see ${secret}` }), NOW),
+			(error: Error) => error instanceof MemoryRefused && !error.message.includes(secret),
+		);
+		assert.deepEqual(files(home), []);
+	}
+	const id = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfG";
+	const accepted = [
+		`https://docs.google.com/spreadsheets/d/${id}/edit`,
+		`docs.google.com/spreadsheets/d/${id}/edit`,
+		"/mnt/data/Projects/anphabe/Q4-2026/Reports",
+		"c6790bff955e8fae0387176543c1bf8c9f13cfd8",
+		"owner-briefs-for-every-open-work-item-in-q1x",
+	];
+	const { memory } = open();
+	for (const [index, body] of accepted.entries()) {
+		memory.save(input(`ok${index}`, { body }), NOW);
+		assert.equal(memory.read(`ok${index}`)?.body, body);
+	}
+});

@@ -13,6 +13,9 @@ const SOURCE = /^(owner|wd|board|leader:[a-z0-9][a-z0-9-]{0,63})$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const TOKEN_PREFIX = /(^|[^A-Za-z0-9])(sk-|ghp_|gho_|github_pat_|xox|AKIA|glpat-|Bearer |-----BEGIN)/;
 const RUN = /[A-Za-z0-9_+/=-]{32,}/g;
+const URL_TOKEN = /^[a-z][a-z0-9+.-]*:\/\//;
+const LINK_TOKEN = /^[a-z0-9-]+(\.[a-z0-9-]+)+\//;
+const PATH_TOKEN = /^(\/|~\/|\.\/)/;
 const DAY_MS = 86_400_000;
 
 export type MemoryInput = {
@@ -37,15 +40,37 @@ export type MemoryList = { readonly memories: StoredMemory[]; readonly problems:
 
 export class MemoryRefused extends Error {}
 
-function looksSecret(text: string): boolean {
-	if (TOKEN_PREFIX.test(text)) return true;
-	for (const token of text.split(/\s+/)) {
-		if (token.includes("://")) continue;
-		for (const run of token.match(RUN) ?? []) {
-			if (/[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run)) return true;
-		}
+function mixedRun(text: string): boolean {
+	for (const run of text.match(RUN) ?? []) {
+		if (/[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run)) return true;
 	}
 	return false;
+}
+
+function afterPath(token: string, from: number): string {
+	const cut = token.slice(from).search(/[?#]/);
+	return cut < 0 ? "" : token.slice(from + cut);
+}
+
+function tokenSecret(token: string): boolean {
+	if (URL_TOKEN.test(token)) {
+		try {
+			const url = new URL(token);
+			return [url.username, url.password, url.search, url.hash].some(mixedRun);
+		} catch {
+			return mixedRun(token);
+		}
+	}
+	if (LINK_TOKEN.test(token)) return mixedRun(afterPath(token, 0));
+	if (PATH_TOKEN.test(token)) {
+		const query = token.indexOf("?");
+		return query < 0 ? false : mixedRun(token.slice(query));
+	}
+	return mixedRun(token);
+}
+
+function looksSecret(text: string): boolean {
+	return TOKEN_PREFIX.test(text) || text.split(/\s+/).some(tokenSecret);
 }
 
 function localDay(ms: number): string {
