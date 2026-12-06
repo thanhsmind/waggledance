@@ -21,6 +21,7 @@ are new files, and nothing runs an upgrade or an onboard.
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
 | bos-1 | Write the beehive-ops skill and the wd memory card | .claude/skills/beehive-ops/SKILL.md, .claude/skills/beehive-ops/wd-card.md | — | the leader can load beehive-ops; wd can save and read the card | frontmatter, pointers, Memory.save |
+| bos-2 | Check the skill and card against code and live help | — | bos-1 | — | herded read-only guard review |
 
 ```json
 [
@@ -53,6 +54,29 @@ are new files, and nothing runs an upgrade or an onboard.
         {"path": ".claude/skills/beehive-ops/wd-card.md", "substantive": "wd memory card"}
       ],
       "key_links": ["wd-card.md points at SKILL.md; SKILL.md cites bulk-upgrade.md for the skip order"]
+    }
+  },
+  {
+    "id": "bos-2",
+    "feature": "beehive-ops-skill",
+    "title": "Check the beehive-ops skill and wd card against code and live help",
+    "lane": "small",
+    "role": "test",
+    "status": "open",
+    "deps": ["bos-1"],
+    "decisions": ["D1", "D2", "D3", "D4"],
+    "files": [".claude/skills/beehive-ops/SKILL.md", ".claude/skills/beehive-ops/wd-card.md"],
+    "read_first": [".claude/skills/beehive-ops/SKILL.md", ".claude/skills/beehive-ops/wd-card.md"],
+    "affects_skills": [],
+    "affects_specs": [],
+    "action": "Read-only parity and pointer check of SKILL.md and wd-card.md against bee_upgrade.rs, bee.rs, the wd tools and live --help output; report P1/P2/P3.",
+    "verify": "herded guard review of the frozen head",
+    "must_haves": {
+      "why": "a skill that names a command or reason the code lacks misleads every later run",
+      "out_of_scope": ["editing the skill", "running any upgrade or onboard"],
+      "truths": ["every command, flag, path, skip reason, outcome and tool named in the skill exists"],
+      "artifacts": [],
+      "key_links": ["checks bos-1's two files"]
     }
   }
 ]
