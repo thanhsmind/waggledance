@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { startWd } from "../../src/app.ts";
 import { localTime } from "../../src/outage.ts";
-import { LOOK_CRON, LOOK_NAME, Schedule } from "../../src/schedule.ts";
+import { LOOK_CRON, LOOK_NAME, Schedule, TIDY_CRON, TIDY_NAME, TIDY_NOTE } from "../../src/schedule.ts";
 import { Spool } from "../../src/spool.ts";
 import { pause, skewClock } from "../outage/support.ts";
 import { config, fakeModel, fakeTelegram, lastUserText, tempHome, timing, until, withSpool } from "../support.ts";
@@ -36,7 +36,9 @@ function homeWithoutLook(): string {
 	const home = tempHome();
 	withSpool(home, (spool) => withSchedule(home, (schedule) => {
 		schedule.seedLook(Date.now(), spool);
+		schedule.seedTidy(Date.now(), spool);
 		schedule.removeRoutine(LOOK_NAME);
+		schedule.removeRoutine(TIDY_NAME);
 	}));
 	return home;
 }
@@ -222,7 +224,22 @@ test("look exists after the first start and is not added again after it is remov
 	assert.equal(withSchedule(home, (schedule) => schedule.removeRoutine(LOOK_NAME)), true);
 	wd = await running(home, []);
 	await wd.stop();
-	assert.deepEqual(withSchedule(home, (schedule) => schedule.listRoutines()), []);
+	assert.deepEqual(withSchedule(home, (schedule) => schedule.listRoutines().filter((routine) => routine.name === LOOK_NAME)), []);
+});
+
+test("memory-tidy exists after the first start in ops at 03:00 and is not added again after it is removed", async () => {
+	const home = tempHome();
+	let wd = await running(home, []);
+	await wd.stop();
+	const tidy = withSchedule(home, (schedule) => schedule.listRoutines().find((routine) => routine.name === TIDY_NAME));
+	assert.equal(tidy?.cron, TIDY_CRON);
+	assert.equal(tidy?.conversation, "ops");
+	assert.equal(tidy?.note, TIDY_NOTE);
+	assert.equal(new Date(tidy?.nextAt ?? 0).getHours(), 3);
+	assert.equal(withSchedule(home, (schedule) => schedule.removeRoutine(TIDY_NAME)), true);
+	wd = await running(home, []);
+	await wd.stop();
+	assert.deepEqual(withSchedule(home, (schedule) => schedule.listRoutines().filter((routine) => routine.name === TIDY_NAME)), []);
 });
 
 test("an owner schedule answer of [im lặng], spaced [im lặng] or nothing sends nothing, while a normal answer is sent", async () => {

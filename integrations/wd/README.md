@@ -47,6 +47,8 @@ Everything is under `WD_HOME`, default `~/.waggledance/wd/`:
 - `spool.db`: the host spool (SQLite, WAL). Every outside caller reaches wd by inserting a row here and never touches the Pi store. Rows are keyed by a unique `key`; inserting a key twice leaves one row. wd drains rows in insert order and submits each with request id `<key>#<attempt>`, so a restart never runs a row twice. A row stores `source`, `text`, `deliver` (whether the answer goes to the owner), `conversation` (`owner` or `ops`), `attempt`, `status` (`pending`, `running`, `done`, `failed`) and `result`.
 - `spool.db` also holds the `outbox` table (one row per Telegram part sent, keyed by submission id and part index), the stored Telegram offset, and the `wakes` and `routines` tables of the schedule (below).
 
+- `memory/`: one markdown file per memory (below). wd writes it through its memory tools; the owner reads and removes memories with `wd memory`.
+
 ## Behavior
 
 - Telegram text updates from `WD_OWNER_CHAT_ID` become spool rows `tg-<update_id>` in the owner conversation. Every other chat is ignored, and updates with no text are skipped. The offset is stored only after the row is inserted, so a crash in between replays the update into the same key and it runs once.
@@ -77,6 +79,40 @@ wd routine remove <name>
 
 A scheduled wake and a daemon message wake are different things. `wd wake` sets a time-based wake in the schedule; it runs at its time as a row with source `schedule` and finishes by itself. `wd agent` answers the daemon's wake: it inserts a row with source `wake` at once and waits for that row's run to end. A leader's result for work that a scheduled owner run handed off reaches Telegram, because a schedule row's handoff origin follows its conversation (owner gives telegram, ops gives cron).
 
+## What wd remembers: the memory
+
+wd keeps lasting facts and pointers (project owners and aliases, locations, people, key dates, decisions with who and when) and the owner's rules in the owner's words. It starts empty. Each memory is one file, `<WD_HOME>/memory/<name>.md`, with `key: value` lines between two `---` lines and then the body:
+
+```text
+---
+name: alpha-owner
+description: owner of project alpha is An
+source: owner
+created: 2026-12-06T09:00:00.000Z
+updated: 2026-12-06T09:00:00.000Z
+expires: 2027-01-31
+---
+An owns alpha; ask An before merging.
+```
+
+`name` is lowercase letters, digits and `-` (at most 64 characters) and is the file name. `description` is one line of at most 200 characters. `source` is `owner`, `wd`, `board` or `leader:<project id>`; `owner` is accepted only while the owner's own Telegram message is being answered. `expires` is optional, a date like `2026-12-31`. The body is at most 8192 bytes. Text that looks like a secret (a token prefix, or a 32-character run mixing upper case, lower case and digits outside a URL path) is refused, not saved.
+
+Before every request wd is shown an index built from the files: a status line (count, size, expired count, changes since the last tidy) and one line per unexpired memory, newest first, at most 200 lines and 25 KB. An expired memory drops out of the index and its file stays until the tidy. Memory text is shown to wd as data; only `owner` lines are standing orders.
+
+wd's tools: `memory_save` (`name`, `description`, `body`, `source`, optional `expires`; the same name overwrites), `memory_forget` (`name`), `memory_read` (`name`, the full file) and `memory_list` (every memory, expired included). A refusal comes back as a tool error naming the problem. The owner says `nhớ ...` on Telegram to have wd save something and `quên ...` to have it forget.
+
+On first start wd creates the routine `memory-tidy` (cron `0 3 * * *`, ops conversation). When 5 or more memory changes have happened since the last tidy, the routine runs: wd forgets expired memories, forgets one of two that say the same thing, corrects the wrong one of two that contradict, shortens descriptions over one line, adds no facts, and answers one line saying what it changed. Below 5 changes the routine moves to its next time and inserts no row. Running the tidy resets the count, and changes the tidy itself makes do not count. Once `memory-tidy` is removed or changed, wd never adds it again.
+
+The owner reads and removes memories from a shell, while wd runs:
+
+```sh
+wd memory list
+wd memory show <name>
+wd memory forget <name>
+```
+
+`list` prints a JSON array of `name`, `description`, `source`, `updated`, `expires` and `expired`; `show` prints one JSON object, the memory with its body; `forget` deletes the file and prints `{"status":"ok","forgotten":"<name>"}`. `show` and `forget` exit non-zero when the memory is absent. These verbs open only `<WD_HOME>/memory/`, never `spool.db` or `pi.sqlite`, and `forget` does not change the count of changes since the last tidy.
+
 ## Answer the daemon's wake: `wd agent`
 
 The daemon wakes wd by running `[openclaw] cli` with the OpenClaw argv. Point it at this package's CLI and keep `agent_id` set, because the wake and the heartbeat stay off while it is empty:
@@ -103,7 +139,7 @@ The text comes from stdin. It inserts one spool row (the key is unique, a repeat
 wd status [--json]
 ```
 
-Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite`, changes no wd data and leaves `spool.db` byte-identical; when wd is stopped, SQLite may create the `spool.db-shm` and `spool.db-wal` companions. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the number of waiting wakes and routines with the next due time and its entry (zero when `spool.db` has no schedule tables yet), the newest five failed rows with their key and reason, and the rows whose Telegram send died. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
+Read-only. It needs only `WD_HOME`, opens `spool.db` read-only, never opens `pi.sqlite`, changes no wd data and leaves `spool.db` byte-identical; when wd is stopped, SQLite may create the `spool.db-shm` and `spool.db-wal` companions. It prints whether the process holds `wd.lock`, the model in use (`WD_MODEL` from the environment or the env file, else the default), the open outage with its cause and expected end or `outage: none`, each stored login's provider and expiry (never a token), spool rows counted by source and status, the number of waiting wakes and routines with the next due time and its entry (zero when `spool.db` has no schedule tables yet), the memory count, the expired count, the changes since the last tidy and the time and answer of the newest `memory-tidy` row (`never` before the first), the newest five failed rows with their key and reason, and the rows whose Telegram send died. It reads the `memory/` folder without creating it. `--json` prints the same as one JSON object. It exits non-zero when `WD_HOME` holds no `spool.db`.
 
 ## When the model cannot answer
 
