@@ -10,7 +10,7 @@ import { DEFAULT_MODEL, providerOf } from "./config.ts";
 import { heldUntil, localTime, readOutage } from "./outage.ts";
 import { Schedule } from "./schedule.ts";
 import { type Conversation, type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
-import { runStatus } from "./status.ts";
+import { expiredOn, openMemories, runStatus } from "./status.ts";
 import { everyOf, routineView, wakeView, whenOf } from "./tools/schedule.ts";
 
 export type CliResult = { readonly code: number; readonly stdout: string };
@@ -200,6 +200,38 @@ export function runRoutine(args: string[], cli: CliEnv): CliResult {
 	throw new UsageError("routine needs add, list or remove");
 }
 
+export function runMemory(args: string[], cli: CliEnv): CliResult {
+	const [action, ...rest] = args;
+	const store = openMemories(wdHome(cli.env));
+	const now = Date.now();
+	if (action === "list") {
+		parse(rest, {});
+		const memories = store?.list().memories ?? [];
+		return printed(
+			memories.map((memory) => ({
+				name: memory.name,
+				description: memory.description,
+				source: memory.source,
+				updated: memory.updated,
+				expires: memory.expires ?? null,
+				expired: expiredOn(memory, now),
+			})),
+		);
+	}
+	if (action === "show" || action === "forget") {
+		const { positionals } = parseWithPositionals(rest, {});
+		const [name, ...extra] = positionals;
+		if (name === undefined || extra.length > 0) throw new UsageError(`memory ${action} takes one name`);
+		const missing = () => failure(`no memory named ${JSON.stringify(name)}`);
+		if (action === "show") {
+			const memory = store?.read(name);
+			return memory === undefined ? missing() : printed({ ...memory, expires: memory.expires ?? null, expired: expiredOn(memory, now) });
+		}
+		return store?.forget(name, false) === true ? printed({ status: "ok", forgotten: name }) : missing();
+	}
+	throw new UsageError("memory needs list, show or forget");
+}
+
 function settled(outcome: Outcome, key: string, limitMs: number, onDone: (row: SpoolRow) => string, onHeld: (resumeAt: number) => CliResult): CliResult {
 	if (outcome.kind === "done") return { code: 0, stdout: onDone(outcome.row) };
 	if (outcome.kind === "held") return onHeld(outcome.resumeAt);
@@ -355,8 +387,9 @@ export async function runCli(argv: string[], readStdin: () => Promise<string>, c
 		if (verb === "submit") return await runSubmit(rest, await readStdin(), cli);
 		if (verb === "wake") return runWake(rest, cli);
 		if (verb === "routine") return runRoutine(rest, cli);
+		if (verb === "memory") return runMemory(rest, cli);
 		if (verb === "status") return runStatus(parse(rest, { json: { type: "boolean" } }).json === true, wdHome(cli.env), cli.env);
-		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd wake --note <text> (--at <local time> | --in <duration>) [--conversation owner|ops] | wd routine add <name> --note <text> (--every <duration> | --cron <expr>) [--conversation owner|ops] | wd routine list | wd routine remove <name> | wd login [--provider <id>] | wd status [--json]");
+		throw new UsageError("usage: wd agent --agent <id> --message <frame> ... | wd submit --key <key> --source <main|board> [--deliver] [--wait] | wd wake --note <text> (--at <local time> | --in <duration>) [--conversation owner|ops] | wd routine add <name> --note <text> (--every <duration> | --cron <expr>) [--conversation owner|ops] | wd routine list | wd routine remove <name> | wd memory list | wd memory show <name> | wd memory forget <name> | wd login [--provider <id>] | wd status [--json]");
 	} catch (error) {
 		return failure(error instanceof Error ? error.message : String(error));
 	}

@@ -8,7 +8,8 @@ import { answerText, context, openWdHarness, type WdHarness } from "./harness.ts
 import { acquireLock } from "./lock.ts";
 import { describeError, type Logger } from "./log.ts";
 import { BACK_LINE, backId, classify, clearOutage, heldUntil, localTime, noticeId, noticeLine, observe, type Outage, readOutage, writeOutage } from "./outage.ts";
-import { LATE_MS, Schedule } from "./schedule.ts";
+import { Memory } from "./memory.ts";
+import { LATE_MS, Schedule, TIDY_NAME, TIDY_THRESHOLD } from "./schedule.ts";
 import { type Conversation, type NewSpoolRow, Spool, type SpoolRow } from "./spool.ts";
 import { createTelegram, inboundRow, splitParts } from "./telegram.ts";
 
@@ -73,8 +74,10 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 	const spool = Spool.open(join(config.home, "spool.db"));
 	const schedule = Schedule.open(join(config.home, "spool.db"));
 	const startedAt = Date.now();
+	const memory = new Memory(config.home, spool);
 	schedule.settle(startedAt);
 	schedule.seedLook(startedAt, spool);
+	schedule.seedTidy(startedAt, spool);
 	const board = config.board === undefined ? undefined : createBoard(config.board, deps.hide === undefined ? {} : { onToken: deps.hide });
 	const telegram = createTelegram({
 		token: config.telegramToken,
@@ -102,6 +105,7 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 			models: deps.models,
 			spool,
 			schedule,
+			memory,
 			...(board === undefined ? {} : { board }),
 			onFailure: fail,
 			onReport: (kind) => log(`pi-durable report: ${kind}`),
@@ -310,9 +314,14 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 				schedule.advance(routine.name, now);
 				continue;
 			}
+			if (routine.name === TIDY_NAME && memory.changes() < TIDY_THRESHOLD) {
+				schedule.advance(routine.name, now);
+				continue;
+			}
 			const header = `[lịch: routine ${routine.name}, hẹn ${localTime(routine.nextAt, now)}]`;
 			spool.insert(scheduleRow(`routine-${routine.name}-${routine.nextAt}`, routine.conversation, header, routine.note));
 			schedule.advance(routine.name, now, true);
+			if (routine.name === TIDY_NAME) memory.resetChanges();
 		}
 	};
 

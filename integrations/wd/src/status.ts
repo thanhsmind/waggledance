@@ -2,8 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_MODEL, parseEnvFile } from "./config.ts";
+import { CHANGES_KEY, Memory, type StoredMemory } from "./memory.ts";
 import { type Cause, localTime, type Outage, readOutage } from "./outage.ts";
-import { NEVER, Schedule } from "./schedule.ts";
+import { NEVER, Schedule, TIDY_NAME } from "./schedule.ts";
 
 const FAILED_SHOWN = 5;
 const REASON_CHARS = 160;
@@ -17,6 +18,13 @@ export type ScheduleReport = {
 	readonly next: { readonly at: number; readonly entry: string } | null;
 };
 
+export type MemoryReport = {
+	readonly count: number;
+	readonly expired: number;
+	readonly changes: number;
+	readonly tidy: { readonly at: number; readonly answer: string } | null;
+};
+
 export type StatusReport = {
 	readonly home: string;
 	readonly process: { readonly running: boolean; readonly pid: number | null };
@@ -25,9 +33,33 @@ export type StatusReport = {
 	readonly logins: readonly { readonly provider: string; readonly type: string; readonly expiresAt: number | null }[];
 	readonly spool: readonly { readonly source: string; readonly status: string; readonly count: number }[];
 	readonly schedule: ScheduleReport;
+	readonly memory: MemoryReport;
 	readonly failed: readonly { readonly key: string; readonly reason: string }[];
 	readonly dead: readonly string[];
 };
+
+export function openMemories(home: string): Memory | undefined {
+	return existsSync(join(home, "memory")) ? new Memory(home) : undefined;
+}
+
+export function expiredOn(memory: Pick<StoredMemory, "expires">, now: number): boolean {
+	const date = new Date(now);
+	const pad = (value: number) => String(value).padStart(2, "0");
+	const today = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+	return memory.expires !== undefined && memory.expires < today;
+}
+
+function memoryIn(db: DatabaseSync, home: string, secrets: readonly string[], now: number): MemoryReport {
+	const memories = openMemories(home)?.list().memories ?? [];
+	const changes = db.prepare("SELECT value FROM meta WHERE name = ?").get(CHANGES_KEY) as { value: string } | undefined;
+	const tidy = db.prepare("SELECT created_at, result FROM spool WHERE key LIKE ? ORDER BY seq DESC LIMIT 1").get(`routine-${TIDY_NAME}-%`) as { created_at: number; result: string | null } | undefined;
+	return {
+		count: memories.length,
+		expired: memories.filter((memory) => expiredOn(memory, now)).length,
+		changes: Number(changes?.value ?? "0"),
+		tidy: tidy === undefined ? null : { at: Number(tidy.created_at), answer: tidy.result === null ? "no answer yet" : scrub(tidy.result, secrets) },
+	};
+}
 
 function alive(pid: number): boolean {
 	try {
@@ -103,7 +135,7 @@ function scheduleIn(db: DatabaseSync, dbPath: string): ScheduleReport {
 	}
 }
 
-export function buildStatus(home: string, env: Env): StatusReport {
+export function buildStatus(home: string, env: Env, now: number = Date.now()): StatusReport {
 	const dbPath = join(home, "spool.db");
 	if (!existsSync(dbPath)) throw new Error(`no wd state: ${dbPath} does not exist`);
 	const file = envFileValues(env);
@@ -122,6 +154,7 @@ export function buildStatus(home: string, env: Env): StatusReport {
 			outage: outage === undefined || outage.closed ? null : { cause: outage.cause, startedAt: outage.startedAt, resumeAt: outage.resumeAt },
 			logins: loginsIn(home),
 			schedule: scheduleIn(db, dbPath),
+			memory: memoryIn(db, home, secrets, now),
 			spool: counts.map((row) => ({ source: row.source, status: row.status, count: Number(row.count) })),
 			failed: failed.map((row) => ({ key: row.key, reason: row.result === null ? "no reason recorded" : scrub(row.result, secrets) })),
 			dead: dead.map((row) => row.key),
@@ -156,6 +189,9 @@ export function renderStatus(report: StatusReport, now: number): string {
 	const { schedule } = report;
 	lines.push(`schedule: ${schedule.wakes} ${schedule.wakes === 1 ? "wake" : "wakes"}, ${schedule.routines} ${schedule.routines === 1 ? "routine" : "routines"}`);
 	lines.push(schedule.next === null ? "  next: none" : `  next: ${schedule.next.entry} at ${localTime(schedule.next.at, now)}`);
+	const { memory } = report;
+	lines.push(`memory: ${memory.count} ${memory.count === 1 ? "memory" : "memories"}, ${memory.expired} expired, ${memory.changes} ${memory.changes === 1 ? "change" : "changes"} since the last tidy`);
+	lines.push(memory.tidy === null ? "  last tidy: never" : `  last tidy: ${localTime(memory.tidy.at, now)}: ${memory.tidy.answer}`);
 	if (report.failed.length > 0) {
 		lines.push(`newest failed (up to ${FAILED_SHOWN}):`);
 		for (const row of report.failed) lines.push(`  ${row.key}: ${row.reason}`);
@@ -166,6 +202,6 @@ export function renderStatus(report: StatusReport, now: number): string {
 }
 
 export function runStatus(json: boolean, home: string, env: Env, now: number = Date.now()): { readonly code: 0; readonly stdout: string } {
-	const report = buildStatus(home, env);
+	const report = buildStatus(home, env, now);
 	return { code: 0, stdout: json ? `${JSON.stringify(report)}\n` : renderStatus(report, now) };
 }

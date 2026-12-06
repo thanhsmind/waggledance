@@ -53,7 +53,14 @@ export const LOOK_CRON = "0 8-20/3 * * *";
 export const LOOK_NOTE =
 	"Look around: check open handoffs and waggledance runs with the projects and task tools, and the board, for work that is stuck, late, failed or waiting on the owner. Tell the owner only what needs them, in short Vietnamese. If nothing does, answer exactly [im lặng].";
 
+export const TIDY_NAME = "memory-tidy";
+export const TIDY_THRESHOLD = 5;
+export const TIDY_CRON = "0 3 * * *";
+export const TIDY_NOTE =
+	"Tidy your memory: forget expired memories, forget one of two memories that say the same thing, correct the wrong one of two that contradict, shorten descriptions over one line; add no new facts and keep owner rules in the owner's words. Answer with one line saying what you changed.";
+
 const LOOK_SEEDED = "look_seeded";
+const TIDY_SEEDED = "memory_tidy_seeded";
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 const SCHEMA = `
@@ -270,6 +277,12 @@ export class Schedule {
 		if (spool.meta(LOOK_SEEDED) !== undefined) return;
 		this.setRoutine({ name: LOOK_NAME, cron: LOOK_CRON, note: LOOK_NOTE, conversation: "owner" }, now);
 		spool.setMeta(LOOK_SEEDED, String(now));
+	}
+
+	seedTidy(now: number, spool: Pick<Spool, "meta" | "setMeta">): void {
+		if (spool.meta(TIDY_SEEDED) !== undefined) return;
+		this.setRoutine({ name: TIDY_NAME, cron: TIDY_CRON, note: TIDY_NOTE, conversation: "ops" }, now);
+		spool.setMeta(TIDY_SEEDED, String(now));
 	}
 
 	close(): void {
