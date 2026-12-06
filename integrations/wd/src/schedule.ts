@@ -53,7 +53,7 @@ export const NEVER = Number.MAX_SAFE_INTEGER;
 export const LOOK_NAME = "look";
 export const LOOK_CRON = "0 8-20/3 * * *";
 export const LOOK_NOTE =
-	"Look around: check open handoffs and waggledance runs with the projects and task tools, and the board, for work that is stuck, late, failed or waiting on the owner. Tell the owner only what needs them, in short Vietnamese. If nothing does, answer exactly [im lặng].";
+	"Look around for work that needs the owner. Check open handoffs and waggledance runs with the projects, state and runs tools, and the board with the board tools, for work that is stuck, late, failed or waiting on the owner. Report only what needs the owner, in short Vietnamese, naming where each finding is (project, run or task key). If nothing does, answer exactly [im lặng].";
 
 export const TIDY_NAME = "memory-tidy";
 export const TIDY_THRESHOLD = 5;
@@ -282,7 +282,7 @@ export class Schedule {
 
 	seedLook(now: number, spool: Pick<Spool, "meta" | "setMeta">): void {
 		if (spool.meta(LOOK_SEEDED) !== undefined) return;
-		this.setRoutine({ name: LOOK_NAME, cron: LOOK_CRON, note: LOOK_NOTE, conversation: "owner" }, now);
+		this.setRoutine({ name: LOOK_NAME, cron: LOOK_CRON, note: LOOK_NOTE, conversation: "owner", child: true }, now);
 		spool.setMeta(LOOK_SEEDED, String(now));
 	}
 

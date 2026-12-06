@@ -145,11 +145,11 @@ test("wd routine add --child sets the flag and lands in owner without --conversa
 	assert.ok(!existsSync(join(home, "pi.sqlite")));
 });
 
-test("the seeded look has child false", () => {
+test("the seeded look has child true", () => {
 	const home = tempHome();
 	withSpool(home, (spool) => withSchedule(home, (schedule) => schedule.seedLook(Date.now(), spool)));
 	const look = withSchedule(home, (schedule: Schedule) => schedule.listRoutines().find((routine) => routine.name === LOOK_NAME));
-	assert.equal(look?.child, false);
+	assert.equal(look?.child, true);
 });
 
 test("routine_set with child true round-trips through routine_list", async () => {

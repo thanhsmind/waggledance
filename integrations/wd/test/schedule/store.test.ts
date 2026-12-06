@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { LOOK_CRON, LOOK_NAME, Schedule } from "../../src/schedule.ts";
+import { LOOK_CRON, LOOK_NAME, LOOK_NOTE, Schedule } from "../../src/schedule.ts";
 import { Spool } from "../../src/spool.ts";
 import { tempHome } from "../support.ts";
 
@@ -123,6 +123,10 @@ test("look is seeded once, and a removed look is never added again", () => {
 		const look = schedule.listRoutines().find((routine) => routine.name === LOOK_NAME);
 		assert.equal(look?.cron, LOOK_CRON);
 		assert.equal(look?.conversation, "owner");
+		assert.equal(look?.child, true);
+		assert.ok(schedule.setRoutine({ name: LOOK_NAME, cron: LOOK_CRON, note: LOOK_NOTE, conversation: "owner", child: false }, Date.now()).ok);
+		schedule.seedLook(Date.now(), spool);
+		assert.equal(schedule.listRoutines().find((routine) => routine.name === LOOK_NAME)?.child, false);
 		assert.equal(schedule.removeRoutine(LOOK_NAME), true);
 		schedule.seedLook(Date.now(), spool);
 		assert.deepEqual(schedule.listRoutines(), []);
