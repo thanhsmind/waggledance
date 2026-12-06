@@ -244,7 +244,7 @@ export function runChildren(args: string[], cli: CliEnv): CliResult {
 		const child = children.get(id);
 		if (child === undefined) return failure(`no child ${rest[0]}`);
 		if (child.status !== "working") return failure(`child ${id} is ${child.status}, not working`);
-		children.requestStop(id);
+		if (!children.requestStop(id)) return failure(`child ${id} is not working`);
 		return printed({ id, stop: "queued" });
 	} finally {
 		children.close();

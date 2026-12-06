@@ -71,7 +71,6 @@ export const D1_TOOLS = [
 	"board_list",
 	"board_me",
 	"board_standard",
-	"board_subtasks",
 	"memory_list",
 	"memory_read",
 	"projects",

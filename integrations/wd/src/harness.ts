@@ -47,7 +47,6 @@ export const CHILD_TOOLS: ReadonlySet<string> = new Set([
 	"board_inbox",
 	"board_list",
 	"board_get",
-	"board_subtasks",
 	"memory_read",
 	"memory_list",
 	"wake_list",

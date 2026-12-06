@@ -287,3 +287,26 @@ test("restarting wd with a working child runs its queued row and reports once, a
 		await s.close();
 	}
 });
+
+test("a failed child run fails the rows queued behind it and runs no turn for them", async () => {
+	const brief = gate();
+	const s = await scene((request) => {
+		if (owner(request)) return ownerTasks(request);
+		const text = lastText(request);
+		if (text.startsWith("[con 1 của wd")) return brief.opened.then(() => modelError("boom"));
+		return `seen ${text}`;
+	});
+	try {
+		await s.ask(1, "start alpha");
+		await until(() => s.spool.get("child-1-brief")?.status === "running", "the brief to run");
+		await s.ask(2, "msg 1 also beta");
+		brief.open();
+		await until(() => s.children.get(1)?.status === "failed", "the child to fail");
+		await until(() => rows(s.home, "child-1").every((row) => row.status === "failed"), "the lane rows to fail");
+		assert.equal(rows(s.home, "child-1").length, 2);
+		assert.ok(!s.requests.some((request) => isChild(request, 1) && lastText(request).includes("also beta")));
+	} finally {
+		brief.open();
+		await s.close();
+	}
+});

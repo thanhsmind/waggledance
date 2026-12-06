@@ -284,6 +284,9 @@ export async function startWd(deps: WdDeps): Promise<Wd> {
 		if ("failure" in outcome) {
 			spool.insert(reportRow(`child-${child.id}-failed`, `[con ${child.id} lỗi: ${outcome.failure}]`));
 			children.finish(child.id, "failed", outcome.failure, now);
+			for (const other of spool.runnable()) {
+				if (other.conversation === row.conversation && other.seq !== row.seq) spool.finish(other.seq, "failed", "child failed");
+			}
 			return;
 		}
 		const quiet = outcome.text === SILENCE;
