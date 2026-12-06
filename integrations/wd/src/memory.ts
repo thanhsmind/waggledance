@@ -12,7 +12,7 @@ export const CHANGES_KEY = "memory_changes";
 const SOURCE = /^(owner|wd|board|leader:[a-z0-9][a-z0-9-]{0,63})$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const TOKEN_PREFIX = /(^|[^A-Za-z0-9])(sk-|ghp_|gho_|github_pat_|xox|AKIA|glpat-|Bearer |-----BEGIN)/;
-const RUN = /[A-Za-z0-9_+=-]{32,}/g;
+const RUN = /[A-Za-z0-9_+/=-]{32,}/g;
 const DAY_MS = 86_400_000;
 
 export type MemoryInput = {
@@ -39,10 +39,11 @@ export class MemoryRefused extends Error {}
 
 function looksSecret(text: string): boolean {
 	if (TOKEN_PREFIX.test(text)) return true;
-	for (const match of text.matchAll(RUN)) {
-		const run = match[0];
-		if (match.index > 0 && text[match.index - 1] === "/") continue;
-		if (/[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run)) return true;
+	for (const token of text.split(/\s+/)) {
+		if (token.includes("://")) continue;
+		for (const run of token.match(RUN) ?? []) {
+			if (/[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run)) return true;
+		}
 	}
 	return false;
 }
@@ -103,9 +104,9 @@ function parse(name: string, text: string): StoredMemory | undefined {
 
 export class Memory {
 	readonly #dir: string;
-	readonly #spool: Spool;
+	readonly #spool: Spool | undefined;
 
-	constructor(home: string, spool: Spool) {
+	constructor(home: string, spool?: Spool) {
 		this.#dir = join(home, "memory");
 		this.#spool = spool;
 		mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
@@ -126,6 +127,7 @@ export class Memory {
 		if (!SOURCE.test(input.source)) throw new MemoryRefused("source must be owner, wd, board or leader:<project id>");
 		const expires = input.expires?.trim() === "" ? undefined : input.expires?.trim();
 		if (expires !== undefined && !DAY.test(expires)) throw new MemoryRefused("expires must be a date like 2026-12-31");
+		if (/[\[\]]/.test(description)) throw new MemoryRefused("the description cannot contain [ or ]: remove the brackets");
 		if (looksSecret(description) || looksSecret(input.body)) {
 			throw new MemoryRefused("the text looks like a secret, token or key, so nothing was saved. Tell the owner it was refused for that reason and save the memory without the secret");
 		}
@@ -142,7 +144,7 @@ export class Memory {
 		const temp = join(this.#dir, `.${input.name}.${process.pid}.tmp`);
 		writeFileSync(temp, render(stored), { mode: 0o600 });
 		renameSync(temp, path);
-		if (countChange) this.#spool.bumpMeta(CHANGES_KEY);
+		if (countChange) this.#counter().bumpMeta(CHANGES_KEY);
 		return stored;
 	}
 
@@ -150,8 +152,13 @@ export class Memory {
 		const path = this.#path(name);
 		const existed = this.read(name) !== undefined || this.#exists(path);
 		rmSync(path, { force: true });
-		if (existed && countChange) this.#spool.bumpMeta(CHANGES_KEY);
+		if (existed && countChange) this.#counter().bumpMeta(CHANGES_KEY);
 		return existed;
+	}
+
+	#counter(): Spool {
+		if (this.#spool === undefined) throw new Error("memory was opened without a spool, so changes cannot be counted");
+		return this.#spool;
 	}
 
 	#exists(path: string): boolean {
@@ -187,11 +194,11 @@ export class Memory {
 	}
 
 	changes(): number {
-		return Number(this.#spool.meta(CHANGES_KEY) ?? "0");
+		return Number(this.#counter().meta(CHANGES_KEY) ?? "0");
 	}
 
 	resetChanges(): void {
-		this.#spool.setMeta(CHANGES_KEY, "0");
+		this.#counter().setMeta(CHANGES_KEY, "0");
 	}
 
 	renderIndex(now: number): string {

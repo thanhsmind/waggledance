@@ -7,7 +7,7 @@ export type MemoryDeps = {
 	readonly runningOf: (conversationId: number) => { readonly source: string; readonly key: string } | undefined;
 };
 
-const TIDY_KEY = "routine-memory-tidy-";
+const TIDY_KEY = /^routine-memory-tidy-\d+$/;
 
 function reply(text: string, isError = false) {
 	return { output: [{ type: "text" as const, text }], isError };
@@ -35,7 +35,7 @@ export function createMemoryTools(deps: MemoryDeps | undefined): ToolRegistratio
 		];
 	}
 	const { store } = deps;
-	const tidying = (conversationId: unknown) => deps.runningOf(Number(conversationId))?.key.startsWith(TIDY_KEY) === true;
+	const tidying = (conversationId: unknown) => TIDY_KEY.test(deps.runningOf(Number(conversationId))?.key ?? "");
 	return [
 		defineTool({
 			name: "memory_save",

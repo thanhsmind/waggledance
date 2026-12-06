@@ -96,4 +96,7 @@ test("source owner needs a running telegram row, and a tidy row leaves the count
 	running = { source: "schedule", key: "routine-memory-tidy-99" };
 	await run(input("t"));
 	assert.equal(memory.changes(), 1);
+	running = { source: "schedule", key: "routine-memory-tidy-weekly-99" };
+	await run(input("w"));
+	assert.equal(memory.changes(), 2);
 });

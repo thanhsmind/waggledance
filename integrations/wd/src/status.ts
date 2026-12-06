@@ -39,7 +39,7 @@ export type StatusReport = {
 };
 
 export function openMemories(home: string): Memory | undefined {
-	return existsSync(join(home, "memory")) ? new Memory(home, undefined as never) : undefined;
+	return existsSync(join(home, "memory")) ? new Memory(home) : undefined;
 }
 
 export function expiredOn(memory: Pick<StoredMemory, "expires">, now: number): boolean {

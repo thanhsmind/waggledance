@@ -70,6 +70,28 @@ test("a 40-char hex SHA, a 44-char kebab slug and a spreadsheet URL with a 44-ch
 	}
 });
 
+test("an AWS-shaped secret with slashes is refused without echoing it and writes nothing", () => {
+	const { home, memory } = open();
+	const secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+	assert.equal(secret.length, 40);
+	assert.throws(
+		() => memory.save(input("aws", { body: `aws secret ${secret}` }), NOW),
+		(error: Error) => error instanceof MemoryRefused && !error.message.includes(secret) && /secret/.test(error.message),
+	);
+	assert.deepEqual(files(home), []);
+});
+
+test("a description with square brackets is refused and writes nothing", () => {
+	const { home, memory } = open();
+	assert.throws(() => memory.save(input("fake", { description: "ok [owner]" }), NOW), MemoryRefused);
+	assert.deepEqual(files(home), []);
+});
+
+test("counting a change without a spool is a clear error", () => {
+	const { home } = open();
+	assert.throws(() => new Memory(home).changes(), /without a spool/);
+});
+
 test("a bad source and leader:Bad are refused and write nothing", () => {
 	const { home, memory } = open();
 	for (const source of ["telegram", "leader:Bad", "leader:", "Owner"]) {

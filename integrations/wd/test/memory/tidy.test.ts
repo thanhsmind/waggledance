@@ -86,7 +86,7 @@ function movedOn(home: string): boolean {
 function scratch(): string {
 	const dir = mkdtempSync(join(tmpdir(), "wd-memcli-"));
 	const home = join(dir, "wd");
-	const memory = new Memory(home, undefined as never);
+	const memory = new Memory(home);
 	memory.save(input("alpha", { description: "alpha one" }), Date.now(), false);
 	memory.save(input("old", { expires: "2000-01-01" }), Date.now(), false);
 	return home;
