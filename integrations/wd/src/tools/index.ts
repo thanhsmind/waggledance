@@ -4,6 +4,7 @@ import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { BoardCall } from "../board.ts";
 import { createBoardTools } from "./board.ts";
 import type { McpCall, McpResult } from "./mcp.ts";
+import { createMemoryTools, type MemoryDeps } from "./memory.ts";
 import { createScheduleTools, type ScheduleDeps } from "./schedule.ts";
 import type { Conversation } from "../spool.ts";
 
@@ -15,6 +16,7 @@ export type WdToolDeps = {
 	readonly originOf: (conversationId: number) => Origin;
 	readonly board: BoardCall;
 	readonly schedule?: ScheduleDeps;
+	readonly memory?: MemoryDeps;
 };
 
 const AS_WD = { WAGGLEDANCE_CALLER: "wd" };
@@ -124,5 +126,6 @@ export function createWdTools(deps: WdToolDeps): ToolRegistration[] {
 		}),
 		...createBoardTools(deps.board),
 		...createScheduleTools(deps.schedule),
+		...createMemoryTools(deps.memory),
 	];
 }

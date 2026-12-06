@@ -7,7 +7,7 @@ bee:
   id: wd-pi-durable-runtime
   lifecycle: active
   areas: [orchestration]
-  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/outage.ts, integrations/wd/src/status.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/auth.ts, integrations/wd/src/main.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/cron.ts, integrations/wd/src/schedule.ts, integrations/wd/src/tools/board.ts, integrations/wd/src/tools/schedule.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/test/docs.test.ts, integrations/wd/test/status.test.ts, integrations/wd/test/schedule/firing.test.ts, integrations/wd/test/schedule/store.test.ts, integrations/wd/test/schedule-surfaces/tools.test.ts, integrations/wd/test/schedule-surfaces/path.test.ts, integrations/wd/wd.service]
+  anchors: [integrations/wd/src/app.ts, integrations/wd/src/spool.ts, integrations/wd/src/outage.ts, integrations/wd/src/status.ts, integrations/wd/src/agent.ts, integrations/wd/src/cli.ts, integrations/wd/src/prompt.ts, integrations/wd/src/telegram.ts, integrations/wd/src/harness.ts, integrations/wd/src/config.ts, integrations/wd/src/lock.ts, integrations/wd/src/auth.ts, integrations/wd/src/main.ts, integrations/wd/src/tools/index.ts, integrations/wd/src/tools/mcp.ts, integrations/wd/src/board.ts, integrations/wd/src/cron.ts, integrations/wd/src/schedule.ts, integrations/wd/src/tools/board.ts, integrations/wd/src/tools/schedule.ts, integrations/wd/src/memory.ts, integrations/wd/src/tools/memory.ts, integrations/wd/test/memory/store.test.ts, integrations/wd/test/board.test.ts, integrations/wd/test/late.test.ts, integrations/wd/test/tools/replay.test.ts, integrations/wd/test/tools/errors.test.ts, integrations/wd/test/tools/scratch.ts, integrations/wd/test/docs.test.ts, integrations/wd/test/status.test.ts, integrations/wd/test/schedule/firing.test.ts, integrations/wd/test/schedule/store.test.ts, integrations/wd/test/schedule-surfaces/tools.test.ts, integrations/wd/test/schedule-surfaces/path.test.ts, integrations/wd/wd.service]
   sources: [docs/history/wd-pi-durable/CONTEXT.md, docs/history/wd-pi-durable/plan.md, docs/history/wd-pi-durable/delivery.md, docs/history/wd-outage-status/CONTEXT.md, docs/history/wd-outage-status/plan.md, docs/history/wd-outage-status/delivery.md, docs/history/wd-schedule/CONTEXT.md, docs/history/wd-schedule/plan.md, docs/history/wd-schedule/delivery.md]
   polarity: practice
   signature: a request for wd from Telegram, main or the board
@@ -94,3 +94,12 @@ Locked by wd-schedule D1-D8 (`docs/history/wd-schedule/CONTEXT.md`); what shippe
 ## Find the current shape
 
 Read `integrations/wd/src/spool.ts` for the table columns and `integrations/wd/README.md` for the run and state layout; `npm --prefix integrations/wd test` proves the guarantees on a fake Telegram server and a faux model. Conditions: holds while the package pins Pi Durable 1.8.0, an experimental API.
+
+## Memory files and the index section
+
+Read when: wd forgets a fact, a memory line looks wrong in the prompt, or a save is refused.
+
+- One markdown file per memory under `<WD_HOME>/memory/`, written by temp file and rename; the `memory` prompt section is built from the files by `Memory.renderIndex` before each request, so it changes only when a memory does (decisions in `docs/history/wd-memory/CONTEXT.md`).
+- Source `owner` is accepted only while the running spool row came from Telegram, and the tools read that row through the harness, as `originOf` does; a refusal never echoes the value.
+- The change counter is one `meta` increment (`Spool.bumpMeta`); saves and forgets made while a `routine-memory-tidy-` row runs do not raise it.
+- The secret check skips a run directly after `/` so Drive links pass; it is a heuristic, a guess at what a secret looks like, not a guarantee.

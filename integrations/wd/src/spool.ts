@@ -229,6 +229,12 @@ export class Spool {
 			.run(name, value);
 	}
 
+	bumpMeta(name: string): void {
+		this.#db
+			.prepare("INSERT INTO meta (name, value) VALUES (?, '1') ON CONFLICT(name) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
+			.run(name);
+	}
+
 	deleteMeta(name: string): void {
 		this.#db.prepare("DELETE FROM meta WHERE name = ?").run(name);
 	}
