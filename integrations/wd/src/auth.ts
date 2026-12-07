@@ -1,6 +1,8 @@
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type CreateModelsOptions, createModels, type Models, type MutableModels } from "@earendil-works/pi-ai/models";
+import { envApiKeyAuth } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { type CreateModelsOptions, createModels, createProvider, type Models, type MutableModels } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { acquireLock } from "./lock.ts";
@@ -150,10 +152,39 @@ export function fileCredentialStore(home: string, reveal: Reveal = () => {}): Cr
 	};
 }
 
+export const HIVE_BASE_URL = "https://api-cdn.thehive.ai/api/v3";
+
+export function hiveProvider() {
+	return createProvider({
+		id: "hive",
+		name: "TheHive",
+		baseUrl: HIVE_BASE_URL,
+		auth: { apiKey: envApiKeyAuth("Hive API key", ["HIVE_API_KEY"]) },
+		api: openAICompletionsApi(),
+		models: [
+			{
+				id: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+				name: "DeepSeek V4.1 Flash (Hive)",
+				api: "openai-completions",
+				provider: "hive",
+				baseUrl: HIVE_BASE_URL,
+				reasoning: false,
+				input: ["text", "image"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 1000000,
+				maxTokens: 384000,
+				compat: { supportsStore: false, maxTokensField: "max_tokens" },
+				type: "chat",
+			},
+		],
+	});
+}
+
 export function createWdModels(store: CredentialStore): MutableModels {
 	const models = createModels({ credentials: store });
 	models.setProvider(openaiProvider());
 	models.setProvider(openaiCodexProvider());
+	models.setProvider(hiveProvider());
 	return models;
 }
 

@@ -423,6 +423,7 @@ export async function runLogin(args: string[], cli: CliEnv): Promise<CliResult> 
 	const values = parse(args, { provider: { type: "string" } });
 	const model = cli.env.WD_MODEL;
 	const provider = values.provider ?? providerOf(model === undefined || model === "" ? DEFAULT_MODEL : model);
+	if (provider === "hive") throw new UsageError("wd login does not apply to hive: put HIVE_API_KEY in WD_ENV_FILE instead");
 	const interaction = cli.interaction ?? terminalInteraction();
 	const { createWdModels, fileCredentialStore } = await import("./auth.ts");
 	const models = createWdModels(fileCredentialStore(wdHome(cli.env)));

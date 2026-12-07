@@ -9,7 +9,7 @@ const config = loadConfig(process.env);
 const log = createLogger([config.telegramToken, config.openaiApiKey, config.ownerChatId], (line) =>
 	process.stderr.write(`${line}\n`),
 );
-const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-6.1-sol" }] });
+const faux = fauxProvider({ provider: "hive", models: [{ id: "deepseek-ai/DeepSeek-V4.1-Flash-1017" }] });
 const reply = process.env.WD_TEST_REPLY ?? "";
 const mode = process.env.WD_TEST_MODE;
 const step = (context: Parameters<typeof lastUserText>[0]) => {

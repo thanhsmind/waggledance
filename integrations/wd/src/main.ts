@@ -16,13 +16,14 @@ try {
 }
 
 if (config.openaiApiKey !== undefined) process.env.OPENAI_API_KEY = config.openaiApiKey;
-const log = createLogger([config.telegramToken, config.ownerChatId, ...(config.openaiApiKey === undefined ? [] : [config.openaiApiKey])], bootLog);
+if (config.hiveApiKey !== undefined) process.env.HIVE_API_KEY = config.hiveApiKey;
+const log = createLogger([config.telegramToken, config.ownerChatId, ...[config.openaiApiKey, config.hiveApiKey].filter((key) => key !== undefined)], bootLog);
 const store = fileCredentialStore(config.home, log.hide);
 const models = createWdModels(store);
 const provider = providerOf(config.model);
 try {
 	if (!(await hasCredential(store, models, provider))) {
-		bootLog(`wd: no credential for ${provider}: run wd login`);
+		bootLog(provider === "hive" ? "wd: no credential for hive: put HIVE_API_KEY in WD_ENV_FILE" : `wd: no credential for ${provider}: run wd login`);
 		process.exit(2);
 	}
 } catch (error) {

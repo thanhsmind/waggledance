@@ -12,6 +12,7 @@ export type Config = {
 	readonly telegramToken: string;
 	readonly ownerChatId: string;
 	readonly openaiApiKey: string | undefined;
+	readonly hiveApiKey: string | undefined;
 	readonly home: string;
 	readonly model: string;
 	readonly telegramApi: string;
@@ -21,7 +22,7 @@ export type Config = {
 export class ConfigError extends Error {}
 
 const REQUIRED_KEYS = ["WD_TELEGRAM_TOKEN", "WD_OWNER_CHAT_ID"] as const;
-export const DEFAULT_MODEL = "openai-codex/gpt-6.1-sol";
+export const DEFAULT_MODEL = "hive/deepseek-ai/DeepSeek-V4.1-Flash-1017";
 const DEFAULT_TELEGRAM_API = "https://api.telegram.org";
 const DEFAULT_BOARD_URL = "http://127.0.0.1:8790";
 
@@ -94,6 +95,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, op
 	};
 	const [telegramToken, ownerChatId] = REQUIRED_KEYS.map(secret) as [string, string];
 	const openaiApiKey = file.get("OPENAI_API_KEY") || undefined;
+	const hiveApiKey = file.get("HIVE_API_KEY") || undefined;
 	if (!/^-?\d+$/.test(ownerChatId)) throw new ConfigError("WD_OWNER_CHAT_ID must be an integer");
 	const plain = (name: string, fallback: string): string => {
 		const value = env[name] ?? file.get(name);
@@ -105,6 +107,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, op
 		telegramToken,
 		ownerChatId,
 		openaiApiKey,
+		hiveApiKey,
 		home: plain("WD_HOME", join(homedir(), ".waggledance", "wd")),
 		model,
 		telegramApi: plain("WD_TELEGRAM_API", DEFAULT_TELEGRAM_API),

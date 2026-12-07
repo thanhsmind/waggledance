@@ -12,7 +12,7 @@ function envFile(lines: string[]): string {
 	return path;
 }
 
-const FULL = ["WD_TELEGRAM_TOKEN=tok-secret-1", "WD_OWNER_CHAT_ID=42", "OPENAI_API_KEY=sk-secret-2"];
+const FULL = ["WD_TELEGRAM_TOKEN=tok-secret-1", "WD_OWNER_CHAT_ID=42", "OPENAI_API_KEY=sk-secret-2", "HIVE_API_KEY=hive-secret-3"];
 
 test("parseEnvFile reads plain, exported and quoted values and skips comments", () => {
 	const parsed = parseEnvFile(['# note', 'A=1', 'export B="two words"', "C='3'", "", "bad line"].join("\n"));
@@ -24,7 +24,8 @@ test("loadConfig returns the secrets and defaults the model and home", () => {
 	assert.equal(config.telegramToken, "tok-secret-1");
 	assert.equal(config.ownerChatId, "42");
 	assert.equal(config.openaiApiKey, "sk-secret-2");
-	assert.equal(config.model, "openai-codex/gpt-6.1-sol");
+	assert.equal(config.hiveApiKey, "hive-secret-3");
+	assert.equal(config.model, "hive/deepseek-ai/DeepSeek-V4.1-Flash-1017");
 	assert.match(config.home, /\.waggledance[/\\]wd$/);
 });
 

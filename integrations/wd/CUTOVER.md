@@ -124,7 +124,7 @@ WD_TELEGRAM_TOKEN=
 WD_OWNER_CHAT_ID=
 ```
 
-`WD_OWNER_CHAT_ID` is your chat with the wd bot; `[openclaw] telegram_to` in `config.toml` holds a chat id when set, so make sure they agree. wd runs `gpt-6.1-sol` on your ChatGPT subscription through its own login (next step), so no OpenAI key is needed. `OPENAI_API_KEY` is only an optional fallback for `WD_MODEL=openai/gpt-6-astra`; add it to this file only if you choose that. wd refuses an env file inside the repo, and `~/.config` is outside it.
+`WD_OWNER_CHAT_ID` is your chat with the wd bot; `[openclaw] telegram_to` in `config.toml` holds a chat id when set, so make sure they agree. wd runs `hive/deepseek-ai/DeepSeek-V4.1-Flash-1017` on TheHive by default: add `HIVE_API_KEY=<your Hive key>` to this file. To use your ChatGPT subscription instead, set `WD_MODEL=openai-codex/gpt-6.1-sol` and follow the login step. `OPENAI_API_KEY` is only an optional fallback for `WD_MODEL=openai/gpt-6-astra`; add it to this file only if you choose that. wd refuses an env file inside the repo, and `~/.config` is outside it.
 
 Point the unit at the file. `wd.service` reads `~/.config/waggledance/wd.service.env`, which names the secrets file; systemd does not expand `~` or `$HOME` there, so the path must be absolute:
 
@@ -255,7 +255,7 @@ Run all five; each is a real round trip.
    journalctl --user -u wd.service --since '-10 min' --no-pager | rg 'run failed|submit error|run wait error'
    ```
 
-   The model is `openai-codex/gpt-6.1-sol` unless `WD_MODEL` is set in the env file; it runs on your ChatGPT subscription, so the usage shows there. A model access refusal shows in the journal as `run failed:` and no reply comes. Fixing it means your subscription must cover `gpt-6.1-sol`; changing the model is your call, because D13 locks the default model. wd also sends one Telegram line naming the cause, and `wd status` prints the open outage, so run it first to see why wd is quiet.
+   The model is `hive/deepseek-ai/DeepSeek-V4.1-Flash-1017` unless `WD_MODEL` is set in the env file; with `openai-codex/...` it runs on your ChatGPT subscription instead. A model access refusal shows in the journal as `run failed:` and no reply comes. Fixing it means your subscription must cover `gpt-6.1-sol`; changing the model is your call, because D13 locks the default model. wd also sends one Telegram line naming the cause, and `wd status` prints the open outage, so run it first to see why wd is quiet.
 
 2. **Hand-off and result.** Ask wd, in Vietnamese, to hand a small read-only task to a leader, for example `Giao cho project <project id> đọc README rồi báo lại một câu` (`waggledance projects` lists the ids). **Check:** `waggledance runs --project <project id> --limit 3` shows one new run for it, and when the leader finishes, the result reaches Telegram as Done, Proof, Left, Where.
 

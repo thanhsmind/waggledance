@@ -95,7 +95,7 @@ test("wd status --json reports the live lock, model, open outage, logins, counts
 	try {
 		const report = JSON.parse(await status(home, { WD_ENV_FILE: envFile }, true)) as Report;
 		assert.deepEqual(report.process, { running: true, pid: process.pid });
-		assert.deepEqual(report.model, { name: "openai-codex/gpt-6.1-sol", from: "default" });
+		assert.deepEqual(report.model, { name: "hive/deepseek-ai/DeepSeek-V4.1-Flash-1017", from: "default" });
 		assert.deepEqual(report.outage, { cause: "usage_limit", startedAt: STARTED, resumeAt: RESUME });
 		assert.deepEqual(
 			[...report.logins].sort((a, b) => a.provider.localeCompare(b.provider)),
@@ -189,8 +189,8 @@ test("wd status works when the env file is named but absent", async () => {
 	}
 });
 
-test("the default model is openai-codex/gpt-6.1-sol", () => {
-	assert.equal(DEFAULT_MODEL, "openai-codex/gpt-6.1-sol");
+test("the default model is hive/deepseek-ai/DeepSeek-V4.1-Flash-1017", () => {
+	assert.equal(DEFAULT_MODEL, "hive/deepseek-ai/DeepSeek-V4.1-Flash-1017");
 });
 
 test("the prompt names only tools wd registers", () => {
