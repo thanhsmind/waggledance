@@ -108,6 +108,7 @@ export function config(home: string, api: string): Config {
 		telegramToken: TOKEN,
 		ownerChatId: OWNER,
 		openaiApiKey: API_KEY,
+		hiveApiKey: undefined,
 		home,
 		model: "openai/gpt-6-astra",
 		telegramApi: api,

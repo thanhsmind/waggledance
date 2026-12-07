@@ -4,6 +4,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { runCli } from "../../src/agent.ts";
 import { authFile } from "../../src/auth.ts";
 import { PACKAGE_DIR, tempHome, until } from "../support.ts";
 import { ACCOUNT_ID, LOGGED_IN, type StubCall } from "./openai-auth-stub.ts";
@@ -16,7 +17,7 @@ test("wd login on a terminal prints the sign-in URL, stores the subscription cre
 	const root = tempHome();
 	const home = join(root, "wd");
 	const fetchLog = join(root, "fetch.jsonl");
-	const command = [process.execPath, "--experimental-strip-types", "--no-warnings", `--import=${STUB}`, CLI, "login"].map(quote).join(" ");
+	const command = [process.execPath, "--experimental-strip-types", "--no-warnings", `--import=${STUB}`, CLI, "login", "--provider", "openai-codex"].map(quote).join(" ");
 	const child = spawn("script", ["-qefc", command, "/dev/null"], {
 		cwd: PACKAGE_DIR,
 		env: { PATH: process.env.PATH ?? "", HOME: root, SHELL: "/bin/sh", TERM: "dumb", WD_HOME: home, WD_TEST_FETCH_LOG: fetchLog },
@@ -86,4 +87,11 @@ test("chooseOption maps a number, an id, a label or Enter to the option id and r
 	assert.equal(chooseOption(prompt, "0"), undefined);
 	assert.equal(chooseOption(prompt, "nope"), undefined);
 	assert.equal(chooseOption({ ...prompt, options: [] }, ""), undefined);
+});
+
+test("wd login for the default hive provider refuses and points at HIVE_API_KEY in WD_ENV_FILE", async () => {
+	const root = tempHome();
+	const result = await runCli(["login"], async () => "", { env: { WD_HOME: join(root, "wd") } });
+	assert.notEqual(result.code, 0);
+	assert.match(result.stdout, /HIVE_API_KEY in WD_ENV_FILE/);
 });

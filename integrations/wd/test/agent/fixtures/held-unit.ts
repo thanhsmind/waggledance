@@ -12,7 +12,7 @@ const log = createLogger([config.telegramToken, config.openaiApiKey, config.owne
 );
 const release = process.env.WD_TEST_RELEASE ?? "";
 const reply = process.env.WD_TEST_REPLY ?? "";
-const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-6.1-sol" }] });
+const faux = fauxProvider({ provider: "hive", models: [{ id: "deepseek-ai/DeepSeek-V4.1-Flash-1017" }] });
 faux.setResponses(
 	Array.from({ length: 10 }, () => async (context: Parameters<typeof lastUserText>[0]) => {
 		process.stdout.write(`model-called ${JSON.stringify(lastUserText(context))}\n`);
