@@ -7,7 +7,7 @@ bee:
   id: paseo-leader-dispatch
   lifecycle: active
   areas: [orchestration]
-  sources: [docs/history/paseo-leader-dispatch/CONTEXT.md, docs/history/paseo-leader-dispatch/plan.md, docs/history/leader-delivery/CONTEXT.md, docs/history/leader-delivery/plan.md, docs/history/paseo-auto-wiring/CONTEXT.md, docs/history/paseo-auto-wiring/plan.md, docs/history/piggery-lessons/CONTEXT.md, docs/history/piggery-lessons/plan.md, docs/history/paseo-leader-mode/CONTEXT.md, docs/history/paseo-leader-mode/plan.md, docs/history/paseo-dispatch-default-on/CONTEXT.md, docs/history/paseo-dispatch-default-on/plan.md, docs/history/leader-per-task/CONTEXT.md, docs/history/leader-follow-up/CONTEXT.md, docs/history/leader-cluster-steer/CONTEXT.md]
+  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/paseo-leader-dispatch/CONTEXT.md, docs/history/paseo-leader-dispatch/plan.md, docs/history/leader-delivery/CONTEXT.md, docs/history/leader-delivery/plan.md, docs/history/paseo-auto-wiring/CONTEXT.md, docs/history/paseo-auto-wiring/plan.md, docs/history/piggery-lessons/CONTEXT.md, docs/history/piggery-lessons/plan.md, docs/history/paseo-leader-mode/CONTEXT.md, docs/history/paseo-leader-mode/plan.md, docs/history/paseo-dispatch-default-on/CONTEXT.md, docs/history/paseo-dispatch-default-on/plan.md, docs/history/leader-per-task/CONTEXT.md, docs/history/leader-follow-up/CONTEXT.md, docs/history/leader-cluster-steer/CONTEXT.md]
   polarity: practice
   signature: request for a project running in Paseo
 ---
@@ -277,8 +277,11 @@ looks up, reuses or waits on an existing leader, with two exceptions: a wd follo
 Each delivery resolves the workspace and starts a new leader with a blocking `paseo run
 --json --workspace <id> --cwd <project root> --title "<project name> leader" --label
 waggledance.role=leader --label waggledance.project=<project id> --label
-waggledance.run=<run id> -- <task>`. A wd run adds `--label waggledance.via=wd`. The
-task is the leader's first turn; there is no bootstrap turn (D8).
+waggledance.run=<run id> --env WAGGLEDANCE_ROLE=leader --env WAGGLEDANCE_RUN_ID=<run id>
+-- <task>`. A run with a request id also gets `--env WAGGLEDANCE_CORR=<corr>`, the request
+id without a trailing `:<n>` (supervisor-board D1). A wd run adds `--label
+waggledance.via=wd`. The task is the leader's first turn; there is no bootstrap turn (D8).
+The env tells the session it is a leader; see [supervisor-board](supervisor-board.md).
 
 ### The follow-up exceptions
 

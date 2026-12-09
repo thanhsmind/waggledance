@@ -106,7 +106,8 @@ closes it.
 ## The inbox
 
 The inbox is the `inbox` table in `registry.db` (migration 7): `seq`, `recipient`,
-`corr`, `project_id`, `kind`, `body`, `created_at`, `acked_at`, `attempts`, `dead_at`.
+`corr`, `project_id`, `kind`, `body`, `created_at`, `acked_at`, `attempts`, `dead_at`, and
+`answered_at` (migration 20, set only on `question` rows once the corr is answered).
 Rows survive a daemon restart. `delete_project` deletes a project's rows.
 
 Kinds and their Vietnamese labels: `result` kết quả, `question` câu hỏi, `progress`
@@ -175,6 +176,18 @@ through `wd-bridge.py`.
 | `accept` | closes the task, then archives its leader with `paseo archive <leader_id>` only when no queued or working run belongs to that leader and no other open task shares it; otherwise it leaves the leader and says why |
 | `allow`, `deny` | runs `paseo permit allow|deny <leader_id> <req_id>`; without `req_id`, it takes the task's newest unanswered request; marks the request answered |
 
+A corr with runs but no `tasks` row (a supervisor-session dispatch) is served through its
+runs (supervisor-board D8): `run_family_action` resolves the newest run whose request id is
+`<corr>` or starts with `<corr>:` through `runs_for_corr`. `reply` and `redo` queue
+`<corr>:<n>` with `follow_up_of` set to that run and the root run's caller, with no wd
+wrapping; `accept` closes nothing, because there is no task, and the idle sweep archives
+the leader; `allow` and `deny` resolve the leader from the newest family run with a
+`paseo:<id>` pane. Read when a non-wd corr answers `no task or run for corr`.
+
+`reply`, `redo` and `accept` stamp `answered_at` on every unanswered `question` row of the
+corr, on both paths. That stamp is what takes a question off `waggledance board`
+([supervisor-board](supervisor-board.md)).
+
 An unknown corr, a closed task, or a task with no leader yet returns a tool error that
 names the cause. `accept` on a closed task is idempotent. Apart from the 24-hour idle
 archive, a leader is archived only after `accept` (D10).
@@ -236,12 +249,6 @@ mode hands a task to `wd-bridge.py handoff` from aicoworker and to
 `waggledance_dispatch {project, task, leader: true, request_id}` from any other session.
 The herdr watchdog (`crates/waggledance/src/supervisor.rs`,
 `terminal.supervisor_enabled`) and `bee supervisor` share only the word.
-
-`waggledance task <corr>` also works for a corr with runs but no `tasks` row (a
-supervisor-session dispatch): `run_family_action` resolves through `runs_for_corr`, queues
-`<corr>:<n>` with the root run's caller and no wd wrapping, and `accept` closes nothing
-because there is no task to close. Every reply, redo and accept stamps the corr's questions
-answered on both paths. Read when a non-wd corr answers `no task or run for corr`.
 
 ## Pointers
 
