@@ -237,6 +237,12 @@ mode hands a task to `wd-bridge.py handoff` from aicoworker and to
 The herdr watchdog (`crates/waggledance/src/supervisor.rs`,
 `terminal.supervisor_enabled`) and `bee supervisor` share only the word.
 
+`waggledance task <corr>` also works for a corr with runs but no `tasks` row (a
+supervisor-session dispatch): `run_family_action` resolves through `runs_for_corr`, queues
+`<corr>:<n>` with the root run's caller and no wd wrapping, and `accept` closes nothing
+because there is no task to close. Every reply, redo and accept stamps the corr's questions
+answered on both paths. Read when a non-wd corr answers `no task or run for corr`.
+
 ## Pointers
 
 - `crates/waggledance/src/wake.rs` — `Wake`, `kind_label`, `Delivery`, `delivery`,
@@ -249,7 +255,7 @@ The herdr watchdog (`crates/waggledance/src/supervisor.rs`,
   `watch`, `seen`, `vanished`, `nudge_text`.
 - `crates/waggledance/src/mcp.rs` — `dispatch_to_leader` with the `WAGGLEDANCE_CALLER`
   and `WAGGLEDANCE_ORIGIN` reads (`hand_off_origin`), `handle_task`, `task_action`,
-  `permit_task`, and the `via` field of `waggledance_ask_state`.
+  `run_family_action`, `stamp_answered`, `permit_task`, and the `via` field of `waggledance_ask_state`.
 - `crates/waggledance/src/delivery.rs` — the `openclaw:wd` branch in delivery and the
   `lost` → `error` mail.
 - `crates/waggledance/src/paseo.rs` — `WD_LABEL`, `WD_CALLER`, `wd_task`, `wd_corr`,
