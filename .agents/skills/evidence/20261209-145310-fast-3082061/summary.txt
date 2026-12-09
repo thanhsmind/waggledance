@@ -1,0 +1,6 @@
+ok mcp-server
+result: green
+scope: fast
+features: mcp-server
+checks: 16 passed, 0 failed
+evidence: /mnt/data/Projects/goglbe/waggledance--wt--verify-upkeep-2026-12-09/.bee/verify/evidence/20261209-145310-fast-3082061

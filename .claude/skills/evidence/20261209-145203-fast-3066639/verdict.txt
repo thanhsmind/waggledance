@@ -1,0 +1,17 @@
+PASS doctor before drive
+PASS dispatch: --leader with Paseo off refuses
+PASS dispatch: the refusal names Paseo
+PASS dispatch: no run row was written (side effect)
+PASS dispatch: --provider without --leader is refused
+PASS dispatch: the runtime refusal wrote no run row (side effect)
+PASS hold: outside a leader exits 2
+PASS hold: the refusal names PASEO_AGENT_ID
+PASS hold: set prints the hold
+PASS hold: leader_holds holds the row (side effect)
+PASS hold: release reports released
+PASS hold: leader_holds no longer holds the row (side effect)
+PASS mail: unknown corr exits 2
+PASS mail: refusal names the corr
+PASS mail: bad recipient and kind are both named
+SKIPPED live leader dispatch, await, task and accepted mail — they need a live Paseo or herdr agent
+PASS doctor after drive

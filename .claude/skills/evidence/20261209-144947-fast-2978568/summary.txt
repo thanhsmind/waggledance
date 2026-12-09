@@ -1,0 +1,6 @@
+FAIL agent-cli
+result: red
+scope: fast
+features: agent-cli
+checks: 7 passed, 2 failed
+evidence: /mnt/data/Projects/goglbe/waggledance--wt--verify-upkeep-2026-12-09/.bee/verify/evidence/20261209-144947-fast-2978568

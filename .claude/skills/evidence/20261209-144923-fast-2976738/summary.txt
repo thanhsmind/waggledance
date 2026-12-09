@@ -1,0 +1,7 @@
+ok daemon-lifecycle
+FAIL mcp-server
+result: red
+scope: fast
+features: daemon-lifecycle mcp-server
+checks: 26 passed, 1 failed
+evidence: /mnt/data/Projects/goglbe/waggledance--wt--verify-upkeep-2026-12-09/.bee/verify/evidence/20261209-144923-fast-2976738

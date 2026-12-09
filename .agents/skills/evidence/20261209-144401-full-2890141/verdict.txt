@@ -1,0 +1,61 @@
+PASS doctor before drive
+PASS lifecycle: status --json reports running
+PASS lifecycle: status --json carries the upkeep view
+PASS lifecycle: a second serve says already running on stderr and exits 75
+PASS lifecycle: the first daemon is untouched
+PASS lifecycle: restart exits 0
+PASS lifecycle: restart replaced the pid (2890221 -> 2890369)
+PASS lifecycle: old pid is gone
+PASS lifecycle: stop exits 0
+PASS lifecycle: status reports not running
+PASS lifecycle: the stopped pid is gone
+PASS lifecycle: serve starts again after stop
+PASS registry: list on an empty registry exits 0
+PASS registry: register exits 0
+PASS registry: register echoes the scratch root
+PASS registry: register --json names the project_id
+PASS registry: registry.db holds the row (side effect)
+PASS registry: list shows the project
+PASS registry: list --json wraps the rows in projects
+PASS registry: projects JSON names verify-scratch
+PASS registry: status counts one project
+PASS registry: unregister exits 0
+PASS registry: registry.db no longer holds the row (side effect)
+PASS registry: scratch repo files survive unregister
+PASS agent-cli: search ranks projects first
+PASS agent-cli: schema state is JSON naming --fields
+PASS agent-cli: schema lists all ten agent verbs
+PASS agent-cli: state rolls up the scratch project
+PASS agent-cli: --fields keeps only the asked keys
+PASS agent-cli: runs on a fresh registry exits 0
+PASS agent-cli: a misspelt verb exits non-zero
+PASS mcp: initialize answers serverInfo waggledance
+PASS mcp: tools/list exposes waggledance_projects
+PASS mcp: tools/list exposes waggledance_ask_state
+PASS mcp: tools/list exposes waggledance_dispatch
+PASS mcp: tools/list exposes waggledance_await
+PASS mcp: tools/list exposes waggledance_runs
+PASS mcp: tools/list exposes waggledance_task
+PASS mcp: tools/list exposes waggledance_bee_upgrade
+PASS mcp: tools/list exposes waggledance_bee_config
+PASS mcp: waggledance_projects returns the scratch project only
+PASS mcp: waggledance_ask_state answers for repo
+PASS mcp: an unknown tool is an error, not a crash
+PASS mcp: dispatch provider without leader is refused
+PASS mcp: waggledance_bee_config show reads the scratch global config
+PASS dispatch: --leader with Paseo off refuses
+PASS dispatch: the refusal names Paseo
+PASS dispatch: no run row was written (side effect)
+PASS dispatch: --provider without --leader is refused
+PASS dispatch: the runtime refusal wrote no run row (side effect)
+PASS hold: outside a leader exits 2
+PASS hold: the refusal names PASEO_AGENT_ID
+PASS hold: set prints the hold
+PASS hold: leader_holds holds the row (side effect)
+PASS hold: release reports released
+PASS hold: leader_holds no longer holds the row (side effect)
+PASS mail: unknown corr exits 2
+PASS mail: refusal names the corr
+PASS mail: bad recipient and kind are both named
+SKIPPED live leader dispatch, await, task and accepted mail — they need a live Paseo or herdr agent
+PASS doctor after drive

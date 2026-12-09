@@ -1,0 +1,11 @@
+FAIL daemon-lifecycle
+ok registry
+ok agent-cli
+ok mcp-server
+ok leader-mail-and-dispatch
+result: red
+scope: full
+features: daemon-lifecycle registry agent-cli mcp-server leader-mail-and-dispatch
+checks: 59 passed, 1 failed
+SKIPPED live leader dispatch, await, task and accepted mail — they need a live Paseo or herdr agent
+evidence: /mnt/data/Projects/goglbe/waggledance/.bee/verify/evidence/20261209-144043-full-2784521

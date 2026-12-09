@@ -1,0 +1,6 @@
+ok daemon-lifecycle
+result: green
+scope: fast
+features: daemon-lifecycle
+checks: 13 passed, 0 failed
+evidence: /mnt/data/Projects/goglbe/waggledance/.bee/verify/evidence/20261209-145136-fast-3054950

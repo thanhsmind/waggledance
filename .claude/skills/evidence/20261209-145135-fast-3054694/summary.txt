@@ -1,0 +1,6 @@
+ok agent-cli
+result: green
+scope: fast
+features: agent-cli
+checks: 9 passed, 0 failed
+evidence: /mnt/data/Projects/goglbe/waggledance/.bee/verify/evidence/20261209-145135-fast-3054694

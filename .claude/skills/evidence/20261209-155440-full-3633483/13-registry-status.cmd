@@ -1,0 +1,1 @@
+env -i HOME=/mnt/data/Projects/goglbe/waggledance--wt--verify-upkeep-v057/.bee/tmp/verify-app/20261209-155440-full-3633483/home PATH=/usr/bin:/bin LANG=C.UTF-8 TERM=dumb RUST_LOG=info /mnt/data/Projects/goglbe/waggledance--wt--verify-upkeep-v057/target/fast/waggledance status 

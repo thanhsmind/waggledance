@@ -1,0 +1,16 @@
+PASS doctor before drive
+PASS mcp: initialize answers serverInfo waggledance
+PASS mcp: tools/list exposes waggledance_projects
+PASS mcp: tools/list exposes waggledance_ask_state
+PASS mcp: tools/list exposes waggledance_dispatch
+PASS mcp: tools/list exposes waggledance_await
+PASS mcp: tools/list exposes waggledance_runs
+PASS mcp: tools/list exposes waggledance_task
+PASS mcp: tools/list exposes waggledance_bee_upgrade
+PASS mcp: tools/list exposes waggledance_bee_config
+FAIL mcp: waggledance_projects returns the scratch project only
+PASS mcp: waggledance_ask_state answers for repo
+PASS mcp: an unknown tool is an error, not a crash
+PASS mcp: dispatch provider without leader is refused
+PASS mcp: waggledance_bee_config show reads the scratch global config
+PASS doctor after drive

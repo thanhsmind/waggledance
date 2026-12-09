@@ -1,0 +1,13 @@
+PASS doctor before drive
+PASS lifecycle: status --json reports running
+PASS lifecycle: status --json carries the upkeep view
+PASS lifecycle: a second serve says already running on stderr and exits 75
+PASS lifecycle: the first daemon is untouched
+PASS lifecycle: restart exits 0
+PASS lifecycle: restart replaced the pid (3059649 -> 3059877)
+PASS lifecycle: old pid is gone
+PASS lifecycle: stop exits 0
+PASS lifecycle: status reports not running
+PASS lifecycle: the stopped pid is gone
+PASS lifecycle: serve starts again after stop
+PASS doctor after drive

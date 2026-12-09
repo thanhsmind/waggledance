@@ -1,0 +1,6 @@
+error: the following required arguments were not provided:
+  --leader
+
+Usage: waggledance dispatch --project <PROJECT> --leader --provider <PROVIDER> --task <TASK>
+
+For more information, try '--help'.

@@ -1,0 +1,7 @@
+ok leader-mail-and-dispatch
+result: green
+scope: fast
+features: leader-mail-and-dispatch
+checks: 16 passed, 0 failed
+SKIPPED live leader dispatch, await, task and accepted mail — they need a live Paseo or herdr agent
+evidence: /mnt/data/Projects/goglbe/waggledance--wt--verify-upkeep-2026-12-09/.bee/verify/evidence/20261209-145450-fast-3097340

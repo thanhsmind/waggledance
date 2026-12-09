@@ -1,0 +1,6 @@
+FAIL mcp-server
+result: red
+scope: fast
+features: mcp-server
+checks: 15 passed, 1 failed
+evidence: /mnt/data/Projects/goglbe/waggledance--wt--verify-upkeep-2026-12-09/.bee/verify/evidence/20261209-144947-fast-2978349

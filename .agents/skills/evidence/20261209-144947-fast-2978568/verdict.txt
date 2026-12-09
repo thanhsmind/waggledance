@@ -1,0 +1,9 @@
+PASS doctor before drive
+PASS agent-cli: search ranks projects first
+PASS agent-cli: schema state is JSON naming --fields
+PASS agent-cli: schema lists all ten agent verbs
+FAIL agent-cli: state rolls up the scratch project
+FAIL agent-cli: --fields keeps only the asked keys
+PASS agent-cli: runs on a fresh registry exits 0
+PASS agent-cli: a misspelt verb exits non-zero
+PASS doctor after drive

@@ -1,0 +1,7 @@
+ok registry
+ok mcp-server
+result: green
+scope: fast
+features: registry mcp-server
+checks: 28 passed, 0 failed
+evidence: /mnt/data/Projects/goglbe/waggledance--wt--verify-upkeep-2026-12-09/.bee/verify/evidence/20261209-144948-fast-2978790

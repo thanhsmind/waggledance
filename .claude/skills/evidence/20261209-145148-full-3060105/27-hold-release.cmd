@@ -1,0 +1,1 @@
+env -i HOME=/mnt/data/Projects/goglbe/waggledance/.bee/tmp/verify-app/20261209-145148-full-3060105/home PATH=/usr/bin:/bin LANG=C.UTF-8 TERM=dumb PASEO_AGENT_ID=verify-leader /mnt/data/Projects/goglbe/waggledance/target/fast/waggledance hold --release 
