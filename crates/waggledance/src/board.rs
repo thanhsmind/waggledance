@@ -1,0 +1,507 @@
+use crate::orchestrate::PASEO_PANE_PREFIX;
+use crate::paseo;
+use anyhow::Result;
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use waggledance_core::config::registry_db_path;
+use waggledance_core::domain::{PermissionRequest, RunRecord, UnansweredQuestion};
+use waggledance_core::{Config, Engine, SqliteStore};
+
+const ASK_SUMMARY_CHARS: usize = 200;
+const ROLE_LABEL: &str = "waggledance.role";
+const RUN_LABEL: &str = "waggledance.run";
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Board {
+    role: &'static str,
+    project_id: Option<String>,
+    run_id: Option<String>,
+    requests: Vec<Request>,
+    asks: Vec<Ask>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Request {
+    corr: Option<String>,
+    run_id: String,
+    project_id: String,
+    summary: String,
+    status: String,
+    updated_at: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Ask {
+    id: String,
+    corr: String,
+    run_id: Option<String>,
+    project_id: Option<String>,
+    kind: &'static str,
+    summary: String,
+    req_id: Option<String>,
+    sent_at: String,
+    answer_with: String,
+}
+
+pub fn run(json: bool, cwd: Option<PathBuf>, agent_id: Option<String>) -> Result<()> {
+    let engine = Engine::new(SqliteStore::open(&registry_db_path())?, Config::load());
+    let agent_id = agent_id.or_else(|| env_value("PASEO_AGENT_ID"));
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => std::env::current_dir()?,
+    };
+    let board = read(&engine, &cwd, agent_id.as_deref())?;
+    if json {
+        println!("{}", serde_json::to_string(&board)?);
+    } else {
+        print!("{}", plain(&board));
+    }
+    Ok(())
+}
+
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+fn read(engine: &Engine, cwd: &Path, agent_id: Option<&str>) -> Result<Board> {
+    let panes = match agent_id {
+        Some(id) => engine.runs_on_pane(&format!("{PASEO_PANE_PREFIX}{id}"))?,
+        None => Vec::new(),
+    };
+    let labels = agent_id.and_then(|id| {
+        let home = paseo::paseo_home(std::env::var_os("PASEO_HOME"))?;
+        record_labels(&home, id)
+    });
+    let (leader, run_id) = resolve_role(
+        env_value("WAGGLEDANCE_ROLE").as_deref(),
+        panes.first().map(|run| run.id.as_str()),
+        env_value("WAGGLEDANCE_RUN_ID").as_deref(),
+        labels.as_ref(),
+    );
+    let roots: Vec<(String, PathBuf)> = engine
+        .list_projects()?
+        .into_iter()
+        .map(|p| {
+            let root = std::fs::canonicalize(&p.root_path).unwrap_or(p.root_path);
+            (p.id, root)
+        })
+        .collect();
+    let open = engine.list_open_runs()?;
+    let questions = engine.unanswered_questions()?;
+    let permissions = engine.open_permission_requests()?;
+    let asks = build_asks(
+        &questions,
+        &permissions,
+        &open,
+        |corr| {
+            engine
+                .runs_for_corr(corr)
+                .ok()
+                .and_then(|runs| runs.into_iter().next())
+                .map(|r| (r.run.id, r.run.project_id))
+        },
+        |corr| engine.project_for_corr(corr).ok().flatten(),
+    );
+    Ok(Board {
+        role: if leader { "leader" } else { "supervisor" },
+        project_id: project_for_cwd(cwd, &roots),
+        run_id: if leader { run_id } else { None },
+        requests: build_requests(&open),
+        asks,
+    })
+}
+
+fn record_labels(home: &Path, id: &str) -> Option<Map<String, Value>> {
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+        return None;
+    }
+    std::fs::read_dir(home.join("agents"))
+        .ok()?
+        .flatten()
+        .find_map(|dir| std::fs::read_to_string(dir.path().join(format!("{id}.json"))).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())?
+        .get("labels")?
+        .as_object()
+        .cloned()
+}
+
+fn resolve_role(
+    env_role: Option<&str>,
+    pane_run: Option<&str>,
+    env_run: Option<&str>,
+    labels: Option<&Map<String, Value>>,
+) -> (bool, Option<String>) {
+    let label = |key: &str| labels.and_then(|l| l.get(key)).and_then(Value::as_str);
+    let leader =
+        env_role == Some("leader") || pane_run.is_some() || label(ROLE_LABEL) == Some("leader");
+    let run_id = pane_run
+        .or(env_run)
+        .or_else(|| label(RUN_LABEL))
+        .map(str::to_string);
+    (leader, run_id)
+}
+
+fn worktree_main(path: &Path) -> Option<PathBuf> {
+    let (holder, file) = path
+        .ancestors()
+        .map(|dir| (dir, dir.join(".git")))
+        .find(|(_, git)| git.exists())?;
+    if !file.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&file).ok()?;
+    let target = Path::new(text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim());
+    let target = if target.is_relative() {
+        holder.join(target)
+    } else {
+        target.to_path_buf()
+    };
+    let worktrees = target.ancestors().find(|dir| {
+        dir.file_name().is_some_and(|n| n == "worktrees")
+            && dir
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == ".git")
+    })?;
+    let main = worktrees.parent()?.parent()?;
+    Some(main.join(path.strip_prefix(holder).ok()?))
+}
+
+fn project_for_cwd(cwd: &Path, roots: &[(String, PathBuf)]) -> Option<String> {
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mapped = worktree_main(&cwd).unwrap_or(cwd);
+    roots
+        .iter()
+        .filter(|(_, root)| mapped.starts_with(root))
+        .max_by_key(|(_, root)| root.components().count())
+        .map(|(id, _)| id.clone())
+}
+
+fn corr_of(request_id: &str) -> Option<&str> {
+    request_id.split(':').next().filter(|corr| !corr.is_empty())
+}
+
+fn build_requests(open: &[RunRecord]) -> Vec<Request> {
+    open.iter()
+        .filter(|r| !paseo::is_steer(&r.run.task))
+        .map(|r| Request {
+            corr: r
+                .request_id
+                .as_deref()
+                .and_then(corr_of)
+                .map(str::to_string),
+            run_id: r.run.id.clone(),
+            project_id: r.run.project_id.clone(),
+            summary: crate::mcp::task_summary(&r.run.task),
+            status: r.run.status.clone(),
+            updated_at: r.run.updated_at.clone(),
+        })
+        .collect()
+}
+
+fn build_asks(
+    questions: &[UnansweredQuestion],
+    permissions: &[PermissionRequest],
+    open: &[RunRecord],
+    newest_run: impl Fn(&str) -> Option<(String, String)>,
+    project_of: impl Fn(&str) -> Option<String>,
+) -> Vec<Ask> {
+    let mut asks: Vec<Ask> = questions
+        .iter()
+        .map(|q| Ask {
+            id: format!("q-{}", q.seq),
+            corr: q.corr.clone(),
+            run_id: newest_run(&q.corr).map(|(run, _)| run),
+            project_id: Some(q.project_id.clone()),
+            kind: "question",
+            summary: q
+                .body
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or_default()
+                .chars()
+                .take(ASK_SUMMARY_CHARS)
+                .collect(),
+            req_id: None,
+            sent_at: q.created_at.clone(),
+            answer_with: format!("waggledance task {} reply --text \"<answer>\"", q.corr),
+        })
+        .collect();
+    asks.extend(permissions.iter().map(|p| {
+        let family = newest_run(&p.corr);
+        Ask {
+            id: format!("p-{}", p.req_id),
+            corr: p.corr.clone(),
+            run_id: family.as_ref().map(|(run, _)| run.clone()),
+            project_id: project_of(&p.corr).or(family.map(|(_, project)| project)),
+            kind: "permission",
+            summary: format!("{}: {}", p.tool, p.description),
+            req_id: Some(p.req_id.clone()),
+            sent_at: p.seen_at.clone(),
+            answer_with: format!("waggledance task {} allow --req-id {}", p.corr, p.req_id),
+        }
+    }));
+    asks.extend(
+        open.iter()
+            .filter(|r| r.run.status == "blocked")
+            .filter_map(|r| Some((r, corr_of(r.request_id.as_deref()?)?)))
+            .filter(|(_, corr)| !permissions.iter().any(|p| p.corr == *corr))
+            .map(|(r, corr)| Ask {
+                id: format!("b-{}", r.run.id),
+                corr: corr.to_string(),
+                run_id: Some(r.run.id.clone()),
+                project_id: Some(r.run.project_id.clone()),
+                kind: "permission",
+                summary: format!(
+                    "leader waits on a permission: {}",
+                    crate::mcp::task_summary(&r.run.task)
+                ),
+                req_id: None,
+                sent_at: r.run.updated_at.clone(),
+                answer_with: format!("waggledance task {corr} allow"),
+            }),
+    );
+    asks.sort_by(|a, b| a.sent_at.cmp(&b.sent_at));
+    asks
+}
+
+fn plain(board: &Board) -> String {
+    let mut out = format!(
+        "{} · project {}",
+        board.role,
+        board.project_id.as_deref().unwrap_or("none")
+    );
+    if let Some(run) = &board.run_id {
+        out.push_str(&format!(" · run {run}"));
+    }
+    out.push_str(&format!("\n\nRequests ({})\n", board.requests.len()));
+    for r in &board.requests {
+        out.push_str(&format!(
+            "  {} {} [{}] {}\n",
+            r.corr.as_deref().unwrap_or("-"),
+            r.project_id,
+            r.status,
+            r.summary
+        ));
+    }
+    out.push_str(&format!("\nAsks ({})\n", board.asks.len()));
+    for a in &board.asks {
+        out.push_str(&format!(
+            "  {} {} {}\n    answer: {}\n",
+            a.id, a.kind, a.summary, a.answer_with
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use waggledance_core::domain::Run;
+
+    fn run(id: &str, status: &str, task: &str, at: &str) -> Run {
+        Run {
+            id: id.into(),
+            project_id: "proj".into(),
+            pane_id: format!("paseo:{id}"),
+            preset_label: None,
+            task: task.into(),
+            baseline: String::new(),
+            marker: String::new(),
+            status: status.into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        }
+    }
+
+    fn record(run: Run, request: Option<&str>) -> RunRecord {
+        RunRecord {
+            run,
+            request_id: request.map(str::to_string),
+            caller: None,
+            follow_up_of: None,
+        }
+    }
+
+    fn question(seq: i64, corr: &str, body: &str, at: &str) -> UnansweredQuestion {
+        UnansweredQuestion {
+            seq,
+            corr: corr.into(),
+            project_id: "proj".into(),
+            body: body.into(),
+            created_at: at.into(),
+        }
+    }
+
+    fn permission(req: &str, corr: &str, at: &str) -> PermissionRequest {
+        PermissionRequest {
+            req_id: req.into(),
+            corr: corr.into(),
+            leader_id: "lead".into(),
+            tool: "Bash".into(),
+            description: "rm -rf x".into(),
+            seen_at: at.into(),
+            answered_at: None,
+            closed_at: None,
+        }
+    }
+
+    #[test]
+    fn linked_worktree_maps_to_its_main_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = std::fs::canonicalize(dir.path()).unwrap().join("main");
+        let tree = main.parent().unwrap().join("tree");
+        std::fs::create_dir_all(main.join(".git/worktrees/tree")).unwrap();
+        std::fs::create_dir_all(tree.join("crates/a")).unwrap();
+        std::fs::write(
+            tree.join(".git"),
+            format!("gitdir: {}\n", main.join(".git/worktrees/tree").display()),
+        )
+        .unwrap();
+        assert_eq!(
+            worktree_main(&tree.join("crates/a")),
+            Some(main.join("crates/a"))
+        );
+        assert_eq!(worktree_main(&main), None);
+    }
+
+    #[test]
+    fn longest_registered_root_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = std::fs::canonicalize(dir.path()).unwrap();
+        let inner = outer.join("apps/web");
+        std::fs::create_dir_all(&inner).unwrap();
+        let roots = vec![
+            ("outer".to_string(), outer.clone()),
+            ("inner".to_string(), inner.clone()),
+        ];
+        assert_eq!(
+            project_for_cwd(&inner.join(".."), &roots).as_deref(),
+            Some("outer")
+        );
+        assert_eq!(project_for_cwd(&inner, &roots).as_deref(), Some("inner"));
+        assert_eq!(project_for_cwd(Path::new("/nowhere/at/all"), &roots), None);
+    }
+
+    #[test]
+    fn corr_stops_at_the_first_colon() {
+        assert_eq!(corr_of("sup-1:2"), Some("sup-1"));
+        assert_eq!(corr_of("sup-1"), Some("sup-1"));
+        assert_eq!(corr_of(""), None);
+    }
+
+    #[test]
+    fn requests_drop_steers_and_strip_corr() {
+        let open = vec![
+            record(run("r2", "working", "ship it", "2"), Some("c-1:2")),
+            record(
+                run(
+                    "r1",
+                    "queued",
+                    &format!("{}\nnote", paseo::STEER_MARKER),
+                    "1",
+                ),
+                None,
+            ),
+            record(run("r0", "blocked", "plain", "0"), None),
+        ];
+        let rows = build_requests(&open);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].corr.as_deref(), Some("c-1"));
+        assert_eq!(rows[0].summary, "ship it");
+        assert_eq!(rows[1].corr, None);
+    }
+
+    #[test]
+    fn asks_cover_questions_permissions_and_blocked_runs_by_sent_at() {
+        let questions = vec![question(7, "c-1", "\n  which db?\nmore", "3")];
+        let permissions = vec![permission("rq1", "c-2", "1")];
+        let open = vec![
+            record(run("b1", "blocked", "wait here", "2"), Some("c-3:1")),
+            record(run("b2", "blocked", "covered", "4"), Some("c-2")),
+            record(run("b3", "blocked", "no request", "5"), None),
+            record(run("w1", "working", "busy", "6"), Some("c-4")),
+        ];
+        let asks = build_asks(
+            &questions,
+            &permissions,
+            &open,
+            |corr| Some((format!("run-{corr}"), "proj".into())),
+            |_| None,
+        );
+        let ids: Vec<&str> = asks.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["p-rq1", "b-b1", "q-7"]);
+        assert_eq!(
+            asks[0].answer_with,
+            "waggledance task c-2 allow --req-id rq1"
+        );
+        assert_eq!(asks[0].summary, "Bash: rm -rf x");
+        assert_eq!(asks[0].project_id.as_deref(), Some("proj"));
+        assert_eq!(asks[1].req_id, None);
+        assert_eq!(asks[1].corr, "c-3");
+        assert_eq!(asks[1].answer_with, "waggledance task c-3 allow");
+        assert_eq!(asks[1].summary, "leader waits on a permission: wait here");
+        assert_eq!(asks[2].summary, "which db?");
+        assert_eq!(asks[2].run_id.as_deref(), Some("run-c-1"));
+        assert_eq!(
+            asks[2].answer_with,
+            "waggledance task c-1 reply --text \"<answer>\""
+        );
+    }
+
+    #[test]
+    fn question_summary_is_cut_to_200_chars() {
+        let body = "x".repeat(300);
+        let asks = build_asks(
+            &[question(1, "c", &body, "1")],
+            &[],
+            &[],
+            |_| None,
+            |_| None,
+        );
+        assert_eq!(asks[0].summary.chars().count(), 200);
+        assert_eq!(asks[0].run_id, None);
+    }
+
+    #[test]
+    fn paseo_record_label_makes_a_leader() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("agents/proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("agent-9.json"),
+            r#"{"labels":{"waggledance.role":"leader","waggledance.run":"run-5"}}"#,
+        )
+        .unwrap();
+        let labels = record_labels(home.path(), "agent-9");
+        assert_eq!(
+            resolve_role(None, None, None, labels.as_ref()),
+            (true, Some("run-5".to_string()))
+        );
+        assert_eq!(record_labels(home.path(), "agent-0"), None);
+        assert_eq!(
+            resolve_role(None, None, Some("run-1"), None),
+            (false, Some("run-1".into()))
+        );
+    }
+
+    #[test]
+    fn run_id_prefers_pane_then_env_then_label() {
+        let labels: Map<String, Value> =
+            serde_json::from_str(r#"{"waggledance.run":"lab"}"#).unwrap();
+        assert_eq!(
+            resolve_role(Some("leader"), Some("pane"), Some("env"), Some(&labels)),
+            (true, Some("pane".into()))
+        );
+        assert_eq!(
+            resolve_role(Some("leader"), None, Some("env"), Some(&labels)),
+            (true, Some("env".into()))
+        );
+        assert_eq!(
+            resolve_role(Some("leader"), None, None, Some(&labels)),
+            (true, Some("lab".into()))
+        );
+    }
+}

@@ -8,7 +8,7 @@ bee:
   id: supervisor-daemon
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance/src/daemon.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/runtime.rs, crates/waggledance/src/cli.rs, crates/waggledance/src/service.rs, crates/waggledance/src/doctor.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/intake.rs, crates/waggledance/src/upkeep.rs, crates/waggledance/src/main.rs, crates/waggledance/src/watcher.rs, crates/waggledance/src/reply.rs, crates/waggledance-core/src/repository.rs, crates/waggledance-core/src/intake.rs, crates/waggledance-core/src/config.rs, crates/waggledance-core/src/bee_global_config.rs]
+  anchors: [crates/waggledance/src/daemon.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/runtime.rs, crates/waggledance/src/cli.rs, crates/waggledance/src/service.rs, crates/waggledance/src/doctor.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/intake.rs, crates/waggledance/src/upkeep.rs, crates/waggledance/src/main.rs, crates/waggledance/src/board.rs, crates/waggledance/src/watcher.rs, crates/waggledance/src/reply.rs, crates/waggledance-core/src/repository.rs, crates/waggledance-core/src/intake.rs, crates/waggledance-core/src/config.rs, crates/waggledance-core/src/bee_global_config.rs]
   sources: [docs/history/headless-supervisor/CONTEXT.md, docs/history/headless-supervisor/plan.md, docs/history/agent-cli/CONTEXT.md, docs/history/agent-cli/plan.md, docs/history/anphabe-intake/CONTEXT.md, docs/history/anphabe-intake/plan.md, docs/history/upkeep-tick/CONTEXT.md, docs/history/daily-upkeep/CONTEXT.md, docs/history/systemd-single-owner/CONTEXT.md]
 ---
 
@@ -24,6 +24,8 @@ waggledance supervises agents and nothing else. Locked by headless-supervisor D1
 - `waggledance mcp` (`mcp.rs`) is stdio and registers eight tools: `waggledance_projects`, `waggledance_ask_state`, `waggledance_dispatch`, `waggledance_await`, `waggledance_runs`, `waggledance_task`, `waggledance_bee_upgrade`, `waggledance_bee_config`. `waggledance_view_file` and `waggledance_search` are gone.
 - Agents are driven through Paseo or herdr directly. Leader mail keeps flowing through `mail` and notify.
 - The pi extension and the OpenClaw `wd-bridge` stay because they speak MCP over stdio. The Paseo plugin and the desktop app are gone.
+
+- `waggledance board` (`board.rs`) is the supervisor's one read: it opens `registry.db` itself and reads Paseo's agent record files, so it works with the daemon down and never calls the `paseo` CLI or MCP (supervisor-board D2-D6, `docs/history/supervisor-board/CONTEXT.md`). A permission ask whose corr has no `permission_requests` row comes from a blocked run (a non-wd leader the watcher does not track), so the same corr never shows twice.
 
 ## Rejected
 
