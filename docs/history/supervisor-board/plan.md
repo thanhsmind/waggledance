@@ -25,14 +25,14 @@ stamp.
 
 ## Load-bearing claims
 
-| # | Claim | Anchor |
-|---|---|---|
-| 1 | Every leader start builds its argv in `paseo::run_args` | crates/waggledance/src/paseo.rs:400, crates/waggledance/src/delivery.rs:710 |
-| 2 | Paseo 0.19.1 `run` takes `--env <key=value>` | `paseo run --help` on this host |
-| 3 | The Paseo agent record carries `labels` with `waggledance.role` and `waggledance.run` | `~/.paseo/agents/<slug>/<id>.json` read on this host |
-| 4 | `waggledance task` refuses a corr without a `tasks` row | crates/waggledance/src/mcp.rs:1814-1816 |
-| 5 | Only a wd hand-off inserts a `tasks` row | crates/waggledance/src/mcp.rs:1737 |
-| 6 | Mail needs a runs row for the corr, not a task row | crates/waggledance/src/mail.rs:157 |
+| # | Claim | Label | Anchor | Verbatim evidence |
+|---|---|---|---|---|
+| 1 | Every leader start builds its argv in `paseo::run_args`, called from one delivery site | read | crates/waggledance/src/paseo.rs:400, crates/waggledance/src/delivery.rs:710 | `pub fn run_args(spec: &RunSpec) -> Vec<String> {` / `let spec = start.spec(&prompt);` |
+| 2 | Paseo 0.19.1 `run` takes `--env <key=value>` | ran | `paseo run --help` | `--env <key=value>                 Set environment variable(s) for the agent` |
+| 3 | The Paseo agent record carries labels with `waggledance.role` and `waggledance.run` | ran | `~/.paseo/agents/home-thanhsmind-Projects-goglbe-waggledance/7a52217f-….json` | `{'waggledance.role': 'leader', 'waggledance.project': 'waggledance', 'waggledance.run': 'run-0257747d43a5a2e7'}` |
+| 4 | `waggledance task` refuses a corr without a `tasks` row | read | crates/waggledance/src/mcp.rs:1816 | `Ok(None) => return tool_error(id, &format!("unknown task {corr}")),` |
+| 5 | Only a wd hand-off inserts a `tasks` row | read | crates/waggledance/src/mcp.rs:1737 | `let hand_off = request_id.filter(\|r\| caller == Some(paseo::WD_CALLER) && !r.contains(':'));` |
+| 6 | Mail needs a runs row for the corr, not a task row | read | crates/waggledance/src/mail.rs:157 | `let project = engine.project_for_corr(corr)?;` |
 
 ## Cells
 
