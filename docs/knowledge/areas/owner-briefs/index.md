@@ -10,4 +10,4 @@ never a generation timestamp or any other wall-clock value.
 
 ## Concepts
 
-- [Owner briefs for active features and owner-only work items](owner-briefs-for-every-open-work-item.md) — One Vietnamese decision-ready brief per active feature and per owner-only PBI under docs/briefs/, read by the work.gogl.be mirror; the team triages every other proposal itself
+- [Briefs for open work items — owner briefs only for owner-only decisions](owner-briefs-for-every-open-work-item.md) — One Vietnamese brief per open item under docs/briefs/, read by the agent-works mirror; only an owner-only item (money, publishing outside, irreversible) is audience owner with an Anh cần làm ask, every other item is a team brief, audience internal

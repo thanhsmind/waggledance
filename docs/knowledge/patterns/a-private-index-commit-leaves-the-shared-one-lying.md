@@ -7,7 +7,7 @@ bee:
   id: a-private-index-commit-leaves-the-shared-one-lying
   lifecycle: active
   areas: [orchestration, workflow-state]
-  sources: [docs/knowledge/work/term-workspace-unify/delivery.md]
+  sources: [docs/history/term-workspace-unify/plan.md]
   polarity: pitfall
   critical: true
   signature: a private-index commit leaves the shared index lying
@@ -15,10 +15,14 @@ bee:
 
 # A private-index commit leaves the shared index lying
 
+Read when: concurrent cells commit through `GIT_INDEX_FILE` / `commit-tree`, or a file's history shows one commit undone by the next.
+
 ## The trap
 
 The concurrent-worker git guard refuses `git add` while siblings are live, and
-offers a private index as the way to land one cell's work:
+offers a private index as the way to land one cell's work. The sequence below is
+the guard's own refusal text; the incident under "What it looked like here" is
+recorded in commit b8b6cd0, not in the listed source plan:
 
 ```
 GIT_INDEX_FILE=<tmp> git read-tree HEAD
@@ -26,10 +30,13 @@ GIT_INDEX_FILE=<tmp> git update-index --add <paths>
 GIT_INDEX_FILE=<tmp> git write-tree
 git commit-tree <tree> -p HEAD -m "<msg>"
 git update-ref HEAD <commit>
+git reset -q -- <paths>
 ```
 
-That lands the commit correctly. What it does not do is touch the **shared**
-index, which still holds the pre-commit blob for that path. The next worker to
+The guard now names the last line as required: `update-ref` moves HEAD but
+leaves the **shared** index at the old tree, which still holds the pre-commit
+blob for that path, and only `git reset -q -- <paths>` (index only) refreshes it.
+Skip that step and the trap below is open. The next worker to
 commit through its own `read-tree HEAD`-plus-`write-tree` is fine — but a worker
 that commits through the *shared* index, or writes a tree built from it, ships
 the stale blob and **reverts the earlier cell**, inside a commit whose subject
@@ -46,18 +53,15 @@ The working tree is never wrong. Each worker edited its own file correctly, so:
 - Every test run is green, because tests read the working tree — which still has
   all three cells' work.
 
-The revert is visible in exactly one place: `git log -- <path>`, where one commit
-applies `+56/−74` and the next undoes it `+74/−56`.
+The revert is visible in exactly one place: `git log -- <path>`, where one commit's
+insert/delete counts are the mirror image of the next one's.
 
 ## What it looked like here
 
-Three cells edited `views.rs`, `app.css` and `app.js` concurrently. The CSS cell
-committed through a private index. The `views.rs` cell then committed a tree
-carrying the stale `app.css`, reverting the rename while leaving the new
-`.term-work` markup in `views.rs`. HEAD held old CSS under new markup — a
-guaranteed broken page — and nothing caught it: the tree was correct, so the
-suite was green, and the daemon built from that tree served correctly too. The
-fourth cell found it only because a fresh checkout of HEAD failed the CSS tests.
+In the term-workspace-unify wave (commit b8b6cd0), concurrent cells committed
+through private indexes. A later cell built a tree from the stale shared index
+and lost the `app.css` rename, so HEAD carried old CSS under new markup for two
+commits. Nothing caught it: the working tree was correct, so the suite was green.
 
 ## The tell
 
@@ -75,11 +79,10 @@ fourth cell found it only because a fresh checkout of HEAD failed the CSS tests.
   churn. This is the only check that sees the revert.
 - **Prefer path-scoped `git commit -- <paths>`**, which the guard permits and
   which leaves no stale entry, over the private-index route. Reach for the
-  private index only when the guard refuses the path-scoped form (it cannot see a
-  pathspec past a heredoc — pass `-F <file>` or `-m` instead of `<<EOF` and the
-  scoped form usually goes through).
-- **Refresh the shared index after a private-index commit**, path-scoped, so the
-  next worker cannot inherit the stale blob.
+  private index only when the guard refuses the path-scoped form.
+- **Refresh the shared index after a private-index commit** with
+  `git reset -q -- <paths>` (index only), so the next worker cannot inherit the
+  stale blob.
 
 ## Related
 

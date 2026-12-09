@@ -48,8 +48,8 @@ is written after the session starts.
 
 `waggledance board [--json] [--cwd <dir>] [--agent-id <id>]` opens `registry.db` itself
 and reads the agent records read-only. It never goes through MCP, the daemon or the
-`paseo` CLI, so it answers in tens of milliseconds, inside bee's 3 s hook timeout, and
-with the daemon down (D3). Without `--json` it prints one readable block: role, project,
+`paseo` CLI, so it stays inside bee's 3 s hook timeout and works with the daemon down
+(D3). Without `--json` it prints one readable block: role, project,
 requests, asks, and each ask's answer line (D9).
 
 The JSON is `{role, project_id, run_id, requests, asks}`. Find the row fields in the
@@ -67,8 +67,9 @@ The JSON is `{role, project_id, run_id, requests, asks}`. Find the row fields in
      (id `q-<seq>`);
   2. a `permission_requests` row with neither `answered_at` nor `closed_at` (id
      `p-<req_id>`, `req_id` set);
-  3. a `blocked` run whose corr has no such row, which is a non-wd leader the permission
-     watcher does not track (id `b-<run_id>`, `req_id` null). A blocked run whose corr
+  3. a `blocked` run whose corr has no open permission row (id `b-<run_id>`, `req_id`
+     null). That covers a non-wd leader the permission watcher does not track (D6), and
+     also a blocked run whose permission row was already answered or closed. A blocked run whose corr
      has an open permission row shows once, as that row. A question and a permission of
      one corr each show, and so does each blocked run of one family.
 
