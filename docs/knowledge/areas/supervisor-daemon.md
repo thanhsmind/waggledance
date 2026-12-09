@@ -1,7 +1,7 @@
 ---
 type: bee.area
-title: The supervisor daemon is headless and MCP serves eight tools
-description: "waggledance serve runs the supervisor loops with no HTTP listener; waggledance mcp serves eight tools over stdio; nothing indexes or serves other projects' files"
+title: The supervisor daemon is headless and MCP serves nine tools
+description: "waggledance serve runs the supervisor loops with no HTTP listener; waggledance mcp serves nine tools over stdio; nothing indexes or serves other projects' files"
 tags: [supervisor, daemon, mcp]
 timestamp: 2026-11-12
 bee:
@@ -12,7 +12,7 @@ bee:
   sources: [docs/history/headless-supervisor/CONTEXT.md, docs/history/headless-supervisor/plan.md, docs/history/agent-cli/CONTEXT.md, docs/history/agent-cli/plan.md, docs/history/anphabe-intake/CONTEXT.md, docs/history/anphabe-intake/plan.md, docs/history/upkeep-tick/CONTEXT.md, docs/history/daily-upkeep/CONTEXT.md, docs/history/systemd-single-owner/CONTEXT.md]
 ---
 
-# The supervisor daemon is headless and MCP serves eight tools
+# The supervisor daemon is headless and MCP serves nine tools
 
 Read when: you look for the board, the terminal page, a docs or code viewer, `open`, `refresh`, `/health` or the Paseo sidebar plugin, or you wonder why `status` cannot dial the daemon.
 
@@ -21,7 +21,7 @@ Read when: you look for the board, the terminal page, a docs or code viewer, `op
 waggledance supervises agents and nothing else. Locked by headless-supervisor D1-D5 (`docs/history/headless-supervisor/CONTEXT.md`).
 
 - `waggledance serve` (`daemon.rs`) hosts the background loops and binds no socket, not even `/health`. Liveness is the lock file's pid, read through `waggledance status` and `waggledance doctor`; see [a TCP health probe reads a listenerless daemon as dead](../patterns/a-tcp-health-probe-reads-a-listenerless-daemon-as-dead.md).
-- `waggledance mcp` (`mcp.rs`) is stdio and registers eight tools: `waggledance_projects`, `waggledance_ask_state`, `waggledance_dispatch`, `waggledance_await`, `waggledance_runs`, `waggledance_task`, `waggledance_bee_upgrade`, `waggledance_bee_config`. `waggledance_view_file` and `waggledance_search` are gone.
+- `waggledance mcp` (`mcp.rs`) is stdio and registers nine tools: `waggledance_projects`, `waggledance_ask_state`, `waggledance_dispatch`, `waggledance_await`, `waggledance_runs`, `waggledance_task`, `waggledance_bee_upgrade`, `waggledance_bee_config`, `waggledance_upkeep_sweep`. The last shares its entry with `waggledance upkeep sweep`; see [worktree-sweep](../work/worktree-auto-sweep/worktree-sweep.md). `waggledance_view_file` and `waggledance_search` are gone.
 - Agents are driven through Paseo or herdr directly. Leader mail keeps flowing through `mail` and notify.
 - The pi extension and the OpenClaw `wd-bridge` stay because they speak MCP over stdio. The Paseo plugin and the desktop app are gone.
 
