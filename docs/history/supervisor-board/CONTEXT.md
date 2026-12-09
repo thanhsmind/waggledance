@@ -92,6 +92,18 @@ own project.
 
 ## Read set
 
-- docs/knowledge/patterns/wd-direct-leader.md — inbox, tasks, task verbs, permission watcher
-- docs/knowledge/patterns/paseo-leader-dispatch.md — leader start argv, follow_up_of, steer, run statuses
-- `bee knowledge search` for "leader spawn env paseo", "waggledance task reply accept allow deny", "inbox mail kind question permission", "run store status open done failed lost"
+### Knowledge
+
+| Concept | Grade at read | Why it matters |
+|---------|---------------|----------------|
+| docs/knowledge/patterns/wd-direct-leader.md | pattern | inbox, tasks, task verbs and the permission watcher the asks read |
+| docs/knowledge/patterns/paseo-leader-dispatch.md | pattern | the leader start argv, follow_up_of, steer and run statuses |
+
+### Code
+
+| Path | What it decides |
+|------|-----------------|
+| `crates/waggledance/src/paseo.rs` | `run_args`, the one leader argv builder |
+| `crates/waggledance/src/delivery.rs` | the one site that builds a leader spec |
+| `crates/waggledance/src/mcp.rs` | `task_action`, `task_summary`, `dispatch_to_leader` |
+| `crates/waggledance-core/src/repository.rs` | inbox, tasks, permission_requests and runs tables |
