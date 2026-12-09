@@ -3,8 +3,8 @@
 
 use crate::domain::{
     DeliveryState, InboxMessage, LeaderHold, LeaderRun, LeaderRuntime, PermissionRequest, Project,
-    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, TaskOrigin, UpkeepDispatch, UpkeepTick,
-    WdTask,
+    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, RunRecord, TaskOrigin, UnansweredQuestion,
+    UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -343,6 +343,71 @@ impl SqliteStore {
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    fn select_run_records(
+        &self,
+        filter: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<RunRecord>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(&format!(
+            "SELECT id,project_id,pane_id,preset_label,task,baseline,marker,status,created_at,updated_at,request_id,caller,follow_up_of
+             FROM runs {filter}"
+        ))?;
+        let rows = stmt.query_map(args, |r| {
+            Ok(RunRecord {
+                run: row_to_run(r),
+                request_id: r.get(10)?,
+                caller: r.get(11)?,
+                follow_up_of: r.get(12)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn list_open_runs(&self) -> Result<Vec<RunRecord>> {
+        self.select_run_records(
+            "WHERE status IN ('queued','working','blocked') ORDER BY created_at DESC, rowid DESC",
+            params![],
+        )
+    }
+
+    pub fn runs_for_corr(&self, corr: &str) -> Result<Vec<RunRecord>> {
+        self.select_run_records(
+            "WHERE request_id=?1 OR substr(request_id,1,length(?1)+1)=?1||':'
+             ORDER BY created_at DESC, rowid DESC",
+            params![corr],
+        )
+    }
+
+    pub fn unanswered_questions(&self) -> Result<Vec<UnansweredQuestion>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT seq, corr, project_id, body, created_at FROM inbox
+             WHERE kind='question' AND answered_at IS NULL
+               AND corr NOT IN (SELECT corr FROM tasks WHERE state='closed')
+             ORDER BY created_at ASC, seq ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(UnansweredQuestion {
+                seq: r.get(0)?,
+                corr: r.get(1)?,
+                project_id: r.get(2)?,
+                body: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn answer_questions(&self, corr: &str, at: &str) -> Result<usize> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute(
+            "UPDATE inbox SET answered_at=?2
+             WHERE corr=?1 AND kind='question' AND answered_at IS NULL",
+            params![corr, at],
+        )?)
     }
 
     pub fn project_for_corr(&self, corr: &str) -> Result<Option<String>> {
@@ -970,6 +1035,29 @@ impl SqliteStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn open_permission_requests(&self) -> Result<Vec<PermissionRequest>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT req_id, corr, leader_id, tool, description, seen_at, answered_at, closed_at
+             FROM permission_requests
+             WHERE answered_at IS NULL AND closed_at IS NULL
+             ORDER BY seen_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PermissionRequest {
+                req_id: r.get(0)?,
+                corr: r.get(1)?,
+                leader_id: r.get(2)?,
+                tool: r.get(3)?,
+                description: r.get(4)?,
+                seen_at: r.get(5)?,
+                answered_at: r.get(6)?,
+                closed_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn answer_permission_request(&self, req_id: &str, at: &str) -> Result<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
@@ -1355,10 +1443,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (17, migration_17_upkeep),
     (18, migration_18_runs_leader_runtime),
     (19, migration_19_reply_routes),
+    (20, migration_20_inbox_answered),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1375,6 +1464,38 @@ fn migrate(conn: &Connection) -> Result<()> {
         step(conn)?;
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
+    }
+    Ok(())
+}
+
+fn migration_20_inbox_answered(conn: &Connection) -> Result<()> {
+    let has = |name: &str| -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            params![name],
+            |r| r.get::<_, i64>(0),
+        )? == 1)
+    };
+    if !has("inbox")? || has_column(conn, "inbox", "answered_at")? {
+        return Ok(());
+    }
+    conn.execute("ALTER TABLE inbox ADD COLUMN answered_at TEXT", [])?;
+    if has("tasks")? {
+        conn.execute(
+            "UPDATE inbox SET answered_at=created_at
+             WHERE kind='question' AND corr IN (SELECT corr FROM tasks WHERE state='closed')",
+            [],
+        )?;
+    }
+    if has("runs")? && has_column(conn, "runs", "request_id")? {
+        conn.execute(
+            "UPDATE inbox SET answered_at=created_at
+             WHERE kind='question' AND answered_at IS NULL AND EXISTS (
+                 SELECT 1 FROM runs r
+                 WHERE (r.request_id=inbox.corr OR substr(r.request_id,1,length(inbox.corr)+1)=inbox.corr||':')
+                   AND r.created_at > inbox.created_at)",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -3620,5 +3741,151 @@ mod tests {
         assert!(s
             .accept_reply_event(&reply_event("a1:completed", "p1", "a1"), now)
             .unwrap());
+    }
+
+    fn corr_run(s: &SqliteStore, id: &str, request_id: &str, status: &str, at: &str) {
+        let mut run = queued_leader_run(id, "p1", at);
+        run.status = status.into();
+        s.insert_run_with_request(&run, None, Some(request_id), Some("caller"))
+            .unwrap();
+    }
+
+    fn ask(s: &SqliteStore, corr: &str, at: &str) -> i64 {
+        s.insert_inbox_message("wd", corr, "p1", "question", "which one?", at)
+            .unwrap()
+    }
+
+    #[test]
+    fn migration_20_backfills_only_the_closed_task_and_later_run_questions() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        conn.execute_batch(
+            "ALTER TABLE inbox DROP COLUMN answered_at;
+             PRAGMA user_version = 19;
+             INSERT INTO tasks(corr, project_id, state, created_at, changed_at)
+                 VALUES('c-closed','p1','closed','t','t'),('c-open','p1','open','t','t');
+             INSERT INTO runs(id,project_id,pane_id,task,baseline,marker,status,created_at,updated_at,request_id)
+                 VALUES('r-old','p1','paseo:a','t','','m','done','2026-01-01T00:00:00Z','t','c-later'),
+                       ('r-new','p1','paseo:a','t','','m','done','2026-01-03T00:00:00Z','t','c-later:2'),
+                       ('r-same','p1','paseo:a','t','','m','done','2026-01-01T00:00:00Z','t','c-before');
+             INSERT INTO inbox(recipient,corr,project_id,kind,body,created_at) VALUES
+                 ('wd','c-closed','p1','question','q1','2026-01-02T00:00:00Z'),
+                 ('wd','c-open','p1','question','q2','2026-01-02T00:00:00Z'),
+                 ('wd','c-later','p1','question','q3','2026-01-02T00:00:00Z'),
+                 ('wd','c-before','p1','question','q4','2026-01-02T00:00:00Z'),
+                 ('wd','c-later','p1','result','r5','2026-01-02T00:00:00Z');",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let mut stmt = conn
+            .prepare("SELECT body, answered_at FROM inbox ORDER BY seq")
+            .unwrap();
+        let rows: Vec<(String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let stamp = Some("2026-01-02T00:00:00Z".to_string());
+        assert_eq!(
+            rows,
+            vec![
+                ("q1".to_string(), stamp.clone()),
+                ("q2".to_string(), None),
+                ("q3".to_string(), stamp),
+                ("q4".to_string(), None),
+                ("r5".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_v19_database_opens_as_v20_keeping_every_inbox_row() {
+        let conn = Connection::open_in_memory().unwrap();
+        super::migration_7_inbox(&conn).unwrap();
+        super::migration_8_tasks(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO inbox(recipient, corr, project_id, kind, body, created_at)
+             VALUES('wd','c-1','p1','question','kept','t');
+             PRAGMA user_version = 19;",
+        )
+        .unwrap();
+        let s = SqliteStore::from_conn(conn).unwrap();
+        let q = s.unanswered_questions().unwrap();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].body, "kept");
+    }
+
+    #[test]
+    fn answer_questions_stamps_a_corr_once_and_a_second_call_returns_zero() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        ask(&s, "c-1", "2026-01-01T00:00:00Z");
+        ask(&s, "c-1", "2026-01-01T00:00:01Z");
+        ask(&s, "c-2", "2026-01-01T00:00:02Z");
+        assert_eq!(s.answer_questions("c-1", "t").unwrap(), 2);
+        assert_eq!(s.answer_questions("c-1", "t2").unwrap(), 0);
+        let left = s.unanswered_questions().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].corr, "c-2");
+    }
+
+    #[test]
+    fn unanswered_questions_skip_closed_task_corrs_and_list_oldest_first() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.insert_task("c-closed", "p1", "t0").unwrap();
+        s.close_task("c-closed", "t1").unwrap();
+        s.insert_task("c-open", "p1", "t0").unwrap();
+        ask(&s, "c-closed", "2026-01-01T00:00:00Z");
+        let late = ask(&s, "c-open", "2026-01-03T00:00:00Z");
+        let early = ask(&s, "c-none", "2026-01-02T00:00:00Z");
+        s.insert_inbox_message("wd", "c-open", "p1", "result", "r", "2026-01-01T00:00:00Z")
+            .unwrap();
+        let seqs: Vec<i64> = s
+            .unanswered_questions()
+            .unwrap()
+            .iter()
+            .map(|q| q.seq)
+            .collect();
+        assert_eq!(seqs, vec![early, late]);
+    }
+
+    #[test]
+    fn list_open_runs_leaves_out_done_and_lost_rows_and_runs_for_corr_matches_the_family() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        corr_run(&s, "r-1", "c-1", "done", "2026-01-01T00:00:00Z");
+        corr_run(&s, "r-2", "c-1:2", "working", "2026-01-02T00:00:00Z");
+        corr_run(&s, "r-3", "c-10", "queued", "2026-01-03T00:00:00Z");
+        corr_run(&s, "r-4", "c-3", "lost", "2026-01-04T00:00:00Z");
+        corr_run(&s, "r-5", "c-5", "blocked", "2026-01-05T00:00:00Z");
+        let open: Vec<String> = s
+            .list_open_runs()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.run.id)
+            .collect();
+        assert_eq!(open, vec!["r-5", "r-3", "r-2"]);
+        let fam = s.runs_for_corr("c-1").unwrap();
+        let ids: Vec<&str> = fam.iter().map(|r| r.run.id.as_str()).collect();
+        assert_eq!(ids, vec!["r-2", "r-1"]);
+        assert_eq!(fam[0].request_id.as_deref(), Some("c-1:2"));
+        assert_eq!(fam[0].caller.as_deref(), Some("caller"));
+    }
+
+    #[test]
+    fn open_permission_requests_hold_only_unanswered_and_unclosed_rows() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        for (id, corr, at) in [("a", "c-1", "t1"), ("b", "c-2", "t2"), ("c", "c-3", "t3")] {
+            s.insert_permission_request(&request(id, corr, at)).unwrap();
+        }
+        s.answer_permission_request("a", "t9").unwrap();
+        s.close_permission_request("b", "t9").unwrap();
+        let open = s.open_permission_requests().unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].req_id, "c");
     }
 }

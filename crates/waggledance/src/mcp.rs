@@ -965,7 +965,7 @@ fn provenance_line(line: &str) -> bool {
     spec_drop || paseo::wd_corr(line).is_some() || line == paseo::STEER_MARKER
 }
 
-fn task_summary(task: &str) -> String {
+pub(crate) fn task_summary(task: &str) -> String {
     let line = paseo::task_body(task)
         .lines()
         .map(str::trim)

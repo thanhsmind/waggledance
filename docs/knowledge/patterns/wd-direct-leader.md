@@ -7,7 +7,7 @@ bee:
   id: wd-direct-leader
   lifecycle: active
   areas: [orchestration]
-  sources: [docs/history/wd-direct-leader/CONTEXT.md, docs/history/wd-direct-leader/plan.md, docs/history/wd-direct-leader/slice-2.md, docs/history/wd-direct-leader/slice-3.md, docs/history/wd-direct-leader/reports/slice-1-live.md, docs/history/wd-direct-leader/reports/slice-2-live.md, docs/history/telegram-origin-delivery/CONTEXT.md]
+  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/wd-direct-leader/CONTEXT.md, docs/history/wd-direct-leader/plan.md, docs/history/wd-direct-leader/slice-2.md, docs/history/wd-direct-leader/slice-3.md, docs/history/wd-direct-leader/reports/slice-1-live.md, docs/history/wd-direct-leader/reports/slice-2-live.md, docs/history/telegram-origin-delivery/CONTEXT.md]
   polarity: practice
   signature: a task handed in from wd
 ---
@@ -270,3 +270,9 @@ The herdr watchdog (`crates/waggledance/src/supervisor.rs`,
 - `docs/waggledance-supervisor-skill-template.md` — the skill's leader mode.
 - `docs/history/wd-direct-leader/reports/slice-1-live.md` and `slice-2-live.md` — the
   live walks of the whole path.
+- `crates/waggledance-core/src/repository.rs` — an inbox question is answered once its
+  corr gets `reply`, `redo` or `accept` (supervisor-board D7): `answer_questions` stamps
+  `inbox.answered_at`, and the open-ask reads (`unanswered_questions`,
+  `open_permission_requests`, `list_open_runs`, `runs_for_corr`) hide it. Migration 20
+  backfills closed-task corrs and corrs whose family got a later run, because that run
+  was the answer; find the column and fns by name, not by line.

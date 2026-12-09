@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::domain::{
     InboxMessage, LeaderHold, LeaderRuntime, PermissionRequest, Project, ReplyDelivery, ReplyEvent,
-    RouteId, Run, TaskOrigin, UpkeepDispatch, UpkeepTick, WdTask,
+    RouteId, Run, RunRecord, TaskOrigin, UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -374,6 +374,26 @@ impl Engine {
 
     pub fn unanswered_permission_requests(&self, corr: &str) -> Result<Vec<PermissionRequest>> {
         self.store.unanswered_permission_requests(corr)
+    }
+
+    pub fn open_permission_requests(&self) -> Result<Vec<PermissionRequest>> {
+        self.store.open_permission_requests()
+    }
+
+    pub fn list_open_runs(&self) -> Result<Vec<RunRecord>> {
+        self.store.list_open_runs()
+    }
+
+    pub fn runs_for_corr(&self, corr: &str) -> Result<Vec<RunRecord>> {
+        self.store.runs_for_corr(corr)
+    }
+
+    pub fn unanswered_questions(&self) -> Result<Vec<UnansweredQuestion>> {
+        self.store.unanswered_questions()
+    }
+
+    pub fn answer_questions(&self, corr: &str, at: &str) -> Result<usize> {
+        self.store.answer_questions(corr, at)
     }
 
     pub fn answer_permission_request(&self, req_id: &str, at: &str) -> Result<()> {
