@@ -660,4 +660,91 @@ mod tests {
             1
         );
     }
+
+    #[test]
+    fn the_dispatched_task_carries_the_dry_run_rules_and_the_forbidden_list() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        pass(&engine, selected(), &dispatcher, &[], false);
+        let calls = dispatcher.calls.borrow();
+        let task = &calls[0].1;
+        let request_id = format!("upkeep-{project}-worktree-sweep-2026-12-09");
+        assert!(task.starts_with(&format!("Project: {project}\n")));
+        assert!(task.contains(&format!("\nRequest id: {request_id}\n")));
+        for needle in [
+            "git merge-tree --write-tree",
+            "## 2. Forbidden",
+            "`bee worktree prune` without `--dry-run`",
+            "`git worktree remove`",
+            "`git branch -d`, `git branch -D`",
+            "`git reset`, `git checkout`",
+            "teardown scripts, hooks",
+            "\"skill\":\"worktree-sweep\"",
+        ] {
+            assert!(task.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn a_new_day_after_the_run_ended_dispatches_again() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        pass(&engine, selected(), &dispatcher, &[], false);
+        put_run(&engine, "run-1", &project, "done");
+        let next = sweep_pass(
+            &engine,
+            &Canned(selected()),
+            &dispatcher,
+            at("2026-12-10T02:00:00Z"),
+            "2026-12-10",
+            48,
+            &[],
+            false,
+        )
+        .unwrap();
+        let request_id = format!("upkeep-{project}-worktree-sweep-2026-12-10");
+        assert_eq!(
+            next.projects[0].kinds[0].result,
+            KindOutcome::Dispatched {
+                request_id: request_id.clone(),
+                run_id: "run-2".into()
+            }
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 2);
+        assert_eq!(dispatcher.calls.borrow()[1].2, request_id);
+    }
+
+    #[test]
+    fn a_dry_run_after_a_real_dispatch_leaves_dispatches_and_ticks_as_they_were() {
+        let (engine, project, _dir) = engine();
+        let dispatcher = Recording::default();
+        pass(&engine, selected(), &dispatcher, &[], false);
+        put_run(&engine, "run-1", &project, "done");
+        let dispatches = format!("{:?}", engine.list_upkeep_dispatches().unwrap());
+        let ticks = format!("{:?}", engine.list_upkeep_ticks().unwrap());
+        assert!(!engine.list_upkeep_ticks().unwrap().is_empty());
+        let dry = sweep_pass(
+            &engine,
+            &Canned(selected()),
+            &dispatcher,
+            at("2026-12-10T02:00:00Z"),
+            "2026-12-10",
+            48,
+            &[],
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            dry.projects[0].kinds[0].result,
+            KindOutcome::WouldDispatch {
+                request_id: format!("upkeep-{project}-worktree-sweep-2026-12-10")
+            }
+        );
+        assert_eq!(dispatcher.calls.borrow().len(), 1);
+        assert_eq!(
+            format!("{:?}", engine.list_upkeep_dispatches().unwrap()),
+            dispatches
+        );
+        assert_eq!(format!("{:?}", engine.list_upkeep_ticks().unwrap()), ticks);
+    }
 }

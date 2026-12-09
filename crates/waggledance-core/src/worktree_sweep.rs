@@ -334,4 +334,84 @@ mod tests {
             }
         );
     }
+
+    fn commit_aged(tree: &Path, file: &str, hours: i64) {
+        std::fs::write(tree.join(file), "x").unwrap();
+        run(tree, &["add", "."]);
+        let when = (OffsetDateTime::now_utc() - time::Duration::hours(hours))
+            .unix_timestamp()
+            .to_string();
+        let stamp = format!("@{when} +0000");
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "aged"])
+            .env("GIT_AUTHOR_DATE", &stamp)
+            .env("GIT_COMMITTER_DATE", &stamp)
+            .current_dir(tree)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+
+    fn two_days_ago() -> OffsetDateTime {
+        OffsetDateTime::now_utc() - time::Duration::hours(48)
+    }
+
+    #[test]
+    fn a_linked_branch_commit_inside_48_hours_selects_and_at_49_hours_does_not() {
+        let (base, main) = repo();
+        let tree = linked(base.path(), &main);
+        commit_aged(&tree, "fresh.rs", 47);
+        assert_eq!(
+            activity(&main, two_days_ago()),
+            Activity::Selected {
+                linked_worktrees: 1,
+                paths: vec!["fresh.rs".into()]
+            }
+        );
+        let (base, main) = repo();
+        let tree = linked(base.path(), &main);
+        commit_aged(&tree, "stale.rs", 49);
+        assert_eq!(activity(&main, two_days_ago()), Activity::Inactive);
+    }
+
+    #[test]
+    fn an_untracked_file_last_touched_before_the_window_does_not_select() {
+        let (base, main) = repo();
+        let tree = linked(base.path(), &main);
+        let file = tree.join("old-scratch.txt");
+        std::fs::write(&file, "wip").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(49 * 3600))
+            .unwrap();
+        assert_eq!(activity(&main, two_days_ago()), Activity::Inactive);
+        std::fs::write(tree.join("new-scratch.txt"), "wip").unwrap();
+        assert_eq!(
+            activity(&main, two_days_ago()),
+            Activity::Selected {
+                linked_worktrees: 1,
+                paths: vec!["wt-feat/new-scratch.txt".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn a_config_with_the_retired_timer_keys_loads_with_the_48_hour_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[worktree_sweep]\nenabled = true\ninterval_hours = 6\n",
+        )
+        .unwrap();
+        let config = crate::config::Config::load_from(&path);
+        assert_eq!(config.worktree_sweep.since_hours, 48);
+        assert_eq!(config.worktree_sweep.older_than_days, 30);
+        let strict: crate::config::Config =
+            toml::from_str("[worktree_sweep]\nenabled = true\ninterval_hours = 6\n").unwrap();
+        assert_eq!(strict.worktree_sweep, config.worktree_sweep);
+    }
 }
