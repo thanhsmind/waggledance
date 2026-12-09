@@ -2034,6 +2034,25 @@ mod tests {
     }
 
     #[test]
+    fn env_flags_sit_after_the_labels_and_before_the_provider_flags_and_dashdash() {
+        let args = run_args(&spec("claude", "default", "high", "--env X=y"));
+        let envs: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "--env")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(envs.len(), 3, "{args:?}");
+        let dashdash = args.iter().position(|a| a == "--").unwrap();
+        let last_label = args.iter().rposition(|a| a == "--label").unwrap();
+        let provider = args.iter().position(|a| a == "--provider").unwrap();
+        assert!(envs
+            .iter()
+            .all(|&i| i > last_label && i < provider && i + 1 < dashdash));
+        assert_eq!(&args[dashdash..], &["--", "--env X=y"]);
+    }
+
+    #[test]
     fn leader_env_drops_the_request_suffix_and_omits_corr_without_a_request() {
         assert_eq!(
             leader_env("run-9", Some("t-abc:2")),

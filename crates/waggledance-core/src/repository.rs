@@ -3877,6 +3877,58 @@ mod tests {
     }
 
     #[test]
+    fn list_open_runs_breaks_a_created_at_tie_by_newest_insert() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        corr_run(&s, "r-a", "c-a", "queued", "2026-01-01T00:00:00Z");
+        corr_run(&s, "r-b", "c-b", "working", "2026-01-01T00:00:00Z");
+        corr_run(&s, "r-c", "c-c", "blocked", "2026-01-01T00:00:00Z");
+        let open: Vec<String> = s
+            .list_open_runs()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.run.id)
+            .collect();
+        assert_eq!(open, vec!["r-c", "r-b", "r-a"]);
+    }
+
+    #[test]
+    fn migration_20_leaves_a_question_whose_only_later_run_is_a_prefix_sibling() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        conn.execute_batch(
+            "ALTER TABLE inbox DROP COLUMN answered_at;
+             PRAGMA user_version = 19;
+             INSERT INTO runs(id,project_id,pane_id,task,baseline,marker,status,created_at,updated_at,request_id)
+                 VALUES('r-sib','p1','paseo:a','t','','m','done','2026-01-03T00:00:00Z','t','c-1x'),
+                       ('r-sib2','p1','paseo:a','t','','m','done','2026-01-03T00:00:00Z','t','c-10:2'),
+                       ('r-fam','p1','paseo:a','t','','m','done','2026-01-03T00:00:00Z','t','c-2:3');
+             INSERT INTO inbox(recipient,corr,project_id,kind,body,created_at) VALUES
+                 ('wd','c-1','p1','question','sibling','2026-01-02T00:00:00Z'),
+                 ('wd','c-2','p1','question','family','2026-01-02T00:00:00Z'),
+                 ('wd','c-9','p1','question','alone','2026-01-02T00:00:00Z');",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT body, answered_at FROM inbox ORDER BY seq")
+            .unwrap();
+        let rows: Vec<(String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("sibling".to_string(), None),
+                ("family".to_string(), Some("2026-01-02T00:00:00Z".to_string())),
+                ("alone".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
     fn open_permission_requests_hold_only_unanswered_and_unclosed_rows() {
         let s = SqliteStore::open_in_memory().unwrap();
         for (id, corr, at) in [("a", "c-1", "t1"), ("b", "c-2", "t2"), ("c", "c-3", "t3")] {
