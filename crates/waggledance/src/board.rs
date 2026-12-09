@@ -463,6 +463,22 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_run_tracked_by_a_permission_row_gives_one_ask() {
+        let permissions = vec![permission("rq5", "c-5", "1"), permission("rq6", "b6", "2")];
+        let open = vec![
+            record(run("b5", "blocked", "reply run", "3"), Some("c-5:1")),
+            record(run("b6", "blocked", "bare run", "4"), None),
+        ];
+        let asks = build_asks(&[], &permissions, &open, |_| None, |_| None);
+        let ids: Vec<&str> = asks.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["p-rq5", "p-rq6"]);
+        assert_eq!(
+            asks[1].answer_with,
+            "waggledance task b6 allow --req-id rq6"
+        );
+    }
+
+    #[test]
     fn question_summary_is_cut_to_200_chars() {
         let body = "x".repeat(300);
         let asks = build_asks(

@@ -5185,6 +5185,79 @@ mod tests {
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 
+    fn bare_blocked_rig(
+        tag: &str,
+    ) -> (Engine, Project, std::path::PathBuf, paseo::fake::FakePaseo) {
+        let (engine, project, data_dir) = leader_engine(tag, true, true, true);
+        beat(&data_dir, 0);
+        let mut bare = seeded_run(&project.id, "run-bare");
+        bare.pane_id = "paseo:lead-5".into();
+        bare.status = "blocked".into();
+        bare.created_at = "2026-10-22T10:00:00Z".into();
+        engine
+            .insert_run_with_request(&bare, None, None, None)
+            .unwrap();
+        (engine, project, data_dir, paseo::fake::FakePaseo::default())
+    }
+
+    #[tokio::test]
+    async fn allow_on_a_run_id_permits_the_pending_request_of_a_run_without_a_request_id() {
+        let (engine, project, data_dir, fake) = bare_blocked_rig("task-runid-allow");
+        fake.state.lock().unwrap().permits = vec![
+            paseo::Permit {
+                id: "req-other".into(),
+                agent_id: "lead-3".into(),
+                name: "Bash".into(),
+                description: String::new(),
+            },
+            paseo::Permit {
+                id: "req-bare".into(),
+                agent_id: "lead-5".into(),
+                name: "Bash".into(),
+                description: String::new(),
+            },
+        ];
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "run-bare", "action": "allow" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        assert_eq!(
+            fake.calls(),
+            vec![
+                paseo::fake::Call::Permits,
+                paseo::fake::Call::Permit("lead-5".into(), "req-bare".into(), true)
+            ]
+        );
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn reply_on_a_run_id_queues_the_first_reply_run_as_its_follow_up() {
+        let (engine, project, data_dir, fake) = bare_blocked_rig("task-runid-reply");
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "run-bare", "action": "reply", "text": "go on" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        let queued = engine
+            .run_by_request(&project.id, "run-bare:1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(queued.task, "Reply from the user:\ngo on");
+        let family = engine.runs_for_corr("run-bare").unwrap();
+        let ids: Vec<&str> = family.iter().map(|r| r.run.id.as_str()).collect();
+        assert_eq!(ids, [queued.id.as_str(), "run-bare"]);
+        assert_eq!(family[0].follow_up_of.as_deref(), Some("run-bare"));
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
     #[tokio::test]
     async fn reply_on_a_wd_corr_stamps_its_questions_answered() {
         let (engine, project, data_dir, fake) = task_rig("task-reply-stamps");
