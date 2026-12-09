@@ -10,6 +10,7 @@ use tokio::time::{interval_at, MissedTickBehavior};
 use waggledance_core::config::UpkeepConfig;
 use waggledance_core::domain::{Project, UpkeepDispatch, UpkeepTick};
 use waggledance_core::process::{run_with_deadline, RunError, RunOutput};
+use waggledance_core::worktree_sweep::{git, git_failure, is_upkeep_path, touched_paths};
 use waggledance_core::{project_settings, Config, Engine};
 
 use crate::intake::{Dispatcher, McpDispatcher};
@@ -20,19 +21,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_CAP: usize = 1024 * 1024;
 const DUE_EXIT: i32 = 10;
 const REASON_CHARS: usize = 200;
-const GIT_TIMEOUT: Duration = Duration::from_secs(30);
-const GIT_CAP: usize = 8 * 1024 * 1024;
 const DAILY_WINDOW_HOURS: i64 = 24;
 const NAMED_PATHS: usize = 5;
 const DAILY_KINDS: [&str; 2] = ["knowledge", "verify"];
-const UPKEEP_PREFIXES: [&str; 5] = [
-    ".bee/",
-    "docs/knowledge/",
-    ".claude/skills/",
-    ".agents/skills/",
-    ".opencode/skills/",
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueItem {
     pub kind: String,
@@ -222,7 +213,7 @@ fn valid_kind(kind: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-fn opt_out(root: &Path) -> Option<String> {
+pub(crate) fn opt_out(root: &Path) -> Option<String> {
     let (settings, _) = project_settings::load(root);
     if let Some(why) = settings.unreadable {
         return Some(why);
@@ -243,13 +234,13 @@ fn still_running(engine: &Engine, run_id: &str) -> bool {
     )
 }
 
-struct Stamp<'a> {
-    window: &'a str,
-    at: &'a str,
-    dry_run: bool,
+pub(crate) struct Stamp<'a> {
+    pub(crate) window: &'a str,
+    pub(crate) at: &'a str,
+    pub(crate) dry_run: bool,
 }
 
-fn dispatch_kind(
+pub(crate) fn dispatch_kind(
     engine: &Engine,
     dispatcher: &dyn Dispatcher,
     project: &str,
@@ -393,7 +384,7 @@ fn tick_project(
     }
 }
 
-fn record_tick(engine: &Engine, project: &str, at: &str, outcome: &str, detail: &str) {
+pub(crate) fn record_tick(engine: &Engine, project: &str, at: &str, outcome: &str, detail: &str) {
     let recorded = engine.upsert_upkeep_tick(&UpkeepTick {
         project_id: project.to_string(),
         ticked_at: at.to_string(),
@@ -513,7 +504,7 @@ fn parse_offset(text: &str) -> Result<UtcOffset, String> {
     UtcOffset::from_hms(sign * h, sign * m, 0).map_err(|_| bad())
 }
 
-fn configured_offset(cfg: &Config) -> Result<UtcOffset, String> {
+pub(crate) fn configured_offset(cfg: &Config) -> Result<UtcOffset, String> {
     match cfg
         .upkeep
         .as_ref()
@@ -580,56 +571,6 @@ fn day_in(offset: UtcOffset, now: OffsetDateTime) -> String {
     )
 }
 
-pub fn is_upkeep_path(path: &str) -> bool {
-    UPKEEP_PREFIXES
-        .iter()
-        .any(|p| path.starts_with(p) || (path.ends_with('/') && p.starts_with(path)))
-}
-
-fn git(root: &Path, args: &[&str]) -> Result<RunOutput, String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["-c", "core.quotepath=off"])
-        .args(args)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0");
-    match run_with_deadline(&mut cmd, None, GIT_TIMEOUT, GIT_CAP) {
-        Ok(out) if out.truncated => Err("git output was too large".into()),
-        Ok(out) => Ok(out),
-        Err(RunError::Spawn(e)) => Err(format!("could not run git: {e}")),
-        Err(RunError::Timeout(secs)) => Err(format!("git timed out after {secs} s")),
-    }
-}
-
-fn git_failure(out: &RunOutput) -> String {
-    out.stderr
-        .trim()
-        .chars()
-        .take(REASON_CHARS)
-        .collect::<String>()
-}
-
-fn status_entries(stdout: &[u8]) -> Vec<(String, bool)> {
-    let text = String::from_utf8_lossy(stdout);
-    let mut entries = text.split('\0').filter(|e| !e.is_empty());
-    let mut found = Vec::new();
-    while let Some(entry) = entries.next() {
-        let (Some(xy), Some(path)) = (entry.get(..2), entry.get(3..)) else {
-            continue;
-        };
-        if xy.contains('R') || xy.contains('C') {
-            entries.next();
-        }
-        found.push((path.to_string(), xy.contains('D')));
-    }
-    found
-}
-
-fn touched_since(path: &Path, since: SystemTime) -> bool {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t >= since)
-}
-
 pub struct GitChangeProber;
 
 impl GitChangeProber {
@@ -668,29 +609,7 @@ impl GitChangeProber {
         } else if !git_failure(&log).contains("does not have any commits") {
             return Err(git_failure(&log));
         }
-        let status = git(
-            root,
-            &["status", "--porcelain", "-z", "--untracked-files=normal"],
-        )?;
-        if !status.ok {
-            return Err(git_failure(&status));
-        }
-        let since_time = SystemTime::from(since);
-        let base = Path::new(toplevel);
-        for (path, deleted) in status_entries(&status.stdout) {
-            if is_upkeep_path(&path) {
-                continue;
-            }
-            let full = base.join(&path);
-            let probe_path = if deleted {
-                full.parent().unwrap_or(base).to_path_buf()
-            } else {
-                full
-            };
-            if touched_since(&probe_path, since_time) {
-                paths.insert(path);
-            }
-        }
+        paths.extend(touched_paths(Path::new(toplevel), SystemTime::from(since))?);
         Ok(Changes::Paths(paths.into_iter().collect()))
     }
 }
@@ -1101,6 +1020,7 @@ mod tests {
     use anyhow::anyhow;
     use std::cell::RefCell;
     use waggledance_core::domain::Run;
+    use waggledance_core::worktree_sweep::status_entries;
     use waggledance_core::SqliteStore;
 
     struct Canned(Probe);

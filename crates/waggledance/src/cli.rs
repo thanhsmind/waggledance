@@ -282,6 +282,41 @@ pub enum UpkeepAction {
         )]
         dry_run: bool,
     },
+    #[command(
+        about = "Select the projects active in the last 48 hours and hand each leader the dry-run worktree-sweep skill, once per project per day; `--report` reads the recorded results."
+    )]
+    Sweep {
+        #[arg(
+            long,
+            conflicts_with = "report",
+            help = "Report the selected projects without dispatching or recording anything"
+        )]
+        dry_run: bool,
+        #[arg(
+            long,
+            value_name = "HOURS",
+            conflicts_with = "report",
+            help = "Activity window in hours (default: [worktree_sweep] since_hours, 48)"
+        )]
+        since_hours: Option<u64>,
+        #[arg(
+            long = "project",
+            value_name = "ID",
+            help = "Narrow to this project id; repeatable"
+        )]
+        projects: Vec<String>,
+        #[arg(
+            long,
+            value_name = "YYYY-MM-DD",
+            help = "Day that scopes the request id (default: today in [upkeep] daily_utc_offset)"
+        )]
+        day: Option<String>,
+        #[arg(
+            long,
+            help = "Print the recorded run status and the leader's json report for the day; dispatches nothing"
+        )]
+        report: bool,
+    },
 }
 
 #[derive(Subcommand)]

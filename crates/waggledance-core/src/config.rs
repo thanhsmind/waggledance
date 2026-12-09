@@ -101,17 +101,15 @@ impl Default for OpenClawConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorktreeSweepConfig {
-    pub enabled: bool,
-    pub interval_hours: u64,
+    pub since_hours: u64,
     pub older_than_days: u64,
 }
 
 impl Default for WorktreeSweepConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            interval_hours: 6,
-            older_than_days: 2,
+            since_hours: 48,
+            older_than_days: 30,
         }
     }
 }
@@ -761,19 +759,21 @@ mod tests {
     }
 
     #[test]
-    fn worktree_sweep_defaults_on_every_six_hours_for_two_day_old_trees() {
+    fn worktree_sweep_defaults_to_two_active_days_and_thirty_idle_days() {
         let c: Config = toml::from_str("").unwrap();
         assert_eq!(
             c.worktree_sweep,
             WorktreeSweepConfig {
-                enabled: true,
-                interval_hours: 6,
-                older_than_days: 2
+                since_hours: 48,
+                older_than_days: 30
             }
         );
-        let off: Config = toml::from_str("[worktree_sweep]\nenabled = false\n").unwrap();
-        assert!(!off.worktree_sweep.enabled);
-        assert_eq!(off.worktree_sweep.interval_hours, 6);
+        let old: Config = toml::from_str(
+            "[worktree_sweep]\nenabled = false\ninterval_hours = 6\nsince_hours = 12\n",
+        )
+        .unwrap();
+        assert_eq!(old.worktree_sweep.since_hours, 12);
+        assert_eq!(old.worktree_sweep.older_than_days, 30);
     }
 
     #[test]

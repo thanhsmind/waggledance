@@ -105,7 +105,6 @@ pub struct TerminalBackground {
     wake: Mutex<Option<JoinHandle<()>>>,
     reply: Mutex<Option<JoinHandle<()>>>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
-    sweep: Mutex<Option<JoinHandle<()>>>,
     intake: Mutex<Option<JoinHandle<()>>>,
     upkeep: Mutex<Option<JoinHandle<()>>>,
     daily_upkeep: Mutex<Option<JoinHandle<()>>>,
@@ -256,7 +255,6 @@ impl TerminalBackground {
                 .clone()
                 .filter(|e| wake::enabled(e) && paseo::paseo_available(&e.config.paseo)),
         );
-        self.reconcile_sweep(engine.clone().filter(|e| e.config.worktree_sweep.enabled));
         self.reconcile_intake(
             engine.clone().filter(|e| {
                 e.config.intake.enabled && !e.config.intake.user_email.trim().is_empty()
@@ -331,21 +329,6 @@ impl TerminalBackground {
     #[cfg(test)]
     fn intake_running(&self) -> bool {
         self.intake.lock().unwrap().is_some()
-    }
-
-    fn reconcile_sweep(&self, engine: Option<Arc<waggledance_core::Engine>>) {
-        let mut slot = self.sweep.lock().unwrap();
-        match (engine, slot.take()) {
-            (Some(_), Some(running)) => *slot = Some(running),
-            (Some(engine), None) => *slot = Some(tokio::spawn(worktree_sweep::run(engine))),
-            (None, Some(running)) => running.abort(),
-            (None, None) => {}
-        }
-    }
-
-    #[cfg(test)]
-    fn sweep_running(&self) -> bool {
-        self.sweep.lock().unwrap().is_some()
     }
 
     fn reconcile_delivery(&self, engine: Option<Arc<waggledance_core::Engine>>) {
@@ -1425,29 +1408,6 @@ mod terminal_background_tests {
     }
 
     #[tokio::test]
-    async fn the_worktree_sweep_runs_by_default_and_its_switch_stops_it() {
-        let bg = TerminalBackground::new();
-        let fake = Arc::new(FakeHerdr::new());
-        bg.reconcile(
-            &TerminalConfig::default(),
-            fake.clone(),
-            store(),
-            None,
-            Some(engine()),
-        );
-        assert!(bg.sweep_running(), "the sweep is on by default");
-
-        let mut config = waggledance_core::Config::default();
-        config.worktree_sweep.enabled = false;
-        let off = Arc::new(waggledance_core::Engine::new(
-            waggledance_core::SqliteStore::open_in_memory().unwrap(),
-            config,
-        ));
-        bg.reconcile(&TerminalConfig::default(), fake, store(), None, Some(off));
-        assert!(!bg.sweep_running(), "enabled = false stops the sweep");
-    }
-
-    #[tokio::test]
     async fn the_intake_loop_runs_when_enabled_with_an_email_and_stops_when_disabled() {
         let bg = TerminalBackground::new();
         let fake = Arc::new(FakeHerdr::new());
@@ -1553,20 +1513,6 @@ mod terminal_background_tests {
         assert!(!bg.upkeep_running(), "the hourly loop stays off");
         reconcile(with(None));
         assert!(!bg.daily_upkeep_running(), "removing daily_at stops it");
-    }
-
-    #[test]
-    fn the_sweep_interval_never_drops_below_an_hour() {
-        let mut config = waggledance_core::Config::default();
-        config.worktree_sweep.interval_hours = 0;
-        let e = waggledance_core::Engine::new(
-            waggledance_core::SqliteStore::open_in_memory().unwrap(),
-            config,
-        );
-        assert_eq!(
-            worktree_sweep::every(&e),
-            std::time::Duration::from_secs(3600)
-        );
     }
 
     /// The reaper's own teeth: `reaper_ticks` counts completed sweeps, so a

@@ -61,6 +61,22 @@ fn upkeep(action: &UpkeepAction) -> Result<Value> {
                 &engine, now, &schedule, *dry_run,
             )?)?)
         }
+        UpkeepAction::Sweep {
+            dry_run,
+            since_hours,
+            projects,
+            day,
+            report,
+        } => crate::worktree_sweep::run(
+            &engine,
+            &crate::worktree_sweep::SweepOptions {
+                dry_run: *dry_run,
+                since_hours: *since_hours,
+                projects: projects.clone(),
+                day: day.clone(),
+                report: *report,
+            },
+        ),
     }
 }
 
