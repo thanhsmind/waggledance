@@ -89,3 +89,9 @@ gate and steer notes. It adds the board-first start and `/clear` recovery, ask r
 through `waggledance task`, read-only answers, and the never-edit rules.
 `waggledance doctor --fix` installs it from the binary. The hub copy goes through its
 own project.
+
+## Read set
+
+- docs/knowledge/patterns/wd-direct-leader.md — inbox, tasks, task verbs, permission watcher
+- docs/knowledge/patterns/paseo-leader-dispatch.md — leader start argv, follow_up_of, steer, run statuses
+- `bee knowledge search` for "leader spawn env paseo", "waggledance task reply accept allow deny", "inbox mail kind question permission", "run store status open done failed lost"
