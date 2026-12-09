@@ -13,7 +13,8 @@ files.
 - `registry-list` — `list` shows the root path, `list --json` and `projects` print
   `{"projects":[…]}`, and `status` counts the project.
 - `registry-unregister` — `unregister <id>` removes the project row with its runs, inbox,
-  permission requests and tasks, and leaves the repo on disk.
+  permission requests, tasks, reply events and reply deliveries, and leaves the repo on disk.
+  An unknown id is not an error: it prints `Unregistered '<id>'.` and exits 0.
 
 ## How to get to it (user POV)
 
@@ -26,7 +27,9 @@ files.
 
 Preconditions:
 
-- The scratch registry is empty, and the scratch repo exists at `.bee/tmp/verify-app/<run>/repo`.
+- Launch has registered the scratch repo at `.bee/tmp/verify-app/<run>/repo` as id `repo`.
+  The recipe unregisters it first so it starts from an empty registry, and re-registers it
+  at the end.
 
 - **Empty list.** Run `list`. It exits 0.
 - **Register.** Run `register <repo> --name verify-scratch --json`. Exit 0, and stdout holds

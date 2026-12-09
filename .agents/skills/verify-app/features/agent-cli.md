@@ -16,9 +16,12 @@ shape it. `projects` is driven in `registry`; `dispatch`, `await` and `task` in
 - `agentcli-intake` (not driven) — `intake run` pulls code work from anphabe; `intake
   list` prints ledger rows. It needs the anphabe upstream.
 - `agentcli-upkeep` (not driven) — `upkeep run` asks each project's bee what upkeep is
-  due and hands it to that project's leader. It needs a project with bee and a live leader.
+  due and hands it to that project's leader; `upkeep daily [--dry-run]` makes one pass now
+  for projects with a git change in the last 24 hours. Both need a project with bee and a
+  live leader.
 - `agentcli-state` — `state` prints one summary row per project, and `state <project>`
-  prints one project's digest.
+  prints one project's digest (without `sessions`, and only the last three
+  `recent_decisions`).
 - `agentcli-fields` — `--fields a,b` keeps only those keys on each row.
 - `agentcli-runs` — `runs` lists runs, and `runs show <id>` prints one run in full.
 - `agentcli-unknown` — a misspelt verb exits non-zero.

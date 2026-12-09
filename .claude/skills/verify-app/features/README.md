@@ -9,8 +9,8 @@ feature file as the recipe.
 - Build and launch only through `bash .bee/verify/verify-app/control-waggledance`. It
   resolves the binary cargo really wrote and gives each run a scratch HOME at
   `.bee/tmp/verify-app/<run>/home`.
-- The scratch registry starts empty. Launch creates one scratch git repo at
-  `.bee/tmp/verify-app/<run>/repo`, and that repo is registered as id `repo`.
+- Launch creates one scratch git repo at `.bee/tmp/verify-app/<run>/repo` and registers it
+  as id `repo`, so the registry holds exactly that project when a recipe starts.
 - `paseo` must not be on `/usr/bin:/bin`. Every waggledance call runs with that PATH under `env -i`.
 - `doctor --run <id>` must pass before any recipe.
 - Never drive the user's `~/.waggledance` daemon.
@@ -60,9 +60,19 @@ These verbs reach users but have no feature file. Each is a known gap, not a cov
 
 - `doctor`, `setup` — `doctor --fix` and `setup` edit the user's Claude Code wiring.
 - `config`, `bee` (incl. `bee config`, `bee upgrade`), `version`.
-- `intake run|list` and `upkeep run` are listed in `agent-cli` as not driven.
+- `intake run|list`, `upkeep run` and `upkeep daily` are listed in `agent-cli` as not driven.
+- `board [--json] [--cwd DIR] [--agent-id ID]` — the supervisor board (role, open requests,
+  asks waiting on a human), new in v0.5.6. Read-only and drivable in scratch; not yet
+  mapped.
 
 ## Upkeep log
+
+- 2026-12-09 — changed. Source wave over all five features plus a churn sweep; live
+  `drive --full` green on v0.5.6. Fixed: second `serve` exits 75 on stderr, systemd-managed
+  restart/stop branch noted as not driven, `status` `reply_routes`, MCP session is eight
+  lines, unregister cascade adds reply tables. Launch now registers the scratch repo, so
+  `drive --fast mcp-server` or `agent-cli` alone no longer fails on an empty registry.
+  Listed `board` and `upkeep daily` as not mapped.
 
 - 2026-11-25 — changed. Source wave over all five features; live `drive --full` green.
   Fixed: MCP tool count (eight, adds `waggledance_bee_config`), agent verb list (ten),
