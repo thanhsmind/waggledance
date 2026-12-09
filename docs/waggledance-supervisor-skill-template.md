@@ -66,8 +66,7 @@ An ask is the human's to answer, never the supervisor's. For each ask on the boa
 finished task off the board. A question stays on the board until its corr gets `reply`,
 `redo` or `accept`, so close a finished task with `accept`.
 
-A leader that is blocked on a permission but was dispatched with no request id gives the
-board no ask to answer. Always dispatch with a request id (see below).
+Always dispatch with a request id (see below).
 
 ## Mode gate — decide before anything else
 

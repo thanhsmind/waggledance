@@ -87,8 +87,10 @@ dispatches have no task row, so without D8 their asks could not be answered.
 
 ## Known limits
 
-- A `blocked` run with no request id gives no ask, because the `task` verb resolves a
-  corr by request id. Dispatch with `--request-id` to make its asks answerable.
+- A `blocked` run with no request id (or an empty one) gives an ask whose corr is the run
+  id: `runs_for_corr` also matches a run by its `id` and the `<run id>:` reply runs, so
+  every task verb accepts a run id where it takes a corr. Dispatching with
+  `--request-id` still keeps the family under one readable corr.
 - A question stays on the board until `reply`, `redo` or `accept`. An old wd task left
   open keeps its question there; `accept` clears it.
 - The env rides `paseo run --env`. A Paseo without the flag would fail every leader

@@ -375,7 +375,7 @@ impl SqliteStore {
 
     pub fn runs_for_corr(&self, corr: &str) -> Result<Vec<RunRecord>> {
         self.select_run_records(
-            "WHERE request_id=?1 OR substr(request_id,1,length(?1)+1)=?1||':'
+            "WHERE id=?1 OR request_id=?1 OR substr(request_id,1,length(?1)+1)=?1||':'
              ORDER BY created_at DESC, rowid DESC",
             params![corr],
         )
@@ -3877,6 +3877,18 @@ mod tests {
     }
 
     #[test]
+    fn runs_for_corr_takes_a_run_id_and_the_reply_runs_queued_under_it() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        corr_run(&s, "r-1", "c-1", "blocked", "2026-01-01T00:00:00Z");
+        corr_run(&s, "r-2", "r-1:1", "queued", "2026-01-02T00:00:00Z");
+        corr_run(&s, "r-3", "c-9", "working", "2026-01-03T00:00:00Z");
+        let fam = s.runs_for_corr("r-1").unwrap();
+        let ids: Vec<&str> = fam.iter().map(|r| r.run.id.as_str()).collect();
+        assert_eq!(ids, vec!["r-2", "r-1"]);
+    }
+
+    #[test]
     fn list_open_runs_breaks_a_created_at_tie_by_newest_insert() {
         let s = SqliteStore::open_in_memory().unwrap();
         s.upsert_project(&sample_project()).unwrap();
@@ -3922,7 +3934,10 @@ mod tests {
             rows,
             vec![
                 ("sibling".to_string(), None),
-                ("family".to_string(), Some("2026-01-02T00:00:00Z".to_string())),
+                (
+                    "family".to_string(),
+                    Some("2026-01-02T00:00:00Z".to_string())
+                ),
                 ("alone".to_string(), None),
             ]
         );
