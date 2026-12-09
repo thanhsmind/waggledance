@@ -488,6 +488,122 @@ mod tests {
     }
 
     #[test]
+    fn env_role_leader_alone_makes_a_leader() {
+        assert_eq!(resolve_role(Some("leader"), None, None, None), (true, None));
+        assert_eq!(resolve_role(Some("worker"), None, None, None), (false, None));
+    }
+
+    #[test]
+    fn a_blocked_run_with_a_tracked_request_gives_one_ask() {
+        let asks = build_asks(
+            &[],
+            &[permission("rq9", "c-5", "1")],
+            &[record(run("b5", "blocked", "waiting", "2"), Some("c-5:3"))],
+            |_| Some(("b5".into(), "proj".into())),
+            |_| None,
+        );
+        let ids: Vec<&str> = asks.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["p-rq9"]);
+        assert_eq!(asks[0].req_id.as_deref(), Some("rq9"));
+    }
+
+    #[test]
+    fn the_board_drops_steers_from_requests_and_answered_questions_from_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        let project = engine.register(&root, None).unwrap();
+        let mut work = run("r-work", "working", "ship it", "2026-12-09T01:00:00Z");
+        work.project_id = project.id.clone();
+        engine
+            .insert_run_with_request(&work, None, Some("c-7"), Some("sess"))
+            .unwrap();
+        let mut steer = run(
+            "r-steer",
+            "queued",
+            &paseo::steer_task("context"),
+            "2026-12-09T02:00:00Z",
+        );
+        steer.project_id = project.id.clone();
+        engine.insert_run(&steer, None).unwrap();
+        engine
+            .insert_inbox_message(
+                "sess",
+                "c-7",
+                &project.id,
+                "question",
+                "which db?",
+                "2026-12-09T03:00:00Z",
+            )
+            .unwrap();
+
+        let board = read(&engine, &root, None).unwrap();
+        assert_eq!(board.project_id.as_deref(), Some(project.id.as_str()));
+        let runs: Vec<&str> = board.requests.iter().map(|r| r.run_id.as_str()).collect();
+        assert_eq!(runs, ["r-work"]);
+        assert_eq!(board.requests[0].corr.as_deref(), Some("c-7"));
+        let ids: Vec<&str> = board.asks.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids.len(), 1);
+        assert!(ids[0].starts_with("q-"), "{ids:?}");
+        assert_eq!(board.asks[0].run_id.as_deref(), Some("r-work"));
+
+        assert_eq!(
+            engine
+                .answer_questions("c-7", "2026-12-09T04:00:00Z")
+                .unwrap(),
+            1
+        );
+        let board = read(&engine, &root, None).unwrap();
+        assert!(board.asks.is_empty(), "{:?}", board.asks);
+        assert_eq!(board.requests.len(), 1);
+    }
+
+    #[test]
+    fn board_json_carries_exactly_the_w2_keys() {
+        let board = Board {
+            role: "supervisor",
+            project_id: None,
+            run_id: None,
+            requests: build_requests(&[record(run("r1", "working", "t", "1"), Some("c-1"))]),
+            asks: build_asks(
+                &[question(1, "c-1", "q", "1")],
+                &[],
+                &[],
+                |_| None,
+                |_| None,
+            ),
+        };
+        let value = serde_json::to_value(&board).unwrap();
+        let keys = |v: &Value| {
+            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        assert_eq!(
+            keys(&value),
+            ["asks", "project_id", "requests", "role", "run_id"]
+        );
+        assert_eq!(
+            keys(&value["requests"][0]),
+            ["corr", "project_id", "run_id", "status", "summary", "updated_at"]
+        );
+        assert_eq!(
+            keys(&value["asks"][0]),
+            [
+                "answer_with",
+                "corr",
+                "id",
+                "kind",
+                "project_id",
+                "req_id",
+                "run_id",
+                "sent_at",
+                "summary"
+            ]
+        );
+    }
+
+    #[test]
     fn run_id_prefers_pane_then_env_then_label() {
         let labels: Map<String, Value> =
             serde_json::from_str(r#"{"waggledance.run":"lab"}"#).unwrap();

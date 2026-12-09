@@ -5209,6 +5209,80 @@ mod tests {
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 
+    #[tokio::test]
+    async fn redo_on_a_corr_without_a_task_queues_a_redo_run_and_stamps_the_questions() {
+        let (engine, project, data_dir, fake) = family_rig("task-family-redo");
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "s-1", "action": "redo", "text": "again" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        let queued = engine
+            .run_by_request(&project.id, "s-1:2")
+            .unwrap()
+            .unwrap();
+        assert!(queued.task.starts_with("Redo"), "{}", queued.task);
+        assert!(queued.task.ends_with("\nagain"), "{}", queued.task);
+        let record = engine
+            .runs_for_corr("s-1")
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run.id == queued.id)
+            .unwrap();
+        assert_eq!(record.follow_up_of.as_deref(), Some("run-newer"));
+        assert_eq!(record.caller.as_deref(), Some("sess-a"));
+        assert!(engine.unanswered_questions().unwrap().is_empty());
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn deny_on_a_corr_without_a_task_uses_the_given_req_id() {
+        let (engine, project, data_dir, fake) = family_rig("task-family-deny");
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "s-1", "action": "deny", "req_id": "req-given" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        assert_eq!(
+            fake.calls(),
+            vec![paseo::fake::Call::Permit(
+                "lead-9".into(),
+                "req-given".into(),
+                false
+            )]
+        );
+        assert_eq!(engine.unanswered_questions().unwrap().len(), 1);
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn every_verb_on_a_corr_with_no_task_and_no_run_errors() {
+        let (engine, project, data_dir, fake) = family_rig("task-family-none");
+        for action in ["reply", "redo", "accept", "allow", "deny"] {
+            let resp = task_call(
+                &engine,
+                &fake,
+                &data_dir,
+                json!({ "corr": "s-none", "action": action, "text": "x", "req_id": "r" }),
+            )
+            .await;
+            assert_eq!(resp["result"]["isError"], true, "{action}: {resp}");
+            assert!(
+                text_of(&resp).contains("no task or run for corr s-none"),
+                "{action}: {resp}"
+            );
+        }
+        assert!(fake.calls().is_empty());
+        assert_eq!(engine.unanswered_questions().unwrap().len(), 1);
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
     #[test]
     fn the_task_tool_is_listed_and_routed() {
         let schema = task_schema();
