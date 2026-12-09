@@ -68,8 +68,9 @@ The JSON is `{role, project_id, run_id, requests, asks}`. Find the row fields in
   2. a `permission_requests` row with neither `answered_at` nor `closed_at` (id
      `p-<req_id>`, `req_id` set);
   3. a `blocked` run whose corr has no such row, which is a non-wd leader the permission
-     watcher does not track (id `b-<run_id>`, `req_id` null). The same corr never shows
-     twice.
+     watcher does not track (id `b-<run_id>`, `req_id` null). A blocked run whose corr
+     has an open permission row shows once, as that row. A question and a permission of
+     one corr each show, and so does each blocked run of one family.
 
 ## Answering an ask
 
