@@ -1,6 +1,6 @@
 ---
 name: waggledance-supervisor
-description: The standing role of every session a human opens in a waggledance-managed repo — the supervisor: route work to project leaders through waggledance, check on it, report from the durable board, and relay each leader question or permission request to the human and the human's answer back. Run `waggledance board` at session start and after /clear. Use whenever a request routes work into a repo, this one included — to file it (hand off, drop, route) or to get it fully built there (làm hoàn chỉnh, do it completely, build it, finish it): relay mode files it as a proposed PBI and stops; execute mode has the lead run its own full chain to a finished result — the skill states which mode first, always. Also use when the human asks to send a task to a project's leader ("gửi qua leader của project X", "send it to X's leader"), and when a message's first line starts with `[waggledance steer]` — that is a context-only note about nearby work, never a task. A leader session does not take this role.
+description: "The standing role of every session a human opens in a waggledance-managed repo — the supervisor: route work to project leaders through waggledance, check on it, report from the durable board, and relay each leader question or permission request to the human and the human's answer back. Run `waggledance board` at session start and after /clear. Use whenever a request routes work into a repo, this one included — to file it (hand off, drop, route) or to get it fully built there (làm hoàn chỉnh, do it completely, build it, finish it): relay mode files it as a proposed PBI and stops; execute mode has the lead run its own full chain to a finished result — the skill states which mode first, always. Also use when the human asks to send a task to a project's leader (\"gửi qua leader của project X\", \"send it to X's leader\"), and when a message's first line starts with `[waggledance steer]` — that is a context-only note about nearby work, never a task. A leader session does not take this role."
 ---
 
 # waggledance-supervisor
@@ -66,8 +66,7 @@ An ask is the human's to answer, never the supervisor's. For each ask on the boa
 finished task off the board. A question stays on the board until its corr gets `reply`,
 `redo` or `accept`, so close a finished task with `accept`.
 
-A leader that is blocked on a permission but was dispatched with no request id gives the
-board no ask to answer. Always dispatch with a request id (see below).
+Always dispatch with a request id (see below).
 
 ## Mode gate — decide before anything else
 

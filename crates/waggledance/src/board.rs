@@ -246,7 +246,14 @@ fn build_asks(
     asks.extend(
         open.iter()
             .filter(|r| r.run.status == "blocked")
-            .filter_map(|r| Some((r, corr_of(r.request_id.as_deref()?)?)))
+            .map(|r| {
+                let corr = r
+                    .request_id
+                    .as_deref()
+                    .and_then(corr_of)
+                    .unwrap_or(&r.run.id);
+                (r, corr)
+            })
             .filter(|(_, corr)| !permissions.iter().any(|p| p.corr == *corr))
             .map(|(r, corr)| Ask {
                 id: format!("b-{}", r.run.id),
@@ -432,7 +439,7 @@ mod tests {
             |_| None,
         );
         let ids: Vec<&str> = asks.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["p-rq1", "b-b1", "q-7"]);
+        assert_eq!(ids, ["p-rq1", "b-b1", "q-7", "b-b3"]);
         assert_eq!(
             asks[0].answer_with,
             "waggledance task c-2 allow --req-id rq1"
@@ -443,11 +450,31 @@ mod tests {
         assert_eq!(asks[1].corr, "c-3");
         assert_eq!(asks[1].answer_with, "waggledance task c-3 allow");
         assert_eq!(asks[1].summary, "leader waits on a permission: wait here");
+        assert_eq!(asks[3].corr, "b3");
+        assert_eq!(asks[3].run_id.as_deref(), Some("b3"));
+        assert_eq!(asks[3].answer_with, "waggledance task b3 allow");
+        assert_eq!(asks[3].summary, "leader waits on a permission: no request");
         assert_eq!(asks[2].summary, "which db?");
         assert_eq!(asks[2].run_id.as_deref(), Some("run-c-1"));
         assert_eq!(
             asks[2].answer_with,
             "waggledance task c-1 reply --text \"<answer>\""
+        );
+    }
+
+    #[test]
+    fn a_blocked_run_tracked_by_a_permission_row_gives_one_ask() {
+        let permissions = vec![permission("rq5", "c-5", "1"), permission("rq6", "b6", "2")];
+        let open = vec![
+            record(run("b5", "blocked", "reply run", "3"), Some("c-5:1")),
+            record(run("b6", "blocked", "bare run", "4"), None),
+        ];
+        let asks = build_asks(&[], &permissions, &open, |_| None, |_| None);
+        let ids: Vec<&str> = asks.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["p-rq5", "p-rq6"]);
+        assert_eq!(
+            asks[1].answer_with,
+            "waggledance task b6 allow --req-id rq6"
         );
     }
 
@@ -490,7 +517,10 @@ mod tests {
     #[test]
     fn env_role_leader_alone_makes_a_leader() {
         assert_eq!(resolve_role(Some("leader"), None, None, None), (true, None));
-        assert_eq!(resolve_role(Some("worker"), None, None, None), (false, None));
+        assert_eq!(
+            resolve_role(Some("worker"), None, None, None),
+            (false, None)
+        );
     }
 
     #[test]
@@ -585,7 +615,14 @@ mod tests {
         );
         assert_eq!(
             keys(&value["requests"][0]),
-            ["corr", "project_id", "run_id", "status", "summary", "updated_at"]
+            [
+                "corr",
+                "project_id",
+                "run_id",
+                "status",
+                "summary",
+                "updated_at"
+            ]
         );
         assert_eq!(
             keys(&value["asks"][0]),
