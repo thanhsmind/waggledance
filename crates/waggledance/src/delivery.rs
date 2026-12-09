@@ -707,7 +707,11 @@ impl Delivery {
             .unwrap()
             .headers
             .insert(run.id.clone(), header);
-        let spec = start.spec(&prompt);
+        let request_id = self.engine.run_request_id(&run.id).unwrap_or_else(|e| {
+            tracing::warn!("delivery could not read run {}'s request id: {e}", run.id);
+            None
+        });
+        let spec = start.spec(&prompt, paseo::leader_env(&run.id, request_id.as_deref()));
         let started = self.paseo.run_and_wait(&spec, timeout);
         let retired = std::sync::atomic::AtomicBool::new(false);
         let found: Mutex<Option<String>> = Mutex::new(None);
@@ -1554,6 +1558,31 @@ mod tests {
         assert!(r
             .transcript("run-1")
             .starts_with("[waggledance] leader started in Paseo workspace wks (lowest-id)"));
+    }
+
+    #[tokio::test]
+    async fn a_started_leader_carries_its_role_run_and_corr_in_its_env() {
+        let r = rig();
+        root_workspace(&r);
+        queue_origin(&r, "run-1", Some("t-abc:2"), None, None);
+        r.tick().await;
+        let env: Vec<_> = r
+            .fake
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Run(spec) => Some(spec.env),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            env,
+            vec![vec![
+                "WAGGLEDANCE_ROLE=leader".to_string(),
+                "WAGGLEDANCE_RUN_ID=run-1".to_string(),
+                "WAGGLEDANCE_CORR=t-abc".to_string()
+            ]]
+        );
     }
 
     fn root_workspace(r: &Rig) {
