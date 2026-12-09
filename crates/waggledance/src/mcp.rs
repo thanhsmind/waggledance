@@ -1813,7 +1813,20 @@ async fn task_action(
     }
     let task = match engine.get_task(corr) {
         Ok(Some(task)) => task,
-        Ok(None) => return tool_error(id, &format!("unknown task {corr}")),
+        Ok(None) => {
+            return run_family_action(
+                id,
+                engine,
+                paseo,
+                corr,
+                action,
+                prefix,
+                text,
+                arg("req_id"),
+                data_dir,
+            )
+            .await
+        }
         Err(e) => return tool_error(id, &format!("task lookup failed: {e}")),
     };
     if task.state == "closed" {
@@ -1873,7 +1886,7 @@ async fn task_action(
                 data_dir,
             );
             if resp["result"]["structuredContent"]["duplicate"] != true {
-                return resp;
+                return stamp_answered(engine, corr, resp);
             }
         }
     }
@@ -1881,7 +1894,10 @@ async fn task_action(
         return tool_error(id, &why);
     }
     match action {
-        "accept" => accept_task(id, engine, paseo, corr, leader, &project.id).await,
+        "accept" => {
+            let resp = accept_task(id, engine, paseo, corr, leader, &project.id).await;
+            stamp_answered(engine, corr, resp)
+        }
         _ => {
             permit_task(
                 id,
@@ -1893,6 +1909,155 @@ async fn task_action(
                 arg("req_id"),
             )
             .await
+        }
+    }
+}
+
+fn stamp_answered(engine: &Engine, corr: &str, mut resp: Value) -> Value {
+    if resp["result"]["isError"] == true {
+        return resp;
+    }
+    if let Err(e) = engine.answer_questions(corr, &now_rfc3339()) {
+        let warning = format!("questions of {corr} not marked answered: {e}");
+        add_warning(&mut resp, &warning);
+    }
+    resp
+}
+
+fn add_warning(resp: &mut Value, warning: &str) {
+    if let Some(text) = resp["result"]["content"][0]["text"].as_str() {
+        resp["result"]["content"][0]["text"] = json!(format!("{text}; {warning}"));
+    }
+    let sc = &mut resp["result"]["structuredContent"];
+    if let Some(list) = sc["warnings"].as_array_mut() {
+        list.push(json!(warning));
+    } else if sc.is_object() {
+        sc["warnings"] = json!([warning]);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_family_action(
+    id: Option<Value>,
+    engine: &Engine,
+    paseo: &dyn paseo::Paseo,
+    corr: &str,
+    action: &str,
+    prefix: &str,
+    text: Option<&str>,
+    req_id: Option<&str>,
+    data_dir: &Path,
+) -> Value {
+    let family = match engine.runs_for_corr(corr) {
+        Ok(family) => family,
+        Err(e) => return tool_error(id, &format!("run lookup failed: {e}")),
+    };
+    let Some(newest) = family.first() else {
+        return tool_error(
+            id,
+            &format!("unknown task {corr}: no task or run for corr {corr}"),
+        );
+    };
+    match action {
+        "reply" | "redo" => {
+            let project = match engine.get_project(&newest.run.project_id) {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    return tool_error(id, &format!("project not found: {}", newest.run.project_id))
+                }
+                Err(e) => return tool_error(id, &format!("project lookup failed: {e}")),
+            };
+            let root = family
+                .iter()
+                .find(|r| r.request_id.as_deref() == Some(corr))
+                .or(family.last())
+                .unwrap_or(newest);
+            let body = format!("{prefix}\n{}", text.unwrap_or_default());
+            for n in 1.. {
+                let resp = dispatch_to_leader(
+                    id.clone(),
+                    engine,
+                    &project,
+                    &body,
+                    LeaderRequest {
+                        request_id: Some(&format!("{corr}:{n}")),
+                        caller: root.caller.as_deref(),
+                        follow_up_of: Some(&newest.run.id),
+                        handoff: false,
+                        steer: false,
+                        note: None,
+                        origin: None,
+                        reply_route: None,
+                        runtime: LeaderRuntime::default(),
+                    },
+                    data_dir,
+                );
+                if resp["result"]["structuredContent"]["duplicate"] != true {
+                    return stamp_answered(engine, corr, resp);
+                }
+            }
+            unreachable!()
+        }
+        "accept" => {
+            let mut warnings = Vec::new();
+            let answered = engine
+                .answer_questions(corr, &now_rfc3339())
+                .unwrap_or_else(|e| {
+                    warnings.push(format!("questions of {corr} not marked answered: {e}"));
+                    0
+                });
+            let mut text = format!(
+                "corr {corr} has no wd task, so nothing was closed; the idle sweep archives its leader"
+            );
+            for warning in &warnings {
+                text.push_str("; ");
+                text.push_str(warning);
+            }
+            ok(
+                id,
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "structuredContent": {
+                        "corr": corr,
+                        "closed": false,
+                        "archived": false,
+                        "answered": answered,
+                        "warnings": warnings
+                    }
+                }),
+            )
+        }
+        _ => {
+            let leader = family.iter().find_map(|r| {
+                r.run
+                    .pane_id
+                    .strip_prefix(orchestrate::PASEO_PANE_PREFIX)
+                    .filter(|l| *l != "pending")
+            });
+            let Some(leader) = leader else {
+                return tool_error(id, &format!("corr {corr} has no leader yet"));
+            };
+            if let Some(why) = paseo::paseo_unavailable(&engine.config.paseo) {
+                return tool_error(id, &why);
+            }
+            let req_id = match req_id {
+                Some(r) => r.to_string(),
+                None => match paseo.permits().await {
+                    Ok(permits) => match permits.into_iter().rev().find(|p| p.agent_id == leader) {
+                        Some(p) => p.id,
+                        None => {
+                            return tool_error(
+                                id,
+                                &format!(
+                                "leader {leader} of corr {corr} has no pending permission request"
+                            ),
+                            )
+                        }
+                    },
+                    Err(e) => return tool_error(id, &format!("paseo permit ls failed: {e}")),
+                },
+            };
+            permit_leader(id, engine, paseo, corr, leader, action == "allow", &req_id).await
         }
     }
 }
@@ -1976,15 +2141,27 @@ async fn permit_task(
             Err(e) => return tool_error(id, &format!("permission lookup failed: {e}")),
         },
     };
+    permit_leader(id, engine, paseo, corr, leader, allow, &req_id).await
+}
+
+async fn permit_leader(
+    id: Option<Value>,
+    engine: &Engine,
+    paseo: &dyn paseo::Paseo,
+    corr: &str,
+    leader: &str,
+    allow: bool,
+    req_id: &str,
+) -> Value {
     let verb = if allow { "allow" } else { "deny" };
-    if let Err(e) = paseo.permit(leader, &req_id, allow).await {
+    if let Err(e) = paseo.permit(leader, req_id, allow).await {
         return tool_error(
             id,
             &format!("paseo permit {verb} {leader} {req_id} failed: {e}"),
         );
     }
     let mut warnings = Vec::new();
-    if let Err(e) = engine.answer_permission_request(&req_id, &now_rfc3339()) {
+    if let Err(e) = engine.answer_permission_request(req_id, &now_rfc3339()) {
         warnings.push(format!("request {req_id} not marked answered: {e}"));
     }
     let mut text = format!("{verb} sent for request {req_id} of leader {leader} (task {corr})");
@@ -4853,7 +5030,7 @@ mod tests {
             ),
             (
                 json!({ "corr": "t-zz", "action": "reply", "text": "x" }),
-                "unknown task t-zz",
+                "no task or run for corr t-zz",
             ),
             (
                 json!({ "corr": "t-done", "action": "reply", "text": "x" }),
@@ -4879,6 +5056,156 @@ mod tests {
         }
         assert!(fake.calls().is_empty());
         assert!(engine.list_runs(&project.id, 10).unwrap().is_empty());
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    fn family_rig(tag: &str) -> (Engine, Project, std::path::PathBuf, paseo::fake::FakePaseo) {
+        let (engine, project, data_dir) = leader_engine(tag, true, true, true);
+        beat(&data_dir, 0);
+        let mut root = seeded_run(&project.id, "run-root");
+        root.pane_id = "paseo:lead-9".into();
+        root.created_at = "2026-10-22T10:00:00Z".into();
+        engine
+            .insert_run_with_request(&root, None, Some("s-1"), Some("sess-a"))
+            .unwrap();
+        let mut newer = seeded_run(&project.id, "run-newer");
+        newer.pane_id = "paseo:lead-9".into();
+        newer.created_at = "2026-10-22T10:05:00Z".into();
+        engine
+            .insert_follow_up_run(
+                &newer,
+                Some("s-1:1"),
+                Some("sess-b"),
+                Some("run-root"),
+                false,
+            )
+            .unwrap();
+        engine
+            .insert_inbox_message(
+                "sess-a",
+                "s-1",
+                &project.id,
+                "question",
+                "which?",
+                "2026-10-22T10:06:00Z",
+            )
+            .unwrap();
+        (engine, project, data_dir, paseo::fake::FakePaseo::default())
+    }
+
+    #[tokio::test]
+    async fn reply_on_a_corr_without_a_task_queues_the_next_run_for_the_root_caller() {
+        let (engine, project, data_dir, fake) = family_rig("task-family-reply");
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "s-1", "action": "reply", "text": "the second" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        let queued = engine
+            .run_by_request(&project.id, "s-1:2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(queued.task, "Reply from the user:\nthe second");
+        let record = engine
+            .runs_for_corr("s-1")
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run.id == queued.id)
+            .unwrap();
+        assert_eq!(record.follow_up_of.as_deref(), Some("run-newer"));
+        assert_eq!(record.caller.as_deref(), Some("sess-a"));
+        assert!(engine.unanswered_questions().unwrap().is_empty());
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn accept_on_a_corr_without_a_task_closes_nothing_and_stamps_the_questions() {
+        let (engine, project, data_dir, fake) = family_rig("task-family-accept");
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "s-1", "action": "accept" }),
+        )
+        .await;
+        let sc = &resp["result"]["structuredContent"];
+        assert_eq!(sc["closed"], false, "{resp}");
+        assert_eq!(sc["archived"], false);
+        assert_eq!(sc["answered"], 1);
+        assert!(engine.unanswered_questions().unwrap().is_empty());
+        assert!(fake.calls().is_empty());
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn allow_on_a_corr_without_a_task_permits_the_leaders_newest_request() {
+        let (engine, project, data_dir, fake) = family_rig("task-family-allow");
+        fake.state.lock().unwrap().permits = vec![
+            paseo::Permit {
+                id: "req-other".into(),
+                agent_id: "lead-3".into(),
+                name: "Bash".into(),
+                description: String::new(),
+            },
+            paseo::Permit {
+                id: "req-mine".into(),
+                agent_id: "lead-9".into(),
+                name: "Bash".into(),
+                description: String::new(),
+            },
+        ];
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "s-1", "action": "allow" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        assert!(fake.calls().contains(&paseo::fake::Call::Permit(
+            "lead-9".into(),
+            "req-mine".into(),
+            true
+        )));
+
+        let none = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "s-zz", "action": "allow" }),
+        )
+        .await;
+        assert!(
+            text_of(&none).contains("no task or run for corr s-zz"),
+            "{none}"
+        );
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn reply_on_a_wd_corr_stamps_its_questions_answered() {
+        let (engine, project, data_dir, fake) = task_rig("task-reply-stamps");
+        engine
+            .insert_inbox_message(
+                "wd",
+                "t-1",
+                &project.id,
+                "question",
+                "which?",
+                "2026-10-22T10:06:00Z",
+            )
+            .unwrap();
+        task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "t-1", "action": "reply", "text": "this one" }),
+        )
+        .await;
+        assert!(engine.unanswered_questions().unwrap().is_empty());
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 
