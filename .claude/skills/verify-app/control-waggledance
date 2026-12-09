@@ -123,6 +123,8 @@ launch() {
   git -C "$REPO" init -q
   git -C "$REPO" -c user.name=verify -c user.email=verify@localhost commit -q --allow-empty -m "verify-app scratch repo"
   wd list > /dev/null 2>&1 || { echo "control-waggledance: first registry open failed" >&2; return 1; }
+  wd register "$REPO" --name verify-scratch > /dev/null 2>&1 || { echo "control-waggledance: registering the scratch repo failed" >&2; return 1; }
+  echo 1 > "$S/expected_projects"
   local attempt
   for attempt in 1 2; do
     start_daemon && { echo "$run"; return 0; }
@@ -197,6 +199,8 @@ cleanup() {
 
 feature_registry() {
   echo "== registry" >> "$E/transcript.md"
+  step registry-unregister-baseline wd unregister repo
+  echo 0 > "$S/expected_projects"
   step registry-list-empty wd list
   check "registry: list on an empty registry exits 0" "$(rc_is 0; echo $?)"
   step registry-register wd register "$REPO" --name verify-scratch --json
@@ -228,7 +232,7 @@ feature_daemon_lifecycle() {
   check "lifecycle: status --json carries the upkeep view" "$(has "$LAST_OUT" '"upkeep":'; echo $?)"
   local before; before=$(lock_pid)
   step lifecycle-second-serve wd serve
-  check "lifecycle: a second serve says already running and exits 0" "$(rc_is 0 && has "$LAST_OUT" 'already running'; echo $?)"
+  check "lifecycle: a second serve says already running on stderr and exits 75" "$(rc_is 75 && has "$LAST_ERR" 'already running'; echo $?)"
   check "lifecycle: the first daemon is untouched" "$([ "$(lock_pid)" = "$before" ] && ours "$before"; echo $?)"
   step lifecycle-restart wd restart
   check "lifecycle: restart exits 0" "$(rc_is 0; echo $?)"
@@ -238,7 +242,7 @@ feature_daemon_lifecycle() {
   check "lifecycle: old pid is gone" "$(ours "$before" && echo 1 || echo 0)"
   step lifecycle-stop wd stop
   check "lifecycle: stop exits 0" "$(rc_is 0; echo $?)"
-  sleep 0.5
+  for _ in $(seq 1 50); do ours "$after" || break; sleep 0.1; done
   step lifecycle-status-after-stop wd status
   check "lifecycle: status reports not running" "$(has "$LAST_OUT" 'running: no'; echo $?)"
   check "lifecycle: the stopped pid is gone" "$(ours "$after" && echo 1 || echo 0)"

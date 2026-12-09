@@ -13,7 +13,10 @@ files.
 - `registry-list` — `list` shows the root path, `list --json` and `projects` print
   `{"projects":[…]}`, and `status` counts the project.
 - `registry-unregister` — `unregister <id>` removes the project row with its runs, inbox,
-  permission requests and tasks, and leaves the repo on disk.
+  permission requests, tasks, reply events and reply deliveries, and leaves the repo on disk.
+  Upkeep ticks, upkeep dispatches and intake items keyed by the project id survive, so a
+  re-register of the same folder inherits them. An unknown id is not an error: it prints
+  `Unregistered '<id>'.` and exits 0.
 
 ## How to get to it (user POV)
 
@@ -26,7 +29,9 @@ files.
 
 Preconditions:
 
-- The scratch registry is empty, and the scratch repo exists at `.bee/tmp/verify-app/<run>/repo`.
+- Launch has registered the scratch repo at `.bee/tmp/verify-app/<run>/repo` as id `repo`.
+  The recipe unregisters it first so it starts from an empty registry, and re-registers it
+  at the end.
 
 - **Empty list.** Run `list`. It exits 0.
 - **Register.** Run `register <repo> --name verify-scratch --json`. Exit 0, and stdout holds
@@ -45,7 +50,10 @@ Preconditions:
 
 - The id comes from the directory name (`repo`), not from `--name`. Unregister by id.
 - A scratch daemon that can reach Paseo fills the registry with the user's real projects.
-  Doctor's project-count check catches it.
+  The harness `doctor --run <id>` counts the scratch projects and catches it;
+  `waggledance doctor` has no such check.
+- `register` stores and prints the canonical root, so pass a path with no symlink in it
+  when you assert on `root_path`.
 - Paseo discovery registers a workspace only when its root has a `.git` directory (a
   linked worktree's `.git` file fails), is not `/`, not inside `/tmp`, not `$HOME`, is a
   local non-archived workspace, and does not nest with a registered root. Explicit

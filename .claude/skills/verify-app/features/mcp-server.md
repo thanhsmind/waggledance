@@ -33,12 +33,13 @@ Preconditions:
 
 - One scratch project `repo` is registered.
 
-- **Session.** The script writes seven JSON-RPC lines to `mcp-request.jsonl` (initialize,
-  initialized, tools/list, projects, ask_state, a bogus tool, bee_config show) and pipes them into
+- **Session.** The script writes eight JSON-RPC lines to `mcp-request.jsonl` (initialize,
+  initialized, tools/list, projects, ask_state, a bogus tool, bee_config show, and a dispatch
+  with `provider` but no `leader`) and pipes them into
   `waggledance mcp`. Stdin closes at the end of the file and the server exits.
 - **Handshake.** The `"id":1` response names `"name":"waggledance"`.
 - **Tools.** The `"id":2` response names all eight tools.
-- **Projects.** The `"id":3` response says `1 registered project`.
+- **Projects.** The `"id":3` response says `1 registered project(s).`
 - **Ask state.** The `"id":4` response is a `result`.
 - **Unknown tool.** The `"id":5` response carries an error.
 - **Bee config.** The `"id":6` response is a `result` carrying `exists`. The scratch HOME
@@ -50,6 +51,8 @@ Preconditions:
 - The server answers `protocolVersion` `2024-11-05` whatever the client asks for.
   Assert on the tools, not on the protocol echo.
 - `waggledance_dispatch`, `_await` and `_task` need a live run. Calling them here proves
-  only their refusals. See `leader-mail-and-dispatch`.
+  only their refusals. See `leader-mail-and-dispatch`. Since v0.5.7 `waggledance_task`
+  also takes a run id (or request id) as `corr` when no wd task holds it; its schema text
+  still says corr only.
 - Do not test against the user's MCP wiring. A client spawned from the user's config
   reads `~/.waggledance`.

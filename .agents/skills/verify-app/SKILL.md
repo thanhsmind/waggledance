@@ -64,8 +64,9 @@ What launch does:
    `target/fast/`, because `CARGO_TARGET_DIR` is redirected on some hosts.
 2. Creates the scratch HOME, its `config.toml` and a one-commit scratch git repo at
    `.bee/tmp/verify-app/<run>/repo`.
-3. Opens the registry once with `waggledance list` before the daemon starts. See
-   Gotchas: concurrent first opens race.
+3. Opens the registry once with `waggledance list` before the daemon starts (see
+   Gotchas: concurrent first opens race), then registers the scratch repo as
+   `--name verify-scratch` (id `repo`), so every feature can be driven on its own.
 4. Starts `setsid waggledance serve` detached, and logs to `.bee/tmp/verify-app/<run>/serve.log`.
 
 **Ready** means `waggledance status --json` returns `"running":true`. Launch polls for up
@@ -191,8 +192,9 @@ Prune old evidence by hand (`.bee/verify/evidence/<run>/`). Nothing sweeps it.
   launch there once failed with `disk I/O error … xShmMap`. Launch retries once on that
   exact error and records the retry in `launch-retries`. Repeated failures point at the
   filesystem, not the change.
-- **A second `serve` exits 0** and prints `A waggledance daemon is already running.` By
-  design, it is not an error.
+- **A second `serve` exits 75** (`EX_TEMPFAIL`) and prints `A waggledance daemon is already
+  running (pid N).` to stderr. By design: the first daemon is untouched, and a systemd unit
+  with `RestartPreventExitStatus=75` stops retrying.
 - **`waggledance state` always lists the scratch project as id `repo`** (taken from its
   directory name). The project is registered as `--name verify-scratch`, but `id` and
   `name` differ.
