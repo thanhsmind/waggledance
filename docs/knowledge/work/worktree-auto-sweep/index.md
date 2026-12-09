@@ -10,4 +10,4 @@ never a generation timestamp or any other wall-clock value.
 
 ## Concepts
 
-- [worktree-auto-sweep — the daemon reclaims finished bee worktrees](worktree-sweep.md) — On a timer, the daemon runs each registered bee project's own bee worktree prune with a configured age floor, so merged, clean, idle worktrees disappear without anyone running prune by hand. bee alone decides what is finished; the daemon only schedules it and logs the verdicts.
+- [worktree-sweep — a daily dry-run sweep each project leader runs, replacing the daemon prune timer](worktree-sweep.md) — Waggledance no longer deletes worktrees. `waggledance upkeep sweep` selects the projects active in the last 48 hours and hands each leader the dry-run worktree-sweep skill once per project per day; the leader reports, nothing is removed. Replaces the daemon prune timer.

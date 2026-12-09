@@ -167,6 +167,7 @@ fn tool_schemas() -> Vec<Value> {
         await_schema(),
         runs_schema(),
         task_schema(),
+        upkeep_sweep_schema(),
     ]
 }
 
@@ -195,6 +196,29 @@ fn bee_upgrade_schema() -> Value {
                 "apply": { "type": "boolean", "default": false, "description": "Run the upgrade and commit; false previews" },
                 "projects": { "type": "array", "items": { "type": "string" }, "description": "Project ids to narrow the run to; required with apply" },
                 "skillstation": { "type": "boolean", "default": false, "description": "Also pass --skillstation to bee onboard, publishing bee's skillstation skills into the hub" }
+            }
+        }
+    })
+}
+
+fn upkeep_sweep_schema() -> Value {
+    json!({
+        "name": "waggledance_upkeep_sweep",
+        "description": "Select the registered projects active in the last 48 hours (a git \
+    main checkout with linked worktrees and a recent commit or touched change) and hand \
+    each project leader the dry-run worktree-sweep skill, once per project per day \
+    (request id upkeep-<project>-worktree-sweep-<day>; a repeat is same-window, an open \
+    run is running). Nothing is ever removed. With `dry_run: true` it only lists. With \
+    `report: true` it dispatches nothing and returns, per project, the run status and the \
+    json report the leader ended with.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dry_run": { "type": "boolean", "default": false, "description": "List the selection without dispatching or recording; conflicts with report" },
+                "since_hours": { "type": "integer", "minimum": 1, "description": "Activity window in hours; default [worktree_sweep] since_hours (48); conflicts with report" },
+                "projects": { "type": "array", "items": { "type": "string" }, "description": "Project ids to narrow to" },
+                "day": { "type": "string", "description": "YYYY-MM-DD that scopes the request id; default today in [upkeep] daily_utc_offset" },
+                "report": { "type": "boolean", "default": false, "description": "Read the recorded results for the day instead of dispatching" }
             }
         }
     })
@@ -405,6 +429,7 @@ fn handle_tool_call(
         }
         "waggledance_runs" => handle_runs(id, engine, &args),
         "waggledance_task" => handle_task(id, engine, orchestration, &args),
+        "waggledance_upkeep_sweep" => handle_upkeep_sweep(id, engine, &args),
         _ => err(id, -32602, "unknown tool"),
     }
 }
@@ -497,6 +522,68 @@ fn handle_bee_upgrade(id: Option<Value>, engine: &Engine, args: &Value) -> Value
             "structuredContent": structured
         }),
     )
+}
+
+fn handle_upkeep_sweep(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
+    let flag = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("{key} must be a boolean")),
+    };
+    let (dry_run, report) = match (flag("dry_run"), flag("report")) {
+        (Ok(d), Ok(r)) => (d, r),
+        (Err(m), _) | (_, Err(m)) => return tool_error(id, &m),
+    };
+    let since_hours = match args.get("since_hours") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_u64().filter(|h| *h > 0) {
+            Some(h) => Some(h),
+            None => return tool_error(id, "since_hours must be a positive integer"),
+        },
+    };
+    let projects: Vec<String> = match args.get("projects") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            match items
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+            {
+                Some(ids) => ids,
+                None => return tool_error(id, "projects must be an array of project id strings"),
+            }
+        }
+        Some(_) => return tool_error(id, "projects must be an array of project id strings"),
+    };
+    let day = match args.get("day") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => return tool_error(id, "day must be a YYYY-MM-DD string"),
+    };
+    let opts = crate::worktree_sweep::SweepOptions {
+        dry_run,
+        since_hours,
+        projects,
+        day,
+        report,
+    };
+    match crate::worktree_sweep::run(engine, &opts) {
+        Ok(structured) => {
+            let rows = structured["projects"].as_array().map_or(0, Vec::len);
+            let text = format!(
+                "{rows} project(s), day {}",
+                structured["day"].as_str().unwrap_or("")
+            );
+            ok(
+                id,
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "structuredContent": structured
+                }),
+            )
+        }
+        Err(e) => tool_error(id, &e.to_string()),
+    }
 }
 
 fn handle_bee_config(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
@@ -2502,7 +2589,8 @@ mod tests {
                 "waggledance_dispatch",
                 "waggledance_await",
                 "waggledance_runs",
-                "waggledance_task"
+                "waggledance_task",
+                "waggledance_upkeep_sweep"
             ]
         );
     }

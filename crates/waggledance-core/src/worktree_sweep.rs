@@ -1,209 +1,337 @@
-use crate::domain::Project;
-use crate::process::{run_with_deadline, RunError};
+use crate::process::{run_with_deadline, RunError, RunOutput};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+use time::OffsetDateTime;
 
-const OUTPUT_CAP: usize = 256 * 1024;
+const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_CAP: usize = 8 * 1024 * 1024;
+const REASON_CHARS: usize = 200;
+const UPKEEP_PREFIXES: [&str; 5] = [
+    ".bee/",
+    "docs/knowledge/",
+    ".claude/skills/",
+    ".agents/skills/",
+    ".opencode/skills/",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Verdict {
-    pub worktree: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
-    Swept {
-        removed: Vec<Verdict>,
-        kept: Vec<Verdict>,
+pub enum Activity {
+    Selected {
+        linked_worktrees: usize,
+        paths: Vec<String>,
     },
-    Failed(String),
+    Inactive,
+    NoWorktrees,
+    NotGit,
+    Error(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectSweep {
-    pub project_id: String,
-    pub outcome: Outcome,
-}
-
-pub fn bee_binary(root: &Path) -> Option<PathBuf> {
-    let bin = root.join(".bee").join("bin").join("bee");
-    let executable = std::fs::metadata(&bin)
-        .map(|m| m.is_file() && is_executable(&m))
-        .unwrap_or(false);
-    let main_checkout = root.join(".git").is_dir();
-    (executable && main_checkout).then_some(bin)
-}
-
-#[cfg(unix)]
-fn is_executable(m: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    m.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
-fn is_executable(_: &std::fs::Metadata) -> bool {
-    true
-}
-
-pub fn parse(stdout: &str) -> (Vec<Verdict>, Vec<Verdict>) {
-    let mut removed = Vec::new();
-    let mut kept = Vec::new();
-    for line in stdout.lines() {
-        let Some((id, rest)) = line.split_once(": ") else {
-            continue;
-        };
-        if id.contains(char::is_whitespace) {
-            continue;
-        }
-        let verdict = |prefix: &str| Verdict {
-            worktree: id.to_string(),
-            reason: rest[prefix.len()..]
-                .trim_start_matches([',', ' ', '—'])
-                .to_string(),
-        };
-        if rest.starts_with("removed") {
-            removed.push(verdict("removed"));
-        } else if rest.starts_with("kept") {
-            kept.push(verdict("kept"));
-        }
-    }
-    (removed, kept)
-}
-
-pub fn sweep_project(bin: &Path, root: &Path, older_than_days: u64, timeout: Duration) -> Outcome {
-    let mut cmd = Command::new(bin);
-    cmd.current_dir(root)
-        .arg("worktree")
-        .arg("prune")
-        .arg("--older-than-days")
-        .arg(older_than_days.to_string());
-    match run_with_deadline(&mut cmd, None, timeout, OUTPUT_CAP) {
-        Ok(out) if out.ok => {
-            let (removed, kept) = parse(&String::from_utf8_lossy(&out.stdout));
-            Outcome::Swept { removed, kept }
-        }
-        Ok(out) => Outcome::Failed(
-            out.stderr
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty() && !l.starts_with("[bee]"))
-                .unwrap_or("bee worktree prune exited non-zero")
-                .to_string(),
-        ),
-        Err(RunError::Timeout(secs)) => {
-            Outcome::Failed(format!("bee worktree prune timed out after {secs}s"))
-        }
-        Err(RunError::Spawn(e)) => Outcome::Failed(format!("could not start bee: {e}")),
-    }
-}
-
-pub fn sweep(projects: &[Project], older_than_days: u64, timeout: Duration) -> Vec<ProjectSweep> {
-    projects
+pub fn is_upkeep_path(path: &str) -> bool {
+    UPKEEP_PREFIXES
         .iter()
-        .filter_map(|p| {
-            let bin = bee_binary(&p.root_path)?;
-            Some(ProjectSweep {
-                project_id: p.id.clone(),
-                outcome: sweep_project(&bin, &p.root_path, older_than_days, timeout),
-            })
-        })
-        .collect()
+        .any(|p| path.starts_with(p) || (path.ends_with('/') && p.starts_with(path)))
+}
+
+pub fn git(root: &Path, args: &[&str]) -> Result<RunOutput, String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["-c", "core.quotepath=off"])
+        .args(args)
+        .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    match run_with_deadline(&mut cmd, None, GIT_TIMEOUT, GIT_CAP) {
+        Ok(out) if out.truncated => Err("git output was too large".into()),
+        Ok(out) => Ok(out),
+        Err(RunError::Spawn(e)) => Err(format!("could not run git: {e}")),
+        Err(RunError::Timeout(secs)) => Err(format!("git timed out after {secs} s")),
+    }
+}
+
+pub fn git_failure(out: &RunOutput) -> String {
+    out.stderr
+        .trim()
+        .chars()
+        .take(REASON_CHARS)
+        .collect::<String>()
+}
+
+pub fn status_entries(stdout: &[u8]) -> Vec<(String, bool)> {
+    let text = String::from_utf8_lossy(stdout);
+    let mut entries = text.split('\0').filter(|e| !e.is_empty());
+    let mut found = Vec::new();
+    while let Some(entry) = entries.next() {
+        let (Some(xy), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        if xy.contains('R') || xy.contains('C') {
+            entries.next();
+        }
+        found.push((path.to_string(), xy.contains('D')));
+    }
+    found
+}
+
+pub fn touched_since(path: &Path, since: SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t >= since)
+}
+
+pub fn touched_paths(tree: &Path, since: SystemTime) -> Result<Vec<String>, String> {
+    let status = git(
+        tree,
+        &["status", "--porcelain", "-z", "--untracked-files=normal"],
+    )?;
+    if !status.ok {
+        return Err(git_failure(&status));
+    }
+    let mut touched = Vec::new();
+    for (path, deleted) in status_entries(&status.stdout) {
+        if is_upkeep_path(&path) {
+            continue;
+        }
+        let full = tree.join(&path);
+        let probe = if deleted {
+            full.parent().unwrap_or(tree).to_path_buf()
+        } else {
+            full
+        };
+        if touched_since(&probe, since) {
+            touched.push(path);
+        }
+    }
+    Ok(touched)
+}
+
+fn linked_worktrees(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let list = git(root, &["worktree", "list", "--porcelain"])?;
+    if !list.ok {
+        return Err(git_failure(&list));
+    }
+    Ok(String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .skip(1)
+        .map(PathBuf::from)
+        .collect())
+}
+
+fn committed_paths(root: &Path, since: OffsetDateTime) -> Result<Vec<String>, String> {
+    let since_arg = format!("--since=@{}", since.unix_timestamp());
+    let log = git(
+        root,
+        &[
+            "log",
+            "--all",
+            "--no-merges",
+            &since_arg,
+            "--format=",
+            "--name-only",
+        ],
+    )?;
+    if log.ok {
+        return Ok(String::from_utf8_lossy(&log.stdout)
+            .lines()
+            .filter(|l| !l.is_empty() && !is_upkeep_path(l))
+            .map(str::to_string)
+            .collect());
+    }
+    if git_failure(&log).contains("does not have any commits") {
+        return Ok(Vec::new());
+    }
+    Err(git_failure(&log))
+}
+
+fn select(root: &Path, since: OffsetDateTime) -> Result<Activity, String> {
+    let top = git(
+        root,
+        &["rev-parse", "--is-inside-work-tree", "--show-toplevel"],
+    )?;
+    if !top.ok {
+        let why = git_failure(&top);
+        return if why.contains("not a git repository") {
+            Ok(Activity::NotGit)
+        } else {
+            Err(why)
+        };
+    }
+    let top_text = String::from_utf8_lossy(&top.stdout).into_owned();
+    let mut lines = top_text.lines();
+    let (Some("true"), Some(toplevel)) = (lines.next(), lines.next()) else {
+        return Ok(Activity::NotGit);
+    };
+    let main = Path::new(toplevel);
+    if !main.join(".git").is_dir() {
+        return Ok(Activity::NotGit);
+    }
+    let linked = linked_worktrees(root)?;
+    if linked.is_empty() {
+        return Ok(Activity::NoWorktrees);
+    }
+    let mut paths: BTreeSet<String> = committed_paths(root, since)?.into_iter().collect();
+    let since_time = SystemTime::from(since);
+    paths.extend(touched_paths(main, since_time)?);
+    for tree in &linked {
+        if !tree.is_dir() {
+            continue;
+        }
+        let name = tree
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        paths.extend(
+            touched_paths(tree, since_time)?
+                .into_iter()
+                .map(|p| format!("{name}/{p}")),
+        );
+    }
+    if paths.is_empty() {
+        return Ok(Activity::Inactive);
+    }
+    Ok(Activity::Selected {
+        linked_worktrees: linked.len(),
+        paths: paths.into_iter().collect(),
+    })
+}
+
+pub fn activity(root: &Path, since: OffsetDateTime) -> Activity {
+    select(root, since).unwrap_or_else(Activity::Error)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
-    fn project(root: &Path, id: &str) -> Project {
-        Project {
-            id: id.into(),
-            name: id.into(),
-            root_path: root.to_path_buf(),
-            created_at: String::new(),
-            last_seen_at: String::new(),
-            orchestration_enabled: false,
-        }
-    }
-
-    fn fake_bee(root: &Path, script: &str) {
-        let bin = root.join(".bee/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(root.join(".git")).unwrap();
-        let path = bin.join("bee");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    #[test]
-    fn parse_splits_removed_and_kept_and_skips_noise() {
-        let out = "paseo: archived workspace wks_1\n\
-                   repo--wt--a: removed, reclaimed 16.7 MB — wt/a is merged\n\
-                   repo--wt--b: kept — the last commit on wt/b is younger than the age threshold; keeping.\n\
-                   Lock a worktree to opt it out of prune permanently: \"git worktree lock <path>\"\n";
-        let (removed, kept) = parse(out);
-        assert_eq!(
-            removed,
-            vec![Verdict {
-                worktree: "repo--wt--a".into(),
-                reason: "reclaimed 16.7 MB — wt/a is merged".into()
-            }]
+    fn run(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].worktree, "repo--wt--b");
-        assert!(kept[0].reason.starts_with("the last commit"));
     }
 
-    #[test]
-    fn sweep_runs_prune_with_the_age_in_the_project_root_and_skips_projects_without_bee() {
+    fn repo() -> (tempfile::TempDir, PathBuf) {
         let base = tempfile::tempdir().unwrap();
-        let with = base.path().join("with");
-        let without = base.path().join("without");
-        let linked = base.path().join("linked");
-        std::fs::create_dir_all(&without).unwrap();
-        fake_bee(
-            &with,
-            "echo \"$(basename \"$PWD\")--wt--x: removed, reclaimed 1 MB — args $*\"",
-        );
-        fake_bee(&linked, "echo never");
-        std::fs::remove_dir_all(linked.join(".git")).unwrap();
-        std::fs::write(linked.join(".git"), "gitdir: elsewhere").unwrap();
-        let report = sweep(
+        let main = base.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        run(&main, &["init", "-q"]);
+        std::fs::write(main.join("seed.txt"), "seed").unwrap();
+        run(&main, &["add", "."]);
+        let old = "2020-01-01T00:00:00Z";
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed"])
+            .env("GIT_AUTHOR_DATE", old)
+            .env("GIT_COMMITTER_DATE", old)
+            .current_dir(&main)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        (base, main)
+    }
+
+    fn linked(base: &Path, main: &Path) -> PathBuf {
+        let tree = base.join("wt-feat");
+        run(
+            main,
             &[
-                project(&with, "with"),
-                project(&without, "without"),
-                project(&linked, "linked"),
+                "worktree",
+                "add",
+                "-q",
+                tree.to_str().unwrap(),
+                "-b",
+                "feat",
             ],
-            3,
-            Duration::from_secs(10),
         );
-        assert_eq!(report.len(), 1);
-        assert_eq!(report[0].project_id, "with");
-        let Outcome::Swept { removed, kept } = &report[0].outcome else {
-            panic!("{:?}", report[0].outcome)
-        };
-        assert!(kept.is_empty());
-        assert_eq!(removed[0].worktree, "with--wt--x");
+        tree
+    }
+
+    fn commit_in(tree: &Path, file: &str) {
+        let full = tree.join(file);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, "x").unwrap();
+        run(tree, &["add", "."]);
+        run(tree, &["commit", "-q", "-m", "change"]);
+    }
+
+    fn hour_ago() -> OffsetDateTime {
+        OffsetDateTime::now_utc() - time::Duration::hours(1)
+    }
+
+    #[test]
+    fn a_commit_on_a_non_current_branch_selects_the_project() {
+        let (base, main) = repo();
+        let tree = linked(base.path(), &main);
+        commit_in(&tree, "src/lib.rs");
         assert_eq!(
-            removed[0].reason,
-            "reclaimed 1 MB — args worktree prune --older-than-days 3"
+            activity(&main, hour_ago()),
+            Activity::Selected {
+                linked_worktrees: 1,
+                paths: vec!["src/lib.rs".into()]
+            }
         );
     }
 
     #[test]
-    fn a_failing_prune_is_reported_not_fatal() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().join("p");
-        fake_bee(
-            &root,
-            "echo 'bee: base ref did not resolve' >&2\necho '[bee] worktree prune 3ms' >&2\nexit 1",
-        );
-        let report = sweep(&[project(&root, "p")], 2, Duration::from_secs(10));
+    fn a_window_that_starts_after_every_change_is_inactive() {
+        let (base, main) = repo();
+        let tree = linked(base.path(), &main);
+        commit_in(&tree, "src/lib.rs");
+        let later = OffsetDateTime::now_utc() + time::Duration::hours(1);
+        assert_eq!(activity(&main, later), Activity::Inactive);
+    }
+
+    #[test]
+    fn a_repo_without_linked_worktrees_is_no_worktrees() {
+        let (_base, main) = repo();
+        assert_eq!(activity(&main, hour_ago()), Activity::NoWorktrees);
+    }
+
+    #[test]
+    fn a_plain_directory_is_not_git() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(activity(dir.path(), hour_ago()), Activity::NotGit);
+    }
+
+    #[test]
+    fn a_linked_worktree_is_not_a_main_checkout() {
+        let (base, main) = repo();
+        let tree = linked(base.path(), &main);
+        assert_eq!(activity(&tree, hour_ago()), Activity::NotGit);
+    }
+
+    #[test]
+    fn upkeep_only_changes_do_not_select_the_project() {
+        let (base, main) = repo();
+        let tree = linked(base.path(), &main);
+        commit_in(&tree, ".bee/state.json");
+        commit_in(&tree, "docs/knowledge/area.md");
+        assert_eq!(activity(&main, hour_ago()), Activity::Inactive);
+    }
+
+    #[test]
+    fn an_untouched_dirty_file_in_a_linked_worktree_selects_with_its_name() {
+        let (base, main) = repo();
+        let tree = linked(base.path(), &main);
+        std::fs::write(tree.join("scratch.txt"), "wip").unwrap();
         assert_eq!(
-            report[0].outcome,
-            Outcome::Failed("bee: base ref did not resolve".into())
+            activity(&main, hour_ago()),
+            Activity::Selected {
+                linked_worktrees: 1,
+                paths: vec!["wt-feat/scratch.txt".into()]
+            }
         );
     }
 }

@@ -38,4 +38,4 @@ Proposed by `bee knowledge promote --work board-run-reaper` from 2 capped cell t
 
 ## Related
 
-- [worktree-auto-sweep](../worktree-auto-sweep/worktree-sweep.md): the other timed daemon task that tidies up, here for finished bee worktrees instead of board runs.
+- [worktree-auto-sweep](../worktree-auto-sweep/worktree-sweep.md): the daemon no longer tidies worktrees on a timer; a daily dry-run sweep each project leader runs replaced it.
