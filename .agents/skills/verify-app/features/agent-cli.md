@@ -22,9 +22,12 @@ shape it. `projects` is driven in `registry`; `dispatch`, `await` and `task` in
 - `agentcli-state` — `state` prints one summary row per project, and `state <project>`
   prints one project's digest (without `sessions`, and only the last three
   `recent_decisions`).
-- `agentcli-fields` — `--fields a,b` keeps only those keys on each row.
-- `agentcli-runs` — `runs` lists runs, and `runs show <id>` prints one run in full.
-- `agentcli-unknown` — a misspelt verb exits non-zero.
+- `agentcli-fields` — `--fields a,b` keeps only those keys on each row of a list, or on
+  the top level of a single object, with or without `--full`.
+- `agentcli-runs` — `runs` lists runs, and `runs show <id>` prints one run in full,
+  wrapped as `{"runs":[{…}]}`.
+- `agentcli-unknown` — a misspelt verb is a clap error: exit 2 with usage on stderr. A tool
+  error (for example `schema <unknown>`, `no such verb: …`) exits 1.
 
 ## How to get to it (user POV)
 
@@ -56,3 +59,5 @@ Preconditions:
   add a step that does so.
 - A tool error goes to stderr with exit 1, and stdout stays JSON only. Assert on stdout
   and stderr separately.
+- Output is compact only when stdout is not a terminal; on a TTY it is pretty-printed
+  (`"project_id": "repo"`). Assert on captured output, never on a terminal.

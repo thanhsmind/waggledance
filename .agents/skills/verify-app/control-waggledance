@@ -242,7 +242,7 @@ feature_daemon_lifecycle() {
   check "lifecycle: old pid is gone" "$(ours "$before" && echo 1 || echo 0)"
   step lifecycle-stop wd stop
   check "lifecycle: stop exits 0" "$(rc_is 0; echo $?)"
-  sleep 0.5
+  for _ in $(seq 1 50); do ours "$after" || break; sleep 0.1; done
   step lifecycle-status-after-stop wd status
   check "lifecycle: status reports not running" "$(has "$LAST_OUT" 'running: no'; echo $?)"
   check "lifecycle: the stopped pid is gone" "$(ours "$after" && echo 1 || echo 0)"

@@ -62,10 +62,19 @@ These verbs reach users but have no feature file. Each is a known gap, not a cov
 - `config`, `bee` (incl. `bee config`, `bee upgrade`), `version`.
 - `intake run|list`, `upkeep run` and `upkeep daily` are listed in `agent-cli` as not driven.
 - `board [--json] [--cwd DIR] [--agent-id ID]` — the supervisor board (role, open requests,
-  asks waiting on a human), new in v0.5.6. Read-only and drivable in scratch; not yet
-  mapped.
+  asks waiting on a human), new in v0.5.6. Since v0.5.7 a blocked run with no request id
+  shows as an ask answered with `waggledance task <run_id> …`. Read-only and drivable in
+  scratch; not yet mapped.
 
 ## Upkeep log
+
+- 2026-12-09 (v0.5.7) — changed. Source wave over all five features; live `drive --full`
+  green on v0.5.7. Fixed: human `status` prints no version, restart/stop messages, the
+  systemd skip reason, the full loop list (daily upkeep, board-run reaper, reply outbox),
+  `stop` not waiting for exit (the stop check now polls), unregister leaves upkeep and
+  intake rows, harness-vs-product doctor, `runs show` wrapper, clap exit 2, TTY pretty
+  print, `mail --to route`, hold cap and `released:false`, run id as corr for `task`.
+  Carries the earlier unmerged v0.5.6 run's fixes.
 
 - 2026-12-09 — changed. Source wave over all five features plus a churn sweep; live
   `drive --full` green on v0.5.6. Fixed: second `serve` exits 75 on stderr, systemd-managed

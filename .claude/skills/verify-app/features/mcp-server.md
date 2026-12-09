@@ -51,6 +51,8 @@ Preconditions:
 - The server answers `protocolVersion` `2024-11-05` whatever the client asks for.
   Assert on the tools, not on the protocol echo.
 - `waggledance_dispatch`, `_await` and `_task` need a live run. Calling them here proves
-  only their refusals. See `leader-mail-and-dispatch`.
+  only their refusals. See `leader-mail-and-dispatch`. Since v0.5.7 `waggledance_task`
+  also takes a run id (or request id) as `corr` when no wd task holds it; its schema text
+  still says corr only.
 - Do not test against the user's MCP wiring. A client spawned from the user's config
   reads `~/.waggledance`.
