@@ -15,6 +15,8 @@ bee:
 
 # Assertions that pin literal adjacency decide where new code is allowed to go
 
+Read when: you add an attribute, a class or a style rule to markup a renderer emits as strings, and its tests compare fragments or pick the n-th occurrence.
+
 ## The trap
 
 A renderer emits markup or style as strings, and its tests check the output the
@@ -36,8 +38,9 @@ transition rules for two existing class names:
 - Two dozen assertions pinned a group attribute and a link attribute literally
   adjacent on a row, so the key had to go *after* the link instead of beside its
   sibling.
-- Three whole-shell equality assertions outside the cell's listed anchors broke; only
-  the full suite surfaced them, the cell's own scoped run did not.
+- Three assertions outside the cell's listed anchors broke — two whole-shell
+  equalities and one shell-prefix substring; only the full suite surfaced them, the
+  cell's own scoped run did not.
 - Two tests located style rules by first- and second-literal-substring match, so new
   rules for the same class names had to be placed after the real ones rather than
   beside the container they belong to.
@@ -62,8 +65,10 @@ you edit it.
 
 ## Recurrence
 
-Mined from every promote proposal in `docs/history/` at compound on 2026-08-25:
+Mined from the promote proposals in `docs/history/` at compound on 2026-08-25:
 **21 recorded deviations across 6 features**, none of them about behaviour.
+Unverified: the mining method was not recorded, and a keyword count over the same
+features today does not reproduce these numbers.
 
 | Feature | Deviations |
 |---|---|
@@ -74,9 +79,9 @@ Mined from every promote proposal in `docs/history/` at compound on 2026-08-25:
 | bee-agent-activity | 1 |
 | board-new-task | 1 |
 
-It is by a wide margin the most repeated non-behavioural cost in this codebase's
-history — the whole remaining corpus of 78 proposals holds 110 deviations in total,
-so roughly one line in five is this one trap. The shapes repeat exactly: a rename
+The same 2026-08-25 pass, equally unverified, counted 110 deviations across 78
+proposals, which would make this trap about one recorded deviation in five. The
+shapes repeat exactly: a rename
 retargeting literals across test files, a wrapper's opening tag pinned whole, an
 assertion counting something document-wide that a second landmark now also matches,
 a selector picking the *n*-th occurrence of a class name.
