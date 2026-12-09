@@ -62,6 +62,23 @@ pub struct LeaderRun {
     pub follow_up_of: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct RunRecord {
+    pub run: Run,
+    pub request_id: Option<String>,
+    pub caller: Option<String>,
+    pub follow_up_of: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnansweredQuestion {
+    pub seq: i64,
+    pub corr: String,
+    pub project_id: String,
+    pub body: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaderRuntime {
     pub provider: Option<String>,

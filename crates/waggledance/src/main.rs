@@ -1,6 +1,7 @@
 //! waggledance — a supervisor for AI agent workflows.
 
 mod agent_cli;
+mod board;
 mod cli;
 mod daemon;
 mod delivery;

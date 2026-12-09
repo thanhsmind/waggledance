@@ -218,6 +218,20 @@ pub enum Command {
         #[command(subcommand)]
         action: UpkeepAction,
     },
+    #[command(
+        about = "Print the supervisor board: role, open requests and the asks waiting on a human."
+    )]
+    Board {
+        #[arg(long)]
+        json: bool,
+        #[arg(
+            long,
+            help = "Directory to map to a registered project (default: current dir)"
+        )]
+        cwd: Option<PathBuf>,
+        #[arg(long, help = "Paseo agent id (default: $PASEO_AGENT_ID)")]
+        agent_id: Option<String>,
+    },
     #[command(about = "Print every agent verb, or one verb, with its flags and help as JSON.")]
     Schema { verb: Option<String> },
     #[command(about = "Find the agent verb for a job: ranks verbs by the words you give.")]
@@ -433,6 +447,11 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Restart => cmd_restart(),
         Command::Doctor { json, dry_run, fix } => crate::doctor::run(json, dry_run, fix),
         Command::Mcp => crate::mcp::run(),
+        Command::Board {
+            json,
+            cwd,
+            agent_id,
+        } => crate::board::run(json, cwd, agent_id),
         Command::Setup {
             target,
             remove,

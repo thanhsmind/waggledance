@@ -7,7 +7,7 @@ bee:
   id: wd-direct-leader
   lifecycle: active
   areas: [orchestration]
-  sources: [docs/history/wd-direct-leader/CONTEXT.md, docs/history/wd-direct-leader/plan.md, docs/history/wd-direct-leader/slice-2.md, docs/history/wd-direct-leader/slice-3.md, docs/history/wd-direct-leader/reports/slice-1-live.md, docs/history/wd-direct-leader/reports/slice-2-live.md, docs/history/telegram-origin-delivery/CONTEXT.md]
+  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/wd-direct-leader/CONTEXT.md, docs/history/wd-direct-leader/plan.md, docs/history/wd-direct-leader/slice-2.md, docs/history/wd-direct-leader/slice-3.md, docs/history/wd-direct-leader/reports/slice-1-live.md, docs/history/wd-direct-leader/reports/slice-2-live.md, docs/history/telegram-origin-delivery/CONTEXT.md]
   polarity: practice
   signature: a task handed in from wd
 ---
@@ -106,7 +106,8 @@ closes it.
 ## The inbox
 
 The inbox is the `inbox` table in `registry.db` (migration 7): `seq`, `recipient`,
-`corr`, `project_id`, `kind`, `body`, `created_at`, `acked_at`, `attempts`, `dead_at`.
+`corr`, `project_id`, `kind`, `body`, `created_at`, `acked_at`, `attempts`, `dead_at`, and
+`answered_at` (migration 20, set only on `question` rows once the corr is answered).
 Rows survive a daemon restart. `delete_project` deletes a project's rows.
 
 Kinds and their Vietnamese labels: `result` kết quả, `question` câu hỏi, `progress`
@@ -174,6 +175,18 @@ through `wd-bridge.py`.
 | `reply`, `redo` | queues a leader run for the task's project with `request_id = <corr>:<n>`, caller `openclaw:wd`, and the task text behind the same `wd_task` prefix plus `Reply from the user:` or `Redo requested:`; delivery sends it to the task's recorded leader while that leader is not archived |
 | `accept` | closes the task, then archives its leader with `paseo archive <leader_id>` only when no queued or working run belongs to that leader and no other open task shares it; otherwise it leaves the leader and says why |
 | `allow`, `deny` | runs `paseo permit allow|deny <leader_id> <req_id>`; without `req_id`, it takes the task's newest unanswered request; marks the request answered |
+
+A corr with runs but no `tasks` row (a supervisor-session dispatch) is served through its
+runs (supervisor-board D8): `run_family_action` resolves the newest run whose request id is
+`<corr>` or starts with `<corr>:` through `runs_for_corr`. `reply` and `redo` queue
+`<corr>:<n>` with `follow_up_of` set to that run and the root run's caller, with no wd
+wrapping; `accept` closes nothing, because there is no task, and the idle sweep archives
+the leader; `allow` and `deny` resolve the leader from the newest family run with a
+`paseo:<id>` pane. Read when a non-wd corr answers `no task or run for corr`.
+
+`reply`, `redo` and `accept` stamp `answered_at` on every unanswered `question` row of the
+corr, on both paths. That stamp is what takes a question off `waggledance board`
+([supervisor-board](supervisor-board.md)).
 
 An unknown corr, a closed task, or a task with no leader yet returns a tool error that
 names the cause. `accept` on a closed task is idempotent. Apart from the 24-hour idle
@@ -249,7 +262,7 @@ The herdr watchdog (`crates/waggledance/src/supervisor.rs`,
   `watch`, `seen`, `vanished`, `nudge_text`.
 - `crates/waggledance/src/mcp.rs` — `dispatch_to_leader` with the `WAGGLEDANCE_CALLER`
   and `WAGGLEDANCE_ORIGIN` reads (`hand_off_origin`), `handle_task`, `task_action`,
-  `permit_task`, and the `via` field of `waggledance_ask_state`.
+  `run_family_action`, `stamp_answered`, `permit_task`, and the `via` field of `waggledance_ask_state`.
 - `crates/waggledance/src/delivery.rs` — the `openclaw:wd` branch in delivery and the
   `lost` → `error` mail.
 - `crates/waggledance/src/paseo.rs` — `WD_LABEL`, `WD_CALLER`, `wd_task`, `wd_corr`,
@@ -270,3 +283,9 @@ The herdr watchdog (`crates/waggledance/src/supervisor.rs`,
 - `docs/waggledance-supervisor-skill-template.md` — the skill's leader mode.
 - `docs/history/wd-direct-leader/reports/slice-1-live.md` and `slice-2-live.md` — the
   live walks of the whole path.
+- `crates/waggledance-core/src/repository.rs` — an inbox question is answered once its
+  corr gets `reply`, `redo` or `accept` (supervisor-board D7): `answer_questions` stamps
+  `inbox.answered_at`, and the open-ask reads (`unanswered_questions`,
+  `open_permission_requests`, `list_open_runs`, `runs_for_corr`) hide it. Migration 20
+  backfills closed-task corrs and corrs whose family got a later run, because that run
+  was the answer; find the column and fns by name, not by line.

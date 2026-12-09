@@ -1,0 +1,111 @@
+---
+type: bee.pattern
+title: A human-opened session reads waggledance board to learn its role, its open requests and the asks that wait on the human
+description: "Practice: every leader waggledance starts carries WAGGLEDANCE_ROLE=leader in its environment; every other session is a supervisor. waggledance board is the supervisor's one read: it opens registry.db and Paseo's agent records directly, names the session's role and project, lists the open requests and lists the asks (a question, or a permission) that wait on the human, each with the waggledance task line that answers it. A question stays on the board until its corr gets reply, redo or accept."
+timestamp: 2026-12-09
+bee:
+  id: supervisor-board
+  lifecycle: active
+  areas: [orchestration]
+  anchors: [crates/waggledance/src/board.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance-core/src/repository.rs]
+  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/supervisor-board/plan.md]
+  polarity: practice
+  signature: a session asks if it is a leader or a supervisor
+---
+
+# A human-opened session reads waggledance board to learn its role, its open requests and the asks that wait on the human
+
+Read when: a session must know whether it is a leader or a supervisor, a `/clear` wiped what a supervisor knew, or a leader's question or permission request is waiting and you need the command that answers it.
+
+Locked by supervisor-board D1-D10 (`docs/history/supervisor-board/CONTEXT.md`). bee owns the
+role text and the SessionStart hook that runs the verb; waggledance owns the signal, the
+verb and the skill template (`docs/waggledance-supervisor-skill-template.md`).
+The path behind the asks is in [wd-direct-leader](wd-direct-leader.md) (inbox, tasks,
+permission watcher, `waggledance task`) and [paseo-leader-dispatch](paseo-leader-dispatch.md)
+(runs, the leader start).
+
+## The role signal
+
+Every leader waggledance starts goes through one argv builder, so it carries
+`WAGGLEDANCE_ROLE=leader`, `WAGGLEDANCE_RUN_ID=<run id>` and, when the run has a request
+id, `WAGGLEDANCE_CORR=<corr>` as `paseo run --env` pairs (D1). The corr is the request id
+without a trailing `:<n>`. A follow-up sent with `paseo send` into a live leader keeps
+that leader's first env, so `WAGGLEDANCE_RUN_ID` names the run that started the leader;
+the board reports the leader's newest run.
+
+The board takes `--agent-id`, falling back to `$PASEO_AGENT_ID`. The session is a leader
+when any of three sources holds (D2): the env pair is set; a run's pane is
+`paseo:<agent id>`; or Paseo's agent record `<PASEO_HOME>/agents/*/<agent id>.json`
+carries the label `waggledance.role=leader`. The third covers the race at SessionStart,
+before delivery has written the pane, and leaders started before the env existed. Any
+other session is a supervisor. `run_id` comes from the first source that has one: the
+newest run on the pane, then `WAGGLEDANCE_RUN_ID`, then the `waggledance.run` label.
+
+The env alone is not enough: a leader started by an older build has none, and the pane
+is written after the session starts.
+
+## The board
+
+`waggledance board [--json] [--cwd <dir>] [--agent-id <id>]` opens `registry.db` itself
+and reads the agent records read-only. It never goes through MCP, the daemon or the
+`paseo` CLI, so it answers in tens of milliseconds, inside bee's 3 s hook timeout, and
+with the daemon down (D3). Without `--json` it prints one readable block: role, project,
+requests, asks, and each ask's answer line (D9).
+
+The JSON is `{role, project_id, run_id, requests, asks}`. Find the row fields in the
+`Request` and `Ask` structs of `board.rs`; do not copy them here.
+
+- **`project_id`**: `--cwd` (default the current dir) is canonicalized. A linked git
+  worktree maps to its main root through the `gitdir:` line of its `.git` file; then the
+  longest registered root holding the path wins. No match gives null (D4).
+- **`requests`**: one row for each run whose status is `queued`, `working` or `blocked`,
+  across every project, newest first. Steer notes are left out. `corr` is the request id
+  without `:<n>`, null when the run has none (D5).
+- **`asks`**: the kinds that wait on the human are `question` and `permission`; `result`,
+  `progress`, `error`, `closed` and `board` mail are not asks (D6). Three sources:
+  1. an inbox `question` row with no `answered_at`, unless its corr's task row is closed
+     (id `q-<seq>`);
+  2. a `permission_requests` row with neither `answered_at` nor `closed_at` (id
+     `p-<req_id>`, `req_id` set);
+  3. a `blocked` run whose corr has no such row, which is a non-wd leader the permission
+     watcher does not track (id `b-<run_id>`, `req_id` null). A blocked run whose corr
+     has an open permission row shows once, as that row. A question and a permission of
+     one corr each show, and so does each blocked run of one family.
+
+## Answering an ask
+
+Each ask carries its `answer_with` line (D6): `waggledance task <corr> reply --text
+"<answer>"` for a question, `waggledance task <corr> allow` for a permission, with
+`--req-id <id>` when the request id is known. `deny` is the same line with `deny`. The
+supervisor relays the human's answer through that line; it never answers for the human.
+
+A question is answered when its corr gets `reply`, `redo` or `accept` (D7): `waggledance
+task` stamps `answered_at` on every unanswered question row of that corr. `waggledance
+task` also serves a corr that has no task row, through its runs (D8; see
+[wd-direct-leader](wd-direct-leader.md), "Follow-up commands"). Supervisor-session
+dispatches have no task row, so without D8 their asks could not be answered.
+
+## Known limits
+
+- A `blocked` run with no request id gives no ask, because the `task` verb resolves a
+  corr by request id. Dispatch with `--request-id` to make its asks answerable.
+- A question stays on the board until `reply`, `redo` or `accept`. An old wd task left
+  open keeps its question there; `accept` clears it.
+- The env rides `paseo run --env`. A Paseo without the flag would fail every leader
+  start; accepted, because Paseo 0.19.1 on this host documents it. If a leader will not
+  start after a Paseo change, check `paseo run --help` first.
+
+## Pointers
+
+- `crates/waggledance/src/board.rs` — `run`, `read`, `resolve_role`, `project_for_cwd`,
+  `worktree_main`, `build_requests`, `build_asks`, `plain`.
+- `crates/waggledance/src/mcp.rs` — `task_action`, `run_family_action`, `stamp_answered`,
+  `permit_task`: the verbs `answer_with` names.
+- `crates/waggledance/src/paseo.rs` — `leader_env`, `run_args`: the `--env` pairs of a
+  leader start.
+- `crates/waggledance-core/src/repository.rs` — migration 20 adds `inbox.answered_at`
+  and backfills closed-task corrs and corrs whose family got a later run; the open-ask
+  reads are `unanswered_questions`, `open_permission_requests`, `list_open_runs`,
+  `runs_for_corr`. Find them by name.
+- `docs/waggledance-supervisor-skill-template.md` — the role text a supervisor session
+  loads; `waggledance doctor --fix` installs it from the binary.

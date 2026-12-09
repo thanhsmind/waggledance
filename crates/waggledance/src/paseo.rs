@@ -148,6 +148,7 @@ pub struct RunSpec {
     pub cwd: PathBuf,
     pub title: String,
     pub labels: Vec<String>,
+    pub env: Vec<String>,
     pub provider: String,
     pub mode: String,
     pub thinking: String,
@@ -397,6 +398,18 @@ pub fn created_age_secs(created: &str) -> Option<u64> {
     Some(count * secs)
 }
 
+pub fn leader_env(run_id: &str, request_id: Option<&str>) -> Vec<String> {
+    let mut env = vec![
+        "WAGGLEDANCE_ROLE=leader".to_string(),
+        format!("WAGGLEDANCE_RUN_ID={run_id}"),
+    ];
+    if let Some(request) = request_id.filter(|r| !r.is_empty()) {
+        let corr = request.split(':').next().unwrap_or(request);
+        env.push(format!("WAGGLEDANCE_CORR={corr}"));
+    }
+    env
+}
+
 pub fn run_args(spec: &RunSpec) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "run".into(),
@@ -411,6 +424,10 @@ pub fn run_args(spec: &RunSpec) -> Vec<String> {
     for label in &spec.labels {
         args.push("--label".into());
         args.push(label.clone());
+    }
+    for entry in &spec.env {
+        args.push("--env".into());
+        args.push(entry.clone());
     }
     for (flag, value) in [
         ("--provider", &spec.provider),
@@ -1197,12 +1214,13 @@ pub struct Start {
 }
 
 impl Start {
-    pub fn spec(&self, task: &str) -> RunSpec {
+    pub fn spec(&self, task: &str, env: Vec<String>) -> RunSpec {
         RunSpec {
             workspace: self.workspace.clone(),
             cwd: self.cwd.clone(),
             title: self.title.clone(),
             labels: self.labels.clone(),
+            env,
             provider: self.provider.clone(),
             mode: self.mode.clone(),
             thinking: self.thinking.clone(),
@@ -1848,7 +1866,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((s.workspace.as_str(), s.reason), ("wks_file", "file"));
-        let spec = s.spec("t");
+        let spec = s.spec("t", Vec::new());
         assert_eq!(
             (spec.provider.as_str(), spec.mode.as_str()),
             ("claude", "default")
@@ -1863,7 +1881,7 @@ mod tests {
         let fake = FakePaseo::default();
         fake.add_workspace("wks_a", "local", dir.path());
         let s = leader(&fake, dir.path(), "run-1", false).await;
-        assert_eq!(s.spec("t").provider, "claude");
+        assert_eq!(s.spec("t", Vec::new()).provider, "claude");
         fake.state.lock().unwrap().no_providers = true;
         let err = resolve_leader(
             &fake,
@@ -1923,7 +1941,7 @@ mod tests {
         let ws = s.workspace.clone();
         assert_ne!(ws, "wks_other");
         let (id, _) = fake
-            .run_and_wait(&s.spec("do it"), Duration::from_secs(1))
+            .run_and_wait(&s.spec("do it", Vec::new()), Duration::from_secs(1))
             .await
             .unwrap();
         let runs: Vec<RunSpec> = fake
@@ -1961,7 +1979,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                fake.run_and_wait(&s.spec("task"), Duration::from_secs(1))
+                fake.run_and_wait(&s.spec("task", Vec::new()), Duration::from_secs(1))
                     .await
                     .unwrap();
             }));
@@ -1990,6 +2008,7 @@ mod tests {
             cwd: PathBuf::from("/root/proj"),
             title: "proj leader".into(),
             labels: vec![ROLE_LABEL.into(), project_label("proj-1")],
+            env: leader_env("run-1", Some("t-abc:2")),
             provider: provider.into(),
             mode: mode.into(),
             thinking: thinking.into(),
@@ -2009,6 +2028,52 @@ mod tests {
         assert!(pair("--label", "waggledance.role=leader"));
         assert!(pair("--label", "waggledance.project=proj-1"));
         assert_eq!(&args[args.len() - 2..], &["--", "--rm -rf; $(x)"]);
+        assert!(pair("--env", "WAGGLEDANCE_ROLE=leader"));
+        assert!(pair("--env", "WAGGLEDANCE_RUN_ID=run-1"));
+        assert!(pair("--env", "WAGGLEDANCE_CORR=t-abc"));
+    }
+
+    #[test]
+    fn env_flags_sit_after_the_labels_and_before_the_provider_flags_and_dashdash() {
+        let args = run_args(&spec("claude", "default", "high", "--env X=y"));
+        let envs: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "--env")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(envs.len(), 3, "{args:?}");
+        let dashdash = args.iter().position(|a| a == "--").unwrap();
+        let last_label = args.iter().rposition(|a| a == "--label").unwrap();
+        let provider = args.iter().position(|a| a == "--provider").unwrap();
+        assert!(envs
+            .iter()
+            .all(|&i| i > last_label && i < provider && i + 1 < dashdash));
+        assert_eq!(&args[dashdash..], &["--", "--env X=y"]);
+    }
+
+    #[test]
+    fn leader_env_drops_the_request_suffix_and_omits_corr_without_a_request() {
+        assert_eq!(
+            leader_env("run-9", Some("t-abc:2")),
+            [
+                "WAGGLEDANCE_ROLE=leader",
+                "WAGGLEDANCE_RUN_ID=run-9",
+                "WAGGLEDANCE_CORR=t-abc"
+            ]
+        );
+        for none in [None, Some("")] {
+            let env = leader_env("run-9", none);
+            assert_eq!(env, ["WAGGLEDANCE_ROLE=leader", "WAGGLEDANCE_RUN_ID=run-9"]);
+        }
+        let args = run_args(&RunSpec {
+            env: leader_env("run-9", None),
+            ..spec("", "", "", "t")
+        });
+        assert!(
+            !args.iter().any(|a| a.starts_with("WAGGLEDANCE_CORR")),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -2817,7 +2882,7 @@ mod tests {
                 let s = resolve_leader(fake, &config, &settings, &project(&root), "run-1", false)
                     .await
                     .unwrap();
-                run_args(&s.spec("t"))
+                run_args(&s.spec("t", Vec::new()))
             }
         };
         let pair = |args: &[String], value: &str| {
