@@ -175,6 +175,7 @@ through `wd-bridge.py`.
 | `reply`, `redo` | queues a leader run for the task's project with `request_id = <corr>:<n>`, caller `openclaw:wd`, and the task text behind the same `wd_task` prefix plus `Reply from the user:` or `Redo requested:`; delivery sends it to the task's recorded leader while that leader is not archived |
 | `accept` | closes the task, then archives its leader with `paseo archive <leader_id>` only when no queued or working run belongs to that leader and no other open task shares it; otherwise it leaves the leader and says why |
 | `allow`, `deny` | runs `paseo permit allow|deny <leader_id> <req_id>`; without `req_id`, it takes the task's newest unanswered request; marks the request answered |
+| `dismiss` | moves every `blocked` run of the corr's family (`runs_for_corr`) to the terminal status `dismissed`; ledger only: allows, denies and sends nothing, and leaves any task and bee state alone; a corr with no blocked run refuses with `corr <corr> has no blocked run to dismiss`. It clears a stale ask no Paseo leader can answer (dismiss-runid-ask D1–D3; see [supervisor-board](supervisor-board.md)) |
 
 A corr with runs but no `tasks` row (a supervisor-session dispatch) is served through its
 runs (supervisor-board D8): `run_family_action` resolves the newest run whose request id is
