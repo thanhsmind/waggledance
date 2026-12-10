@@ -11,6 +11,7 @@ use waggledance_core::{Config, Engine, SqliteStore};
 const ASK_SUMMARY_CHARS: usize = 200;
 const ROLE_LABEL: &str = "waggledance.role";
 const RUN_LABEL: &str = "waggledance.run";
+const FLEET_PROJECT: &str = "waggledance";
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Board {
@@ -103,11 +104,19 @@ fn read(engine: &Engine, cwd: &Path, agent_id: Option<&str>) -> Result<Board> {
         },
         |corr| engine.project_for_corr(corr).ok().flatten(),
     );
+    let project_id = project_for_cwd(cwd, &roots);
+    let mut requests = build_requests(&open);
+    let mut asks = asks;
+    if project_id.as_deref() != Some(FLEET_PROJECT) {
+        let mine = |row: Option<&str>| row.is_some() && row == project_id.as_deref();
+        requests.retain(|r| mine(Some(&r.project_id)));
+        asks.retain(|a| mine(a.project_id.as_deref()));
+    }
     Ok(Board {
         role: if leader { "leader" } else { "supervisor" },
-        project_id: project_for_cwd(cwd, &roots),
+        project_id,
         run_id: if leader { run_id } else { None },
-        requests: build_requests(&open),
+        requests,
         asks,
     })
 }
