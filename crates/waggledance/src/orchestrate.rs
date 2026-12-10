@@ -615,6 +615,7 @@ pub enum RunStatus {
     /// that no longer exists. `await_run` never returns it either: it is
     /// the reaper's verdict about a pane's absence, not a wait's outcome.
     Lost,
+    Dismissed,
     Queued,
 }
 
@@ -626,6 +627,7 @@ impl RunStatus {
             RunStatus::Blocked => "blocked",
             RunStatus::Timeout => "timeout",
             RunStatus::Lost => "lost",
+            RunStatus::Dismissed => "dismissed",
             RunStatus::Queued => "queued",
         }
     }
@@ -654,6 +656,7 @@ impl RunStatus {
             RunStatus::Blocked,
             RunStatus::Timeout,
             RunStatus::Lost,
+            RunStatus::Dismissed,
         ]
         .into_iter()
         .find(|s| s.as_str() == status)

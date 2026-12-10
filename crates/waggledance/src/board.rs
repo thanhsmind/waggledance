@@ -267,11 +267,24 @@ fn build_asks(
                 ),
                 req_id: None,
                 sent_at: r.run.updated_at.clone(),
-                answer_with: format!("waggledance task {corr} allow"),
+                answer_with: format!(
+                    "waggledance task {corr} {}",
+                    if has_paseo_leader(&r.run.pane_id) {
+                        "allow"
+                    } else {
+                        "dismiss"
+                    }
+                ),
             }),
     );
     asks.sort_by(|a, b| a.sent_at.cmp(&b.sent_at));
     asks
+}
+
+fn has_paseo_leader(pane_id: &str) -> bool {
+    pane_id
+        .strip_prefix(crate::orchestrate::PASEO_PANE_PREFIX)
+        .is_some_and(|l| !l.is_empty() && l != "pending")
 }
 
 fn plain(board: &Board) -> String {
@@ -460,6 +473,18 @@ mod tests {
             asks[2].answer_with,
             "waggledance task c-1 reply --text \"<answer>\""
         );
+    }
+
+    #[test]
+    fn a_blocked_run_without_a_paseo_leader_hints_dismiss() {
+        let mut herdr = run("b7", "blocked", "herdr pane", "1");
+        herdr.pane_id = "wA:p3".into();
+        let mut pending = run("b8", "blocked", "not started", "2");
+        pending.pane_id = "paseo:pending".into();
+        let open = vec![record(herdr, None), record(pending, Some("c-8"))];
+        let asks = build_asks(&[], &[], &open, |_| None, |_| None);
+        assert_eq!(asks[0].answer_with, "waggledance task b7 dismiss");
+        assert_eq!(asks[1].answer_with, "waggledance task c-8 dismiss");
     }
 
     #[test]

@@ -387,13 +387,14 @@ fn task_schema() -> Value {
         "description": "Follow up on a task wd handed to a project's Paseo leader, by its corr. \
     `reply` and `redo` queue the user's words for that leader; `accept` closes the task and \
     archives its leader when nothing else uses it; `allow` and `deny` answer the leader's \
-    permission request `req_id` (the newest unanswered one when absent). Only ever pass the \
-    user's own allow or deny.",
+    permission request `req_id` (the newest unanswered one when absent); `dismiss` closes the \
+    corr's blocked runs on the ledger without allowing, denying or starting anything, the way \
+    to clear a stale ask with no Paseo leader. Only ever pass the user's own allow, deny or dismiss.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "corr": { "type": "string", "description": "The task's correlation id" },
-                "action": { "type": "string", "enum": ["reply", "redo", "accept", "allow", "deny"] },
+                "action": { "type": "string", "enum": ["reply", "redo", "accept", "allow", "deny", "dismiss"] },
                 "text": { "type": "string", "description": "The user's words — required for reply and redo" },
                 "req_id": { "type": "string", "description": "The permission request to answer — allow and deny only" }
             },
@@ -1887,10 +1888,11 @@ async fn task_action(
         "reply" => "Reply from the user:",
         "redo" => "Redo requested:",
         "accept" | "allow" | "deny" => "",
+        "dismiss" => return dismiss_blocked_runs(id, engine, corr),
         _ => {
             return tool_error(
                 id,
-                &format!("unknown action {action}: use reply, redo, accept, allow or deny"),
+                &format!("unknown action {action}: use reply, redo, accept, allow, deny or dismiss"),
             )
         }
     };
@@ -1998,6 +2000,43 @@ async fn task_action(
             .await
         }
     }
+}
+
+fn dismiss_blocked_runs(id: Option<Value>, engine: &Engine, corr: &str) -> Value {
+    let family = match engine.runs_for_corr(corr) {
+        Ok(family) => family,
+        Err(e) => return tool_error(id, &format!("run lookup failed: {e}")),
+    };
+    let blocked: Vec<String> = family
+        .iter()
+        .filter(|r| r.run.status == "blocked")
+        .map(|r| r.run.id.clone())
+        .collect();
+    if blocked.is_empty() {
+        return tool_error(id, &format!("corr {corr} has no blocked run to dismiss"));
+    }
+    let at = now_rfc3339();
+    for run in &blocked {
+        if let Err(e) = engine.update_run_status(
+            run,
+            orchestrate::RunStatus::Dismissed.as_str(),
+            &at,
+            None,
+            None,
+        ) {
+            return tool_error(id, &format!("run {run} was not dismissed: {e}"));
+        }
+    }
+    ok(
+        id,
+        json!({
+            "content": [{ "type": "text", "text": format!(
+                "corr {corr}: dismissed {}; nothing was allowed, denied or started",
+                blocked.join(", ")
+            ) }],
+            "structuredContent": { "corr": corr, "dismissed": blocked }
+        }),
+    )
 }
 
 fn stamp_answered(engine: &Engine, corr: &str, mut resp: Value) -> Value {
@@ -5320,6 +5359,48 @@ mod tests {
                 paseo::fake::Call::Permit("lead-5".into(), "req-bare".into(), true)
             ]
         );
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn dismiss_on_a_run_id_closes_its_blocked_run_and_touches_no_leader() {
+        let (engine, project, data_dir, fake) = bare_blocked_rig("task-runid-dismiss");
+        let mut herdr = seeded_run(&project.id, "run-herdr");
+        herdr.pane_id = "wA:p3".into();
+        herdr.status = "blocked".into();
+        engine
+            .insert_run_with_request(&herdr, None, None, None)
+            .unwrap();
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "run-herdr", "action": "dismiss" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        assert_eq!(
+            resp["result"]["structuredContent"]["dismissed"],
+            json!(["run-herdr"])
+        );
+        assert_eq!(engine.get_run("run-herdr").unwrap().unwrap().status, "dismissed");
+        assert_eq!(engine.get_run("run-bare").unwrap().unwrap().status, "blocked");
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        assert!(engine
+            .list_open_runs()
+            .unwrap()
+            .iter()
+            .all(|r| r.run.id != "run-herdr"));
+
+        let again = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "run-herdr", "action": "dismiss" }),
+        )
+        .await;
+        assert_eq!(again["result"]["isError"], true, "{again}");
+        assert!(text_of(&again).contains("no blocked run"), "{again}");
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 
