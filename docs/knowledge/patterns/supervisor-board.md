@@ -58,8 +58,13 @@ The JSON is `{role, project_id, run_id, requests, asks}`. Find the row fields in
 - **`project_id`**: `--cwd` (default the current dir) is canonicalized. A linked git
   worktree maps to its main root through the `gitdir:` line of its `.git` file; then the
   longest registered root holding the path wins. No match gives null (D4).
+- **Row scope** (board-project-scope D1-D3): only the board whose `project_id` is
+  `waggledance` lists every project's requests and asks; that is the fleet supervisor.
+  Any other registered project's board keeps only rows whose `project_id` is its own,
+  and drops an ask with a null `project_id`. A cwd that maps to no project gets no rows.
+  A session outside waggledance never sees another project's work.
 - **`requests`**: one row for each run whose status is `queued`, `working` or `blocked`,
-  across every project, newest first. Steer notes are left out. `corr` is the request id
+  in the board's row scope, newest first. Steer notes are left out. `corr` is the request id
   without `:<n>`, null when the run has none (D5).
 - **`asks`**: the kinds that wait on the human are `question` and `permission`; `result`,
   `progress`, `error`, `closed` and `board` mail are not asks (D6). Three sources:

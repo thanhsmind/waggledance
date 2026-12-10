@@ -11,6 +11,7 @@ use waggledance_core::{Config, Engine, SqliteStore};
 const ASK_SUMMARY_CHARS: usize = 200;
 const ROLE_LABEL: &str = "waggledance.role";
 const RUN_LABEL: &str = "waggledance.run";
+const FLEET_PROJECT: &str = "waggledance";
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Board {
@@ -103,11 +104,19 @@ fn read(engine: &Engine, cwd: &Path, agent_id: Option<&str>) -> Result<Board> {
         },
         |corr| engine.project_for_corr(corr).ok().flatten(),
     );
+    let project_id = project_for_cwd(cwd, &roots);
+    let mut requests = build_requests(&open);
+    let mut asks = asks;
+    if project_id.as_deref() != Some(FLEET_PROJECT) {
+        let mine = |row: Option<&str>| row.is_some() && row == project_id.as_deref();
+        requests.retain(|r| mine(Some(&r.project_id)));
+        asks.retain(|a| mine(a.project_id.as_deref()));
+    }
     Ok(Board {
         role: if leader { "leader" } else { "supervisor" },
-        project_id: project_for_cwd(cwd, &roots),
+        project_id,
         run_id: if leader { run_id } else { None },
-        requests: build_requests(&open),
+        requests,
         asks,
     })
 }
@@ -681,5 +690,69 @@ mod tests {
             resolve_role(Some("leader"), None, None, Some(&labels)),
             (true, Some("lab".into()))
         );
+    }
+
+    #[test]
+    fn only_the_waggledance_board_sees_other_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        let mut ids = Vec::new();
+        for name in ["waggledance", "beehive", "other"] {
+            let root = base.join(name);
+            std::fs::create_dir(&root).unwrap();
+            let project = engine.register(&root, Some(name)).unwrap();
+            let mut work = run(
+                &format!("r-{name}"),
+                "blocked",
+                "ship it",
+                "2026-12-10T01:00:00Z",
+            );
+            work.project_id = project.id.clone();
+            let corr = format!("c-{name}");
+            engine
+                .insert_run_with_request(&work, None, Some(&corr), Some("sess"))
+                .unwrap();
+            engine
+                .insert_inbox_message(
+                    "sess",
+                    &corr,
+                    &project.id,
+                    "question",
+                    "which db?",
+                    "2026-12-10T02:00:00Z",
+                )
+                .unwrap();
+            ids.push(project.id);
+        }
+        let projects_of = |board: &Board| {
+            let mut seen: Vec<String> = board
+                .requests
+                .iter()
+                .map(|r| r.project_id.clone())
+                .chain(board.asks.iter().map(|a| a.project_id.clone().unwrap_or_default()))
+                .collect();
+            seen.sort();
+            seen.dedup();
+            seen
+        };
+
+        let fleet = read(&engine, &base.join("waggledance"), None).unwrap();
+        assert_eq!(fleet.project_id.as_deref(), Some("waggledance"));
+        let mut all = ids.clone();
+        all.sort();
+        assert_eq!(projects_of(&fleet), all);
+
+        let scoped = read(&engine, &base.join("beehive"), None).unwrap();
+        assert_eq!(scoped.project_id.as_deref(), Some("beehive"));
+        assert_eq!(projects_of(&scoped), ["beehive"]);
+        assert_eq!(scoped.requests.len(), 1);
+        assert_eq!(scoped.asks.len(), 2);
+
+        let nowhere = tempfile::tempdir().unwrap();
+        let stray = read(&engine, nowhere.path(), None).unwrap();
+        assert_eq!(stray.project_id, None);
+        assert!(stray.requests.is_empty(), "{:?}", stray.requests);
+        assert!(stray.asks.is_empty(), "{:?}", stray.asks);
     }
 }
