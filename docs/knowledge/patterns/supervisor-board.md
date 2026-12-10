@@ -80,6 +80,16 @@ Each ask carries its `answer_with` line (D6): `waggledance task <corr> reply --t
 `--req-id <id>` when the request id is known. `deny` is the same line with `deny`. The
 supervisor relays the human's answer through that line; it never answers for the human.
 
+A `b-<run_id>` ask says `allow` only when its run's pane is a Paseo leader
+(`paseo:<id>`, not `pending`), because `allow` and `deny` answer through that leader.
+Any other blocked run (a herdr pane such as `wA:p3`, or a leader not yet started) says
+`waggledance task <corr> dismiss`. `dismiss` moves every `blocked` run of the corr's
+family to the terminal status `dismissed` on the ledger and does nothing else: no
+permission is allowed or denied, nothing is sent to a pane or leader, and any wd task
+and bee state stay as they are. A corr with no blocked run refuses `dismiss` by name.
+It is how the human clears a stale ask nobody can answer any more
+(dismiss-runid-ask D1–D3).
+
 A question is answered when its corr gets `reply`, `redo` or `accept` (D7): `waggledance
 task` stamps `answered_at` on every unanswered question row of that corr. `waggledance
 task` also serves a corr that has no task row, through its runs (D8; see

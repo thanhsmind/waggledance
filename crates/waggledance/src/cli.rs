@@ -192,7 +192,7 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<RunsAction>,
     },
-    #[command(about = "Answer a leader's task by corr: reply, redo, accept, allow or deny.")]
+    #[command(about = "Answer a leader's task by corr: reply, redo, accept, allow, deny or dismiss.")]
     Task {
         corr: String,
         #[arg(value_enum)]
@@ -354,6 +354,7 @@ pub enum TaskVerb {
     Accept,
     Allow,
     Deny,
+    Dismiss,
 }
 
 #[derive(Subcommand)]
