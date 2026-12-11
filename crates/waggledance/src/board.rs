@@ -4,14 +4,19 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use waggledance_core::config::registry_db_path;
 use waggledance_core::domain::{PermissionRequest, RunRecord, UnansweredQuestion};
+use waggledance_core::worktree_ledger::{self, RawWorktree, RunRef, Verdict, WorktreeRow};
 use waggledance_core::{Config, Engine, SqliteStore};
 
 const ASK_SUMMARY_CHARS: usize = 200;
 const ROLE_LABEL: &str = "waggledance.role";
 const RUN_LABEL: &str = "waggledance.run";
 const FLEET_PROJECT: &str = "waggledance";
+const WORKTREE_RUNS_KEPT: usize = 3;
+const WORKTREE_RUN_SCAN: usize = 200;
+const UNPROMOTED_BUDGET: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Board {
@@ -20,6 +25,20 @@ pub struct Board {
     run_id: Option<String>,
     requests: Vec<Request>,
     asks: Vec<Ask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unpromoted: Option<Vec<Unpromoted>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unpromoted_truncated: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Unpromoted {
+    project_id: String,
+    branch: Option<String>,
+    verdict: Verdict,
+    ahead: u32,
+    reason: String,
+    answer: String,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -112,13 +131,98 @@ fn read(engine: &Engine, cwd: &Path, agent_id: Option<&str>) -> Result<Board> {
         requests.retain(|r| mine(Some(&r.project_id)));
         asks.retain(|a| mine(a.project_id.as_deref()));
     }
+    let (unpromoted, unpromoted_truncated) = if leader {
+        (None, false)
+    } else {
+        let (rows, truncated) = fleet_unpromoted(engine, UNPROMOTED_BUDGET);
+        (Some(rows), truncated)
+    };
     Ok(Board {
         role: if leader { "leader" } else { "supervisor" },
         project_id,
         run_id: if leader { run_id } else { None },
         requests,
         asks,
+        unpromoted,
+        unpromoted_truncated,
     })
+}
+
+pub(crate) fn worktree_rows(
+    engine: &Engine,
+    project_id: &str,
+    root: &Path,
+) -> Result<Vec<WorktreeRow>, String> {
+    let owner = |raw: &RawWorktree| {
+        let feature = worktree_ledger::feature_of(raw.branch.as_deref());
+        let held = feature.as_deref().is_some_and(|f| {
+            engine
+                .list_live_runs_for_feature(project_id, f)
+                .is_ok_and(|runs| !runs.is_empty())
+        });
+        let runs = feature
+            .as_deref()
+            .map(|f| feature_runs(engine, project_id, f))
+            .unwrap_or_default();
+        (held || worktree_ledger::bee_session_live(&raw.path), runs)
+    };
+    worktree_ledger::ledger(root, &owner)
+}
+
+fn feature_runs(engine: &Engine, project_id: &str, feature: &str) -> Vec<RunRef> {
+    engine
+        .list_runs(project_id, WORKTREE_RUN_SCAN)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|run| {
+            engine
+                .run_feature(&run.id)
+                .ok()
+                .flatten()
+                .is_some_and(|f| f == feature)
+        })
+        .take(WORKTREE_RUNS_KEPT)
+        .map(|run| RunRef {
+            id: run.id,
+            status: run.status,
+        })
+        .collect()
+}
+
+fn fleet_unpromoted(engine: &Engine, budget: Duration) -> (Vec<Unpromoted>, bool) {
+    let started = Instant::now();
+    let mut out = Vec::new();
+    for project in engine.list_projects().unwrap_or_default() {
+        if started.elapsed() >= budget {
+            return (out, true);
+        }
+        let Ok(rows) = worktree_rows(engine, &project.id, &project.root_path) else {
+            continue;
+        };
+        for row in rows {
+            if !matches!(row.verdict, Verdict::Unpromoted | Verdict::Orphaned) {
+                continue;
+            }
+            let name = row.branch.clone().unwrap_or_else(|| {
+                row.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            out.push(Unpromoted {
+                answer: format!(
+                    "waggledance dispatch --project {} --leader --task \"merge or drop {name}: {}\"",
+                    project.id, row.reason
+                ),
+                project_id: project.id.clone(),
+                branch: row.branch,
+                verdict: row.verdict,
+                ahead: row.ahead,
+                reason: row.reason,
+            });
+        }
+    }
+    (out, false)
 }
 
 fn record_labels(home: &Path, id: &str) -> Option<Map<String, Value>> {
@@ -321,6 +425,25 @@ fn plain(board: &Board) -> String {
             "  {} {} {}\n    answer: {}\n",
             a.id, a.kind, a.summary, a.answer_with
         ));
+    }
+    if let Some(list) = &board.unpromoted {
+        let more = if board.unpromoted_truncated {
+            " (probe stopped at its deadline)"
+        } else {
+            ""
+        };
+        out.push_str(&format!("\nUnpromoted worktrees ({}){more}\n", list.len()));
+        for u in list {
+            out.push_str(&format!(
+                "  {} {} {:?} ahead {}: {}\n    answer: {}\n",
+                u.project_id,
+                u.branch.as_deref().unwrap_or("-"),
+                u.verdict,
+                u.ahead,
+                u.reason,
+                u.answer
+            ));
+        }
     }
     out
 }
@@ -636,6 +759,8 @@ mod tests {
                 |_| None,
                 |_| None,
             ),
+            unpromoted: None,
+            unpromoted_truncated: false,
         };
         let value = serde_json::to_value(&board).unwrap();
         let keys = |v: &Value| {
@@ -730,7 +855,12 @@ mod tests {
                 .requests
                 .iter()
                 .map(|r| r.project_id.clone())
-                .chain(board.asks.iter().map(|a| a.project_id.clone().unwrap_or_default()))
+                .chain(
+                    board
+                        .asks
+                        .iter()
+                        .map(|a| a.project_id.clone().unwrap_or_default()),
+                )
                 .collect();
             seen.sort();
             seen.dedup();
@@ -754,5 +884,102 @@ mod tests {
         assert_eq!(stray.project_id, None);
         assert!(stray.requests.is_empty(), "{:?}", stray.requests);
         assert!(stray.asks.is_empty(), "{:?}", stray.asks);
+    }
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    fn repo_with_unpromoted_branch() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap().join("main");
+        std::fs::create_dir(&root).unwrap();
+        sh(&root, &["init", "-q", "-b", "main"]);
+        sh(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let wt = root.parent().unwrap().join("feat");
+        sh(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt/feat",
+                wt.to_str().unwrap(),
+            ],
+        );
+        sh(&wt, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        (dir, root)
+    }
+
+    #[test]
+    fn the_supervisor_board_lists_unpromoted_worktrees_with_a_dispatch_answer() {
+        let (_dir, root) = repo_with_unpromoted_branch();
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        engine.register(&root, Some("demo")).unwrap();
+        let (list, truncated) = fleet_unpromoted(&engine, UNPROMOTED_BUDGET);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].verdict, Verdict::Unpromoted);
+        assert_eq!(list[0].ahead, 1);
+        let id = engine.list_projects().unwrap().remove(0).id;
+        assert!(list[0].answer.starts_with(&format!(
+            "waggledance dispatch --project {id} --leader --task \"merge or drop wt/feat: "
+        )));
+        assert!(!truncated);
+        let board = Board {
+            role: "supervisor",
+            project_id: None,
+            run_id: None,
+            requests: Vec::new(),
+            asks: Vec::new(),
+            unpromoted: Some(list),
+            unpromoted_truncated: false,
+        };
+        assert!(plain(&board).contains("Unpromoted worktrees (1)"));
+        let value = serde_json::to_value(&board).unwrap();
+        assert_eq!(value["unpromoted"][0]["verdict"], "unpromoted");
+        assert!(value.get("unpromoted_truncated").is_none());
+    }
+
+    #[test]
+    fn an_elapsed_budget_stops_the_probe_and_flags_truncation() {
+        let (_dir, root) = repo_with_unpromoted_branch();
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        engine.register(&root, Some("demo")).unwrap();
+        assert_eq!(
+            fleet_unpromoted(&engine, Duration::ZERO),
+            (Vec::new(), true)
+        );
+    }
+
+    #[test]
+    fn a_project_whose_git_probe_fails_is_skipped_on_the_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        engine.register(dir.path(), Some("plain")).unwrap();
+        assert_eq!(
+            fleet_unpromoted(&engine, Duration::from_secs(5)),
+            (Vec::new(), false)
+        );
+    }
+
+    #[test]
+    fn a_live_working_run_for_the_feature_makes_the_worktree_in_flight() {
+        let (_dir, root) = repo_with_unpromoted_branch();
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        engine.register(&root, Some("demo")).unwrap();
+        let mut held = run("r-live", "working", "t", "1");
+        held.project_id = "demo".into();
+        engine.insert_run(&held, Some("feat")).unwrap();
+        let rows = worktree_rows(&engine, "demo", &root).unwrap();
+        assert_eq!(rows[0].verdict, Verdict::InFlight);
+        assert_eq!(rows[0].runs[0].id, "r-live");
     }
 }

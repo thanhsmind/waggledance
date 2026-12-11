@@ -254,7 +254,14 @@ fn ask_state_schema() -> Value {
     every registered project; each rollup digest drops `sessions` and `recent_decisions` \
     and carries `session_count` instead, and cuts each attention `detail` to 200 characters; a \
     one-project answer keeps full attention detail and every field except `sessions`, which \
-    lists only the live sessions beside `session_count`, the count of all of them. Two fields describe the fleet rather than the store: \
+    lists only the live sessions beside `session_count`, the count of all of them. A one-project \
+    answer also carries `worktrees`, one row per linked git worktree of the project: {path, branch, \
+    feature, ahead, dirty, last_commit_at, verdict, runs, reason}, where `verdict` is `promoted` \
+    (already on main, residue), `in_flight` (a live run or bee session holds it), `unpromoted` \
+    (commits main lacks, no live owner) or `orphaned` (uncommitted changes, no live owner), or \
+    `worktrees_error` when git fails; the rollup carries `worktrees` as counts \
+    {unpromoted, orphaned, in_flight, prunable} only for a project that has any. Waggledance \
+    never changes a worktree.  Two fields describe the fleet rather than the store: \
     `herding` names the agent kinds this project offers — {default, agents, resolvable} \
     as LABELS, never the argv behind them, and a label listed in `agents` but absent \
     from `resolvable` is one that will not start today; `panes` is the project's own \
@@ -713,6 +720,10 @@ fn handle_ask_state(
             let mut digest = ask_state_digest(&p.id, snapshot);
             attach_panes(&mut digest, &p, &rollup, &fleet);
             attach_leaders(&mut digest, engine, &p, &rollup, &claims, &leaders);
+            match crate::board::worktree_rows(engine, &p.id, &p.root_path) {
+                Ok(rows) => digest["worktrees"] = json!(rows),
+                Err(e) => digest["worktrees_error"] = json!(e),
+            }
             keep_live_sessions(&mut digest);
             let text = if !snapshot.present {
                 format!("{}: no .bee/ directory (absent)", p.id)
@@ -777,6 +788,7 @@ fn handle_ask_state(
                     cut_attention_details(&mut digest, ATTENTION_DETAIL_CHARS);
                     attach_panes(&mut digest, p, rollup, &fleet);
                     attach_leaders(&mut digest, engine, p, rollup, &claims, &leaders);
+                    attach_worktree_counts(&mut digest, engine, p);
                     digest
                 })
                 .collect();
@@ -789,6 +801,34 @@ fn handle_ask_state(
                 }),
             )
         }
+    }
+}
+
+fn attach_worktree_counts(digest: &mut Value, engine: &Engine, p: &Project) {
+    use waggledance_core::worktree_ledger::Verdict;
+    match crate::board::worktree_rows(engine, &p.id, &p.root_path) {
+        Ok(rows) => {
+            let count = |v: Verdict| rows.iter().filter(|r| r.verdict == v).count();
+            let (unpromoted, orphaned, in_flight, prunable) = (
+                count(Verdict::Unpromoted),
+                count(Verdict::Orphaned),
+                count(Verdict::InFlight),
+                count(Verdict::Promoted),
+            );
+            if unpromoted + orphaned + in_flight + prunable == 0 {
+                return;
+            }
+            let mut counts = json!({
+                "unpromoted": unpromoted,
+                "orphaned": orphaned,
+                "in_flight": in_flight
+            });
+            if prunable > 0 {
+                counts["prunable"] = json!(prunable);
+            }
+            digest["worktrees"] = counts;
+        }
+        Err(e) => digest["worktrees_error"] = json!(e),
     }
 }
 

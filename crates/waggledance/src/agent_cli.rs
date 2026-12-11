@@ -345,6 +345,11 @@ fn summarize_rollup(structured: Value) -> Value {
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         row["leader_count"] = json!(leaders);
+        for key in ["worktrees", "worktrees_error"] {
+            if let Some(v) = p.get(key) {
+                row[key] = v.clone();
+            }
+        }
         row
     })
 }
@@ -353,6 +358,10 @@ fn summarize_digest(structured: Value) -> Value {
     let mut digest = structured.get("project").cloned().unwrap_or(structured);
     if let Some(map) = digest.as_object_mut() {
         map.remove("sessions");
+        if let Some(Value::Array(rows)) = map.get_mut("worktrees") {
+            let keys = ["branch", "verdict", "ahead", "reason"];
+            *rows = rows.iter().map(|r| pick(r, &keys)).collect();
+        }
         if let Some(decisions) = map
             .get_mut("recent_decisions")
             .and_then(Value::as_array_mut)
@@ -879,5 +888,54 @@ mod tests {
     fn top_level_help_names_search() {
         let help = Cli::command().render_help().to_string();
         assert!(help.contains("waggledance search"), "{help}");
+    }
+
+    fn git_in(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    #[test]
+    fn one_project_state_lists_worktree_rows_and_the_rollup_counts_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap().join("main");
+        std::fs::create_dir(&root).unwrap();
+        git_in(&root, &["init", "-q", "-b", "main"]);
+        git_in(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let wt = root.parent().unwrap().join("feat");
+        git_in(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt/feat",
+                wt.to_str().unwrap(),
+            ],
+        );
+        git_in(&wt, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let mut config = Config::default();
+        config.paseo.enabled = Some(false);
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), config);
+        engine.register(&root, Some("demo")).unwrap();
+        let id = engine.list_projects().unwrap().remove(0).id;
+        let one = exec(&engine, &["state", &id]).unwrap();
+        assert_eq!(one["worktrees"][0]["verdict"], json!("unpromoted"));
+        assert_eq!(one["worktrees"][0]["ahead"], json!(1));
+        assert!(one["worktrees"][0].get("path").is_none());
+        let full = exec(&engine, &["state", &id, "--full"]).unwrap();
+        assert!(full["project"]["worktrees"][0].get("path").is_some());
+        let rollup = exec(&engine, &["state"]).unwrap();
+        assert_eq!(
+            rollup["projects"][0]["worktrees"],
+            json!({ "unpromoted": 1, "orphaned": 0, "in_flight": 0 })
+        );
     }
 }
