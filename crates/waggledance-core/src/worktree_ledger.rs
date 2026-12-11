@@ -296,4 +296,176 @@ mod tests {
             "\"in_flight\""
         );
     }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    fn add_worktree(root: &Path, feature: &str) -> PathBuf {
+        let wt = root.parent().unwrap().join(feature);
+        let branch = format!("wt/{feature}");
+        git_ok(
+            root,
+            &["worktree", "add", "-q", "-b", &branch, wt.to_str().unwrap()],
+        );
+        wt
+    }
+
+    fn commit_file(dir: &Path, body: &str, msg: &str) {
+        std::fs::write(dir.join("f.txt"), body).unwrap();
+        git_ok(dir, &["commit", "-q", "-am", msg]);
+    }
+
+    fn write_live_session(worktree: &Path) {
+        let fmt = &time::format_description::well_known::Rfc3339;
+        let stamp = time::OffsetDateTime::now_utc().format(fmt).unwrap();
+        let dir = worktree.join(".bee/sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = serde_json::json!({
+            "id": "s1",
+            "started_at": stamp,
+            "last_heartbeat": stamp,
+            "workspace_id": "main",
+            "source": "startup",
+        });
+        std::fs::write(dir.join("s1.json"), record.to_string()).unwrap();
+    }
+
+    struct Fleet {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    fn fleet() -> Fleet {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap().join("main");
+        std::fs::create_dir(&root).unwrap();
+        git_ok(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("f.txt"), "base\n").unwrap();
+        git_ok(&root, &["add", "f.txt"]);
+        git_ok(&root, &["commit", "-q", "-m", "base"]);
+
+        let done = add_worktree(&root, "done");
+        commit_file(&done, "done\n", "done work");
+        git_ok(&root, &["merge", "-q", "--ff-only", "wt/done"]);
+
+        let ahead = add_worktree(&root, "ahead");
+        commit_file(&ahead, "ahead\n", "unmerged work");
+
+        let dirty = add_worktree(&root, "dirty");
+        std::fs::write(dirty.join("f.txt"), "edited\n").unwrap();
+
+        let held = add_worktree(&root, "held");
+        std::fs::write(held.join("f.txt"), "held edit\n").unwrap();
+        write_live_session(&held);
+
+        Fleet { _dir: dir, root }
+    }
+
+    fn run_ref(id: &str, status: &str) -> RunRef {
+        RunRef {
+            id: id.into(),
+            status: status.into(),
+        }
+    }
+
+    fn real_owner(raw: &RawWorktree) -> (bool, Vec<RunRef>) {
+        let runs = match feature_of(raw.branch.as_deref()).as_deref() {
+            Some("ahead") => vec![run_ref("run-lost", "lost"), run_ref("run-old", "done")],
+            Some("dirty") => vec![run_ref("run-done", "done"), run_ref("run-lost-old", "lost")],
+            _ => Vec::new(),
+        };
+        (bee_session_live(&raw.path), runs)
+    }
+
+    fn row<'a>(rows: &'a [WorktreeRow], feature: &str) -> &'a WorktreeRow {
+        rows.iter()
+            .find(|r| r.feature.as_deref() == Some(feature))
+            .unwrap_or_else(|| panic!("no row for {feature}: {rows:?}"))
+    }
+
+    #[test]
+    fn a_real_git_fleet_yields_each_of_the_four_verdicts() {
+        let fleet = fleet();
+        let rows = ledger(&fleet.root, &real_owner).unwrap();
+        assert_eq!(rows.len(), 4, "{rows:?}");
+
+        let done = row(&rows, "done");
+        assert_eq!(done.verdict, Verdict::Promoted);
+        assert_eq!((done.ahead, done.dirty), (0, false));
+        assert_eq!(done.branch.as_deref(), Some("wt/done"));
+        assert!(done.last_commit_at.is_some());
+
+        let ahead = row(&rows, "ahead");
+        assert_eq!(ahead.verdict, Verdict::Unpromoted);
+        assert_eq!((ahead.ahead, ahead.dirty), (1, false));
+
+        let dirty = row(&rows, "dirty");
+        assert_eq!(dirty.verdict, Verdict::Orphaned);
+        assert_eq!((dirty.ahead, dirty.dirty), (0, true));
+
+        let held = row(&rows, "held");
+        assert_eq!(held.verdict, Verdict::InFlight);
+        assert!(held.dirty);
+    }
+
+    #[test]
+    fn only_a_lost_newest_run_is_named_in_the_reason() {
+        let fleet = fleet();
+        let rows = ledger(&fleet.root, &real_owner).unwrap();
+        let ahead = row(&rows, "ahead");
+        assert!(ahead.reason.contains("run-lost"), "{}", ahead.reason);
+        assert_eq!(ahead.runs[0].id, "run-lost");
+        assert_eq!(ahead.runs.len(), 2);
+        let dirty = row(&rows, "dirty");
+        assert!(!dirty.reason.contains("run-lost-old"), "{}", dirty.reason);
+        assert!(!dirty.reason.contains("leader is gone"), "{}", dirty.reason);
+    }
+
+    #[test]
+    fn the_main_checkout_never_appears_in_the_ledger() {
+        let fleet = fleet();
+        let rows = ledger(&fleet.root, &|_| (false, Vec::new())).unwrap();
+        assert!(rows.iter().all(|r| r.path != fleet.root), "{rows:?}");
+        assert!(rows.iter().all(|r| r.branch.as_deref() != Some("main")));
+    }
+
+    #[test]
+    fn a_repo_without_linked_worktrees_has_an_empty_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        git_ok(&root, &["init", "-q", "-b", "main"]);
+        git_ok(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        assert_eq!(probe(&root).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_non_git_root_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(probe(dir.path()).is_err());
+        assert!(ledger(dir.path(), &|_| (false, Vec::new())).is_err());
+    }
+
+    #[test]
+    fn a_worktree_whose_directory_is_gone_is_skipped() {
+        let fleet = fleet();
+        std::fs::remove_dir_all(fleet.root.parent().unwrap().join("ahead")).unwrap();
+        let rows = ledger(&fleet.root, &|_| (false, Vec::new())).unwrap();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(rows.iter().all(|r| r.feature.as_deref() != Some("ahead")));
+    }
 }
