@@ -833,7 +833,11 @@ fn cap_delta(delta: &str, max: usize) -> (String, bool, usize) {
         .map(|(at, _)| at)
         .unwrap_or(0);
     let kept = &delta[start..];
-    let kept = kept.split_once('\n').map_or(kept, |(_, rest)| rest);
+    let kept = match kept.split_once('\n') {
+        _ if delta[..start].ends_with('\n') => kept,
+        Some((_, rest)) if !rest.is_empty() => rest,
+        _ => kept,
+    };
     (kept.to_string(), true, total)
 }
 
@@ -4043,6 +4047,288 @@ mod tests {
         assert_eq!((d.as_str(), cut), ("ghij", true));
         let (d, cut, n) = cap_delta("aaaa\nbbbb\ncccc", 0);
         assert_eq!((d.len(), cut, n), (14, false, 14));
+    }
+
+    fn run_rows(resp: &Value) -> Vec<Value> {
+        resp["result"]["structuredContent"]["runs"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn runs_default_answer_is_twenty_newest_rows_across_both_projects() {
+        let (engine, pa, pb) = two_project_engine("mob2-runs-default");
+        for i in 0..25 {
+            let project = if i % 3 == 0 { &pb.id } else { &pa.id };
+            let mut r = seeded_run(project, &format!("r{i:02}"));
+            r.updated_at = format!("2026-02-01T00:{:02}:00Z", (i * 7) % 25);
+            engine.insert_run(&r, None).unwrap();
+        }
+
+        let resp = call_tool(&engine, "waggledance_runs", json!({}));
+        let sc = &resp["result"]["structuredContent"];
+        let rows = run_rows(&resp);
+        assert_eq!(rows.len(), 20, "{resp}");
+        assert_eq!(sc["total"], 25);
+        assert_eq!(sc["truncated"], true);
+        let stamps: Vec<&str> = rows
+            .iter()
+            .map(|r| r["updated_at"].as_str().unwrap())
+            .collect();
+        let mut sorted = stamps.clone();
+        sorted.sort_by(|a, b| b.cmp(a));
+        assert_eq!(stamps, sorted);
+        assert_eq!(stamps[0], "2026-02-01T00:24:00Z");
+        assert_eq!(stamps[19], "2026-02-01T00:05:00Z");
+        for pid in [&pa.id, &pb.id] {
+            assert!(rows.iter().any(|r| r["project_id"] == **pid), "{pid}");
+        }
+
+        std::fs::remove_dir_all(&pa.root_path).ok();
+        std::fs::remove_dir_all(&pb.root_path).ok();
+    }
+
+    #[test]
+    fn runs_limit_and_status_narrow_rows_and_total_counts_only_matches() {
+        let (engine, pa, pb) = two_project_engine("mob2-runs-status");
+        for i in 0..10 {
+            let project = if i % 2 == 0 { &pa.id } else { &pb.id };
+            let mut r = seeded_run(project, &format!("r{i}"));
+            r.status = if i < 7 { "done" } else { "working" }.to_string();
+            r.updated_at = format!("2026-02-01T00:00:{i:02}Z");
+            engine.insert_run(&r, None).unwrap();
+        }
+
+        let resp = call_tool(
+            &engine,
+            "waggledance_runs",
+            json!({ "limit": 3, "status": "done" }),
+        );
+        let sc = &resp["result"]["structuredContent"];
+        let rows = run_rows(&resp);
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["r6", "r5", "r4"], "{resp}");
+        assert!(rows.iter().all(|r| r["status"] == "done"));
+        assert_eq!(sc["total"], 7);
+        assert_eq!(sc["truncated"], true);
+
+        let working = call_tool(&engine, "waggledance_runs", json!({ "status": "working" }));
+        assert_eq!(run_rows(&working).len(), 3);
+        assert_eq!(working["result"]["structuredContent"]["total"], 3);
+        assert_eq!(working["result"]["structuredContent"]["truncated"], false);
+
+        std::fs::remove_dir_all(&pa.root_path).ok();
+        std::fs::remove_dir_all(&pb.root_path).ok();
+    }
+
+    #[test]
+    fn runs_limit_above_five_hundred_clamps_to_five_hundred() {
+        let (engine, pa, pb) = two_project_engine("mob2-runs-clamp");
+        for i in 0..520 {
+            let project = if i % 2 == 0 { &pa.id } else { &pb.id };
+            engine
+                .insert_run(&seeded_run(project, &format!("r{i:03}")), None)
+                .unwrap();
+        }
+
+        let resp = call_tool(&engine, "waggledance_runs", json!({ "limit": 100000 }));
+        let sc = &resp["result"]["structuredContent"];
+        assert_eq!(run_rows(&resp).len(), 500, "{}", sc["total"]);
+        assert_eq!(sc["total"], 520);
+        assert_eq!(sc["truncated"], true);
+
+        std::fs::remove_dir_all(&pa.root_path).ok();
+        std::fs::remove_dir_all(&pb.root_path).ok();
+    }
+
+    #[test]
+    fn runs_by_run_id_still_returns_the_full_task() {
+        let (engine, pa, pb) = two_project_engine("mob2-runs-id");
+        let mut r = seeded_run(&pa.id, "r-full");
+        r.task = format!("headline\n{}", "body ".repeat(200));
+        engine.insert_run(&r, None).unwrap();
+        for i in 0..25 {
+            engine
+                .insert_run(&seeded_run(&pb.id, &format!("other-{i}")), None)
+                .unwrap();
+        }
+
+        let resp = call_tool(
+            &engine,
+            "waggledance_runs",
+            json!({ "run_id": "r-full", "limit": 1, "status": "nope" }),
+        );
+        let rows = run_rows(&resp);
+        assert_eq!(rows.len(), 1, "{resp}");
+        assert_eq!(rows[0]["task"], json!(r.task));
+        assert_eq!(rows[0]["task_summary"], "headline");
+        assert_eq!(resp["result"]["structuredContent"]["truncated"], false);
+
+        std::fs::remove_dir_all(&pa.root_path).ok();
+        std::fs::remove_dir_all(&pb.root_path).ok();
+    }
+
+    fn session_file(heartbeat: &str, id: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","started_at":"{heartbeat}","last_heartbeat":"{heartbeat}","transcript_path":"/tmp/{id}.jsonl","workspace_id":"main","source":"startup"}}"#
+        )
+    }
+
+    #[test]
+    fn one_project_ask_state_lists_only_live_sessions_and_counts_all() {
+        let (engine, pa, pb) = two_project_engine("mob2-ask-sessions");
+        let now = time::OffsetDateTime::now_utc();
+        let fmt = &time::format_description::well_known::Rfc3339;
+        let recent = (now - time::Duration::minutes(2)).format(fmt).unwrap();
+        let old = (now - time::Duration::hours(3)).format(fmt).unwrap();
+        write(&pa.root_path, ".bee/state.json", r#"{"feature": "f"}"#);
+        write(
+            &pa.root_path,
+            ".bee/sessions/live-1.json",
+            &session_file(&recent, "live-1"),
+        );
+        write(
+            &pa.root_path,
+            ".bee/sessions/dead-1.json",
+            &session_file(&old, "dead-1"),
+        );
+        write(
+            &pa.root_path,
+            ".bee/sessions/dead-2.json",
+            &session_file(&old, "dead-2"),
+        );
+
+        let resp = call_tool(
+            &engine,
+            "waggledance_ask_state",
+            json!({ "project": pa.id }),
+        );
+        let one = &resp["result"]["structuredContent"]["project"];
+        let sessions = one["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1, "{one}");
+        assert_eq!(sessions[0]["id"], "live-1");
+        assert_eq!(sessions[0]["live"], true);
+        assert_eq!(one["session_count"], 3);
+
+        std::fs::remove_dir_all(&pa.root_path).ok();
+        std::fs::remove_dir_all(&pb.root_path).ok();
+    }
+
+    #[test]
+    fn rollup_cuts_long_attention_detail_at_a_multibyte_char_and_one_project_keeps_it() {
+        let (engine, pa, pb) = two_project_engine("mob2-ask-detail");
+        let written = "2026-02-01T00:00:00Z";
+        let note = format!("{}{}", "a".repeat(169), "é".repeat(60));
+        write(&pa.root_path, ".bee/state.json", r#"{"feature": "f"}"#);
+        write(
+            &pa.root_path,
+            ".bee/HANDOFF.json",
+            &json!({ "written_at": written, "next_action": note, "kind": "pause" }).to_string(),
+        );
+
+        let one = call_tool(
+            &engine,
+            "waggledance_ask_state",
+            json!({ "project": pa.id }),
+        );
+        let one = &one["result"]["structuredContent"]["project"];
+        let full = one["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|a| {
+                a["detail"]
+                    .as_str()
+                    .filter(|d| d.ends_with('é'))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| panic!("no handoff attention: {one}"));
+        assert!(full.chars().count() > 200, "{full}");
+        assert_eq!(full.chars().nth(199), Some('é'));
+        assert!(!full.ends_with('…'));
+
+        let rollup = call_tool(&engine, "waggledance_ask_state", json!({}));
+        let entry = rollup["result"]["structuredContent"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["project_id"] == pa.id)
+            .unwrap()
+            .clone();
+        let cut = entry["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|a| {
+                a["detail"]
+                    .as_str()
+                    .filter(|d| d.starts_with("Written"))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| panic!("no handoff attention: {entry}"));
+        let expected: String = full.chars().take(200).chain(['…']).collect();
+        assert_eq!(cut, expected);
+        assert_eq!(cut.chars().count(), 201);
+
+        std::fs::remove_dir_all(&pa.root_path).ok();
+        std::fs::remove_dir_all(&pb.root_path).ok();
+    }
+
+    #[test]
+    fn cap_delta_under_the_cap_is_unchanged() {
+        assert_eq!(
+            cap_delta("one\ntwo\n", 8),
+            ("one\ntwo\n".to_string(), false, 8)
+        );
+        assert_eq!(cap_delta("", 8), (String::new(), false, 0));
+    }
+
+    #[test]
+    fn cap_delta_over_the_cap_starts_at_a_line_start_and_keeps_the_tail() {
+        let delta = "first line\nsecond line\nthird line\nlast";
+        let (kept, cut, n) = cap_delta(delta, 20);
+        assert!(cut);
+        assert_eq!(n, delta.chars().count());
+        assert!(delta.ends_with(&kept), "{kept:?}");
+        let at = delta.len() - kept.len();
+        assert_eq!(&delta[at - 1..at], "\n", "{kept:?}");
+        assert!(kept.chars().count() <= 20);
+        assert_eq!(kept, "third line\nlast");
+    }
+
+    #[test]
+    fn cap_delta_keeps_the_first_line_when_the_cut_lands_on_a_line_start() {
+        let (kept, cut, _) = cap_delta("aaaa\nbbbb\ncccc", 9);
+        assert_eq!((kept.as_str(), cut), ("bbbb\ncccc", true));
+    }
+
+    #[test]
+    fn cap_delta_never_empties_when_the_last_line_outruns_the_cap() {
+        let delta = "short\nthis last line is far longer than the cap\n";
+        let (kept, cut, _) = cap_delta(delta, 10);
+        assert!(cut);
+        assert!(!kept.is_empty());
+        assert!(delta.ends_with(&kept), "{kept:?}");
+        assert!(kept.chars().count() <= 10);
+    }
+
+    #[test]
+    fn cap_delta_zero_means_no_cap() {
+        let delta = "x".repeat(20_000);
+        let (kept, cut, n) = cap_delta(&delta, 0);
+        assert_eq!((kept.len(), cut, n), (20_000, false, 20_000));
+    }
+
+    #[test]
+    fn cap_delta_is_multibyte_safe() {
+        let delta = "ééé\nààà\nùùù";
+        let (kept, cut, n) = cap_delta(delta, 5);
+        assert_eq!((kept.as_str(), cut, n), ("ùùù", true, 11));
+        let (kept, cut, _) = cap_delta("ééééééé", 3);
+        assert_eq!((kept.as_str(), cut), ("ééé", true));
+        let (kept, _, _) = cap_delta("ab\nééééé\n", 7);
+        assert_eq!(kept, "ééééé\n");
     }
 
     /// D6 / dbn-4: in MCP stdio process, Orchestration opens its own NotifyStore
