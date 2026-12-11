@@ -1762,7 +1762,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "waggledance"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "waggledance-core"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "dirs",
  "libc",
@@ -2081,7 +2081,7 @@ checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
 
 [[package]]
 name = "xtask"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "anyhow",
  "serde_json",
