@@ -1,0 +1,8 @@
+$ target/fast/waggledance version
+waggledance 0.5.8
+source 7b73d0e9dceee5e008e026329fe478477e72c78bf69a4afb80597a1eecacbc5d
+$ cargo xtask release-check
+release-check: 0.5.8 — shipped surface (69 files) matches
+$ mcp initialize (disposable HOME)
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"waggledance","version":"0.5.8"}}}
+
