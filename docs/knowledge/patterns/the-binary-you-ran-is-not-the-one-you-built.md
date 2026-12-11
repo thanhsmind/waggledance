@@ -7,7 +7,7 @@ bee:
   id: the-binary-you-ran-is-not-the-one-you-built
   lifecycle: active
   areas: [orchestration, web-interface]
-  sources: [docs/history/board-visibility/proof.md, docs/history/dispatch-submit-and-reclaim/proof.md, docs/history/board-visibility/promote-proposals.md]
+  sources: [docs/history/board-visibility/proof.md, docs/history/dispatch-submit-and-reclaim/proof.md, docs/history/board-visibility/promote-proposals.md, docs/history/fleet-run-hygiene/CONTEXT.md]
   polarity: pitfall
   critical: true
   signature: the binary you ran is not the one you built
@@ -158,6 +158,16 @@ Any of these, and the artifact is unverified:
   moved an existing button literal instead of adding a new one. Caught only by
   closing the loop on behaviour: the restarted daemon's `/?tab=terminals` still
   omitted the create box that the new code always renders.
+
+## A content check the binary carries
+
+`waggledance version` prints a `source` line after the version: a sha256 of the shipped
+source files, taken from the working tree when the binary was built. Two builds that both
+say the same version differ on that line when their code differs, so it is the content
+check for a waggledance binary that the version string cannot be. `unknown` means the
+build could not hash its sources, and then the line proves nothing. How the hash is
+formed and how it relates to the release check is in
+[release-fingerprint](release-fingerprint.md).
 
 ## Related
 
