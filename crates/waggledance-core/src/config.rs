@@ -21,6 +21,7 @@ pub struct Config {
     pub worktree_sweep: WorktreeSweepConfig,
     pub intake: IntakeConfig,
     pub upkeep: Option<UpkeepConfig>,
+    pub fleet: FleetConfig,
     #[serde(default)]
     pub reply_routes: Vec<ReplyRouteConfig>,
 }
@@ -154,6 +155,74 @@ impl Default for UpkeepConfig {
             daily_utc_offset: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FleetConfig {
+    pub workload_tier: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkloadTier {
+    #[default]
+    Aggressive,
+    Standard,
+    Conservative,
+}
+
+pub const WORKLOAD_TIER_ENV: &str = "WAGGLEDANCE_WORKLOAD_TIER";
+
+impl WorkloadTier {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "aggressive" => Some(Self::Aggressive),
+            "standard" => Some(Self::Standard),
+            "conservative" => Some(Self::Conservative),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Aggressive => "aggressive",
+            Self::Standard => "standard",
+            Self::Conservative => "conservative",
+        }
+    }
+
+    pub fn per_pass_cap(self) -> Option<usize> {
+        match self {
+            Self::Aggressive => None,
+            Self::Standard => Some(3),
+            Self::Conservative => Some(1),
+        }
+    }
+
+    pub fn skips_busy_project(self) -> bool {
+        !matches!(self, Self::Aggressive)
+    }
+}
+
+pub fn fleet_tier(env: Option<&str>, config: &Config) -> (WorkloadTier, &'static str, Vec<String>) {
+    let mut warnings = Vec::new();
+    let candidates = [
+        (env, "env", "WAGGLEDANCE_WORKLOAD_TIER"),
+        (
+            config.fleet.workload_tier.as_deref(),
+            "config",
+            "[fleet] workload_tier",
+        ),
+    ];
+    for (value, source, label) in candidates {
+        let Some(value) = value else { continue };
+        match WorkloadTier::parse(value) {
+            Some(tier) => return (tier, source, warnings),
+            None => warnings.push(format!("{label}: unknown workload tier `{value}` ignored")),
+        }
+    }
+    (WorkloadTier::default(), "default", warnings)
 }
 
 impl PaseoConfig {
@@ -746,6 +815,80 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fleet_config(tier: Option<&str>) -> Config {
+        Config {
+            fleet: FleetConfig {
+                workload_tier: tier.map(String::from),
+            },
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn workload_tier_caps_and_busy_rules() {
+        assert_eq!(WorkloadTier::default(), WorkloadTier::Aggressive);
+        assert_eq!(WorkloadTier::Aggressive.per_pass_cap(), None);
+        assert_eq!(WorkloadTier::Standard.per_pass_cap(), Some(3));
+        assert_eq!(WorkloadTier::Conservative.per_pass_cap(), Some(1));
+        assert!(!WorkloadTier::Aggressive.skips_busy_project());
+        assert!(WorkloadTier::Standard.skips_busy_project());
+        assert!(WorkloadTier::Conservative.skips_busy_project());
+    }
+
+    #[test]
+    fn fleet_tier_prefers_env_then_config_then_default() {
+        let cfg = fleet_config(Some("standard"));
+        assert_eq!(
+            fleet_tier(Some("conservative"), &cfg),
+            (WorkloadTier::Conservative, "env", vec![])
+        );
+        assert_eq!(
+            fleet_tier(None, &cfg),
+            (WorkloadTier::Standard, "config", vec![])
+        );
+        assert_eq!(
+            fleet_tier(None, &fleet_config(None)),
+            (WorkloadTier::Aggressive, "default", vec![])
+        );
+    }
+
+    #[test]
+    fn fleet_tier_warns_on_an_unknown_value_and_falls_through() {
+        let (tier, source, warnings) = fleet_tier(Some("turbo"), &fleet_config(Some("standard")));
+        assert_eq!((tier, source), (WorkloadTier::Standard, "config"));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("`turbo`"), "{warnings:?}");
+        let (tier, source, warnings) = fleet_tier(None, &fleet_config(Some("nope")));
+        assert_eq!((tier, source), (WorkloadTier::Aggressive, "default"));
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn fleet_tier_reports_both_unknown_values_before_the_default() {
+        let (tier, source, warnings) = fleet_tier(Some("turbo"), &fleet_config(Some("nope")));
+        assert_eq!((tier, source), (WorkloadTier::Aggressive, "default"));
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("WAGGLEDANCE_WORKLOAD_TIER"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[1].starts_with("[fleet] workload_tier"),
+            "{warnings:?}"
+        );
+        let (tier, source, warnings) = fleet_tier(Some("standard"), &fleet_config(Some("nope")));
+        assert_eq!(
+            (tier, source, warnings),
+            (WorkloadTier::Standard, "env", vec![])
+        );
+    }
+
+    #[test]
+    fn fleet_table_parses_from_toml() {
+        let cfg: Config = toml::from_str("[fleet]\nworkload_tier = \"conservative\"\n").unwrap();
+        assert_eq!(cfg.fleet.workload_tier.as_deref(), Some("conservative"));
+    }
 
     #[test]
     fn corrupt_config_falls_back_to_default() {

@@ -8,7 +8,7 @@ bee:
   lifecycle: active
   areas: [orchestration]
   anchors: [crates/waggledance/src/board.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance-core/src/repository.rs]
-  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/supervisor-board/plan.md]
+  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/supervisor-board/plan.md, docs/history/fleet-run-hygiene/CONTEXT.md]
   polarity: practice
   signature: a session asks if it is a leader or a supervisor
 ---
@@ -77,6 +77,16 @@ The JSON is `{role, project_id, run_id, requests, asks}`. Find the row fields in
      also a blocked run whose permission row was already answered or closed. A blocked run whose corr
      has an open permission row shows once, as that row. A question and a permission of
      one corr each show, and so does each blocked run of one family.
+
+## The unpromoted list
+
+On a supervisor session the JSON also carries `unpromoted` and `unpromoted_truncated`; a
+leader's board leaves both out. `unpromoted` lists the fleet's worktrees whose verdict is
+`unpromoted` or `orphaned`, each with the `waggledance dispatch` line that hands it to
+that project's leader. The probe runs under its own deadline inside the 3 s hook budget,
+and `unpromoted_truncated` true means the list is incomplete, not that the fleet is clean.
+The verdicts and what they never do are in
+[fleet-worktree-ledger](fleet-worktree-ledger.md).
 
 ## Answering an ask
 
