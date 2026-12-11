@@ -221,11 +221,14 @@ fn build(command: &Command) -> Result<Call> {
         }
         Command::Runs {
             project,
+            status,
             out,
             action,
         } => {
             let mut args = json!({});
             put(&mut args, "project", project.as_ref().map(|p| json!(p)));
+            put(&mut args, "status", status.as_ref().map(|v| json!(v)));
+            put(&mut args, "limit", out.limit.map(|n| json!(n)));
             let shape = match action {
                 Some(RunsAction::Show { run_id }) => {
                     args["run_id"] = json!(run_id);
@@ -676,6 +679,44 @@ mod tests {
             keys.sort();
             assert_eq!(keys, ["id", "status"]);
         }
+    }
+
+    #[test]
+    fn runs_limit_above_the_default_returns_more_than_twenty() {
+        let (engine, _dirs) = engine_with_runs(25);
+        let default = exec(&engine, &["runs"]).unwrap();
+        assert_eq!(default["runs"].as_array().unwrap().len(), 20);
+        let out = exec(&engine, &["runs", "--limit", "30"]).unwrap();
+        assert_eq!(out["runs"].as_array().unwrap().len(), 25);
+    }
+
+    #[test]
+    fn runs_status_flag_forwards_the_filter() {
+        let call = build(&parse(&["runs", "--status", "done", "--limit", "5"])).unwrap();
+        assert_eq!(call.args, json!({ "status": "done", "limit": 5 }));
+
+        let (engine, _dirs) = engine_with_runs(0);
+        let project = engine.list_projects().unwrap().remove(0).id;
+        let now = waggledance_core::engine::now_rfc3339();
+        for (i, status) in ["done", "working", "done"].into_iter().enumerate() {
+            let run = Run {
+                id: format!("s-{i}"),
+                project_id: project.clone(),
+                pane_id: "w1:p1".to_string(),
+                preset_label: None,
+                task: "t".to_string(),
+                baseline: String::new(),
+                marker: "HERDR_DONE_x".to_string(),
+                status: status.to_string(),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            };
+            engine.insert_run(&run, None).unwrap();
+        }
+        let out = exec(&engine, &["runs", "--status", "done"]).unwrap();
+        let rows = out["runs"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{out}");
+        assert!(rows.iter().all(|r| r["status"] == "done"), "{out}");
     }
 
     #[test]

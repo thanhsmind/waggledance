@@ -51,10 +51,13 @@ Read when: you wonder why `waggledance search` answers again after the viewer wa
 
 ## Trimmed MCP payloads
 
-Read when: a caller reads `task` from `waggledance_runs` and finds `task_summary`, or reads `sessions` from the all-projects `waggledance_ask_state` and finds `session_count`.
+Read when: a caller reads `task` from `waggledance_runs` and finds `task_summary`, finds only 20 runs, reads `sessions` and finds only live ones or `session_count`, finds a rollup attention `detail` ending in `…`, or finds an await `delta` cut with `delta_truncated`.
 
-- `waggledance_runs` rows carry `task_summary`; the full `task` comes only from the `run_id` argument. `waggledance_ask_state` without `project` drops `sessions` and `recent_decisions` per project and adds `session_count`; with `project` the answer is unchanged (agent-cli D4, `mcp.rs`).
-- Why: on 2026-11-11 the rollup measured 324,669 bytes and the run list 587,737, mostly session lists and task text no caller needed to choose a next step.
+- `waggledance_runs` rows carry `task_summary`; the full `task` comes only from the `run_id` argument. `waggledance_ask_state` without `project` drops `sessions` and `recent_decisions` per project and adds `session_count` (agent-cli D4, `mcp.rs`).
+- `waggledance_runs` answers the newest 20 rows by `updated_at` across the listed projects; `limit` (max 500) and `status` narrow it, and `total` and `truncated` say what was left out (mcp-output-budget D1). The CLI forwards `--limit` and `--status`. Each project is read at most 500 rows deep before the `status` filter and `total`, so a project past 500 runs undercounts both; on 2026-12-11 the largest held 233.
+- One-project `waggledance_ask_state` lists only live `sessions` beside `session_count`; every other field stays whole (D2). The rollup cuts each attention `detail` to 200 characters with `…` (D3).
+- `waggledance_await` keeps the last 8,000 characters of `delta`, starting at a line start, with `delta_truncated` and `delta_chars`; `max_delta_chars` sets the cap, 0 lifts it (D4). A cut that already lands on a line start keeps that line, and a last line longer than the cap falls back to the raw character tail rather than an empty `delta` (mob-2 found both).
+- Why: on 2026-11-11 the rollup measured 324,669 bytes and the run list 587,737, mostly session lists and task text no caller needed to choose a next step. On 2026-12-11 the run list was still 405,830 bytes (955 rows) and one project's state 200,889 bytes (1,860 sessions, 3 live); see `docs/history/mcp-output-budget/CONTEXT.md`.
 - Rejected: trimming only in the CLI left MCP callers paying the full cost; a separate `wg` binary duplicated install and logic. `wg` stays a user-made symlink because the name collides with WireGuard (D5).
 
 ## Intake ledger

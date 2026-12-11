@@ -187,12 +187,16 @@ pub enum Command {
     Runs {
         #[arg(long, help = "Only this project's runs")]
         project: Option<String>,
+        #[arg(long, help = "Only runs with exactly this status")]
+        status: Option<String>,
         #[command(flatten)]
         out: OutputArgs,
         #[command(subcommand)]
         action: Option<RunsAction>,
     },
-    #[command(about = "Answer a leader's task by corr: reply, redo, accept, allow, deny or dismiss.")]
+    #[command(
+        about = "Answer a leader's task by corr: reply, redo, accept, allow, deny or dismiss."
+    )]
     Task {
         corr: String,
         #[arg(value_enum)]
