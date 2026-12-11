@@ -724,6 +724,13 @@ fn handle_ask_state(
                 Ok(rows) => digest["worktrees"] = json!(rows),
                 Err(e) => digest["worktrees_error"] = json!(e),
             }
+            let (fleet, _) = fleet_workload_tier(engine);
+            let (settings, _) = waggledance_core::project_settings::load(&p.root_path);
+            digest["workload_tier"] = json!(waggledance_core::project_settings::project_tier(
+                &settings, fleet
+            )
+            .0
+            .name());
             keep_live_sessions(&mut digest);
             let text = if !snapshot.present {
                 format!("{}: no .bee/ directory (absent)", p.id)
@@ -797,11 +804,20 @@ fn handle_ask_state(
                 id,
                 json!({
                     "content": [{ "type": "text", "text": text }],
-                    "structuredContent": { "projects": digests }
+                    "structuredContent": {
+                        "projects": digests,
+                        "workload_tier": fleet_workload_tier(engine).1
+                    }
                 }),
             )
         }
     }
+}
+
+fn fleet_workload_tier(engine: &Engine) -> (waggledance_core::config::WorkloadTier, Value) {
+    let env = std::env::var(waggledance_core::config::WORKLOAD_TIER_ENV).ok();
+    let (tier, source, _) = waggledance_core::config::fleet_tier(env.as_deref(), &engine.config);
+    (tier, json!({ "tier": tier.name(), "source": source }))
 }
 
 fn attach_worktree_counts(digest: &mut Value, engine: &Engine, p: &Project) {

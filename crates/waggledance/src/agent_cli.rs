@@ -328,7 +328,8 @@ fn summarize_projects(structured: Value) -> Value {
 }
 
 fn summarize_rollup(structured: Value) -> Value {
-    map_rows(structured, "projects", |p| {
+    let tier = structured.get("workload_tier").cloned();
+    let mut out = map_rows(structured, "projects", |p| {
         let mut row = pick(
             p,
             &[
@@ -351,7 +352,11 @@ fn summarize_rollup(structured: Value) -> Value {
             }
         }
         row
-    })
+    });
+    if let Some(tier) = tier {
+        out["workload_tier"] = tier;
+    }
+    out
 }
 
 fn summarize_digest(structured: Value) -> Value {
@@ -933,6 +938,11 @@ mod tests {
         let full = exec(&engine, &["state", &id, "--full"]).unwrap();
         assert!(full["project"]["worktrees"][0].get("path").is_some());
         let rollup = exec(&engine, &["state"]).unwrap();
+        assert_eq!(
+            rollup["workload_tier"],
+            json!({ "tier": "aggressive", "source": "default" })
+        );
+        assert_eq!(one["workload_tier"], json!("aggressive"));
         assert_eq!(
             rollup["projects"][0]["worktrees"],
             json!({ "unpromoted": 1, "orphaned": 0, "in_flight": 0 })

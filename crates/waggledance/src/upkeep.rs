@@ -1,5 +1,6 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, Time, UtcOffset};
 use tokio::time::{interval_at, MissedTickBehavior};
-use waggledance_core::config::UpkeepConfig;
+use waggledance_core::config::{fleet_tier, UpkeepConfig, WorkloadTier, WORKLOAD_TIER_ENV};
 use waggledance_core::domain::{Project, UpkeepDispatch, UpkeepTick};
 use waggledance_core::process::{run_with_deadline, RunError, RunOutput};
 use waggledance_core::worktree_sweep::{git, git_failure, is_upkeep_path, touched_paths};
@@ -23,6 +24,7 @@ const DUE_EXIT: i32 = 10;
 const REASON_CHARS: usize = 200;
 const DAILY_WINDOW_HOURS: i64 = 24;
 const NAMED_PATHS: usize = 5;
+const WORKING_RUN_SCAN: usize = 200;
 const DAILY_KINDS: [&str; 2] = ["knowledge", "verify"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueItem {
@@ -46,6 +48,7 @@ pub enum KindOutcome {
     Running { run_id: String },
     Failed { detail: String },
     WouldDispatch { request_id: String },
+    Deferred { reason: String },
     InvalidKind,
 }
 
@@ -238,6 +241,38 @@ pub(crate) struct Stamp<'a> {
     pub(crate) window: &'a str,
     pub(crate) at: &'a str,
     pub(crate) dry_run: bool,
+    pub(crate) gate: Option<&'a Gate<'a>>,
+}
+
+struct Fleet {
+    tier: WorkloadTier,
+    dispatched: Cell<usize>,
+}
+
+pub(crate) struct Gate<'a> {
+    fleet: WorkloadTier,
+    project: WorkloadTier,
+    busy: bool,
+    dispatched: &'a Cell<usize>,
+}
+
+impl Gate<'_> {
+    fn deferral(&self) -> Option<String> {
+        if self.project.skips_busy_project() && self.busy {
+            return Some(format!(
+                "workload tier {}: project has a working run",
+                self.project.name()
+            ));
+        }
+        let used = self.dispatched.get();
+        match self.fleet.per_pass_cap() {
+            Some(cap) if used >= cap => Some(format!(
+                "workload tier {}: {used} dispatches this pass",
+                self.fleet.name()
+            )),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn dispatch_kind(
@@ -252,6 +287,7 @@ pub(crate) fn dispatch_kind(
         window,
         at,
         dry_run,
+        gate,
     } = *stamp;
     if !valid_kind(&item.kind) {
         return KindOutcome::InvalidKind;
@@ -269,11 +305,17 @@ pub(crate) fn dispatch_kind(
             };
         }
     }
+    if let Some(reason) = gate.and_then(Gate::deferral) {
+        return KindOutcome::Deferred { reason };
+    }
     if dry_run {
         return KindOutcome::WouldDispatch { request_id };
     }
     match dispatcher.dispatch(project, &item.invoke, &request_id) {
         Ok(run_id) => {
+            if let Some(gate) = gate {
+                gate.dispatched.set(gate.dispatched.get() + 1);
+            }
             let recorded = engine.upsert_upkeep_dispatch(&UpkeepDispatch {
                 project_id: project.to_string(),
                 kind: item.kind.clone(),
@@ -320,6 +362,16 @@ fn summarize(kinds: &[KindReport]) -> (String, String) {
     if !would.is_empty() {
         return ("would-dispatch".into(), would.join(", "));
     }
+    let deferred: Vec<&str> = kinds
+        .iter()
+        .filter_map(|k| match &k.result {
+            KindOutcome::Deferred { reason } => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(reason) = deferred.first() {
+        return ("deferred".into(), (*reason).to_string());
+    }
     let waiting = of(|r| {
         matches!(
             r,
@@ -337,9 +389,9 @@ fn tick_project(
     prober: &dyn Prober,
     dispatcher: &dyn Dispatcher,
     project: &Project,
-    window: &str,
-    at: &str,
+    stamp: &Stamp,
     dispatches: &[UpkeepDispatch],
+    fleet: &Fleet,
 ) -> ProjectReport {
     let report = |outcome: &str, detail: String, kinds: Vec<KindReport>| ProjectReport {
         project: project.id.clone(),
@@ -358,6 +410,14 @@ fn tick_project(
             report("skipped", reason, Vec::new())
         }
         Probe::Due(items) => {
+            let (settings, _) = project_settings::load(&project.root_path);
+            let (tier, _) = project_settings::project_tier(&settings, fleet.tier);
+            let gate = Gate {
+                fleet: fleet.tier,
+                project: tier,
+                busy: tier.skips_busy_project() && has_working_run(engine, &project.id),
+                dispatched: &fleet.dispatched,
+            };
             let kinds: Vec<KindReport> = items
                 .iter()
                 .map(|item| KindReport {
@@ -368,9 +428,10 @@ fn tick_project(
                         &project.id,
                         item,
                         &Stamp {
-                            window,
-                            at,
+                            window: stamp.window,
+                            at: stamp.at,
                             dry_run: false,
+                            gate: Some(&gate),
                         },
                         dispatches
                             .iter()
@@ -396,15 +457,41 @@ pub(crate) fn record_tick(engine: &Engine, project: &str, at: &str, outcome: &st
     }
 }
 
+fn has_working_run(engine: &Engine, project: &str) -> bool {
+    engine
+        .list_runs(project, WORKING_RUN_SCAN)
+        .map(|runs| runs.iter().any(|r| r.status == "working"))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
 pub fn pass(
     engine: &Engine,
     prober: &dyn Prober,
     dispatcher: &dyn Dispatcher,
     now: OffsetDateTime,
 ) -> Result<Report> {
+    pass_with_env(engine, prober, dispatcher, now, None)
+}
+
+pub fn pass_with_env(
+    engine: &Engine,
+    prober: &dyn Prober,
+    dispatcher: &dyn Dispatcher,
+    now: OffsetDateTime,
+    tier_env: Option<&str>,
+) -> Result<Report> {
     let at = now.format(&Rfc3339)?;
     let window = window(now);
     let mut report = Report::default();
+    let (fleet, _, warnings) = fleet_tier(tier_env, &engine.config);
+    for warning in warnings {
+        tracing::warn!("upkeep: {warning}");
+    }
+    let fleet = Fleet {
+        tier: fleet,
+        dispatched: Cell::new(0),
+    };
     for project in engine.list_projects()? {
         let dispatches = engine.list_upkeep_dispatches().unwrap_or_default();
         let done = tick_project(
@@ -412,9 +499,14 @@ pub fn pass(
             prober,
             dispatcher,
             &project,
-            &window,
-            &at,
+            &Stamp {
+                window: &window,
+                at: &at,
+                dry_run: false,
+                gate: None,
+            },
             &dispatches,
+            &fleet,
         );
         record_tick(engine, &project.id, &at, &done.outcome, &done.detail);
         report.projects.push(done);
@@ -423,11 +515,12 @@ pub fn pass(
 }
 
 pub fn run_pass(engine: &Engine) -> Result<Report> {
-    pass(
+    pass_with_env(
         engine,
         &BeeProber,
         &McpDispatcher { engine },
         OffsetDateTime::now_utc(),
+        std::env::var(WORKLOAD_TIER_ENV).ok().as_deref(),
     )
 }
 
@@ -713,6 +806,7 @@ fn daily_project(
                     window: &run.day,
                     at: &run.at,
                     dry_run: run.dry_run,
+                    gate: None,
                 },
                 dispatches
                     .iter()
@@ -1155,6 +1249,185 @@ mod tests {
             }
         );
         assert_eq!(again.projects[0].outcome, "running");
+    }
+
+    fn fleet_of(n: usize) -> (Engine, Vec<String>, Vec<tempfile::TempDir>) {
+        let mut config = Config::default();
+        config.paseo.enabled = Some(false);
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), config);
+        let mut ids = Vec::new();
+        let mut dirs = Vec::new();
+        for i in 0..n {
+            let dir = tempfile::Builder::new().prefix("proj").tempdir().unwrap();
+            let name = format!("p{i}");
+            ids.push(engine.register(dir.path(), Some(&name)).unwrap().id);
+            dirs.push(dir);
+        }
+        (engine, ids, dirs)
+    }
+
+    fn kinds_of(report: &Report) -> Vec<&KindOutcome> {
+        report
+            .projects
+            .iter()
+            .flat_map(|p| p.kinds.iter().map(|k| &k.result))
+            .collect()
+    }
+
+    fn deferred(report: &Report) -> Vec<&str> {
+        kinds_of(report)
+            .into_iter()
+            .filter_map(|k| match k {
+                KindOutcome::Deferred { reason } => Some(reason.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn aggressive_dispatches_every_due_project_even_with_a_working_run() {
+        let (engine, ids, _dirs) = fleet_of(5);
+        put_run(&engine, "busy", &ids[0], "working");
+        let dispatcher = Recording::default();
+        let report = pass_with_env(
+            &engine,
+            &Canned(due("curator")),
+            &dispatcher,
+            at("2026-11-22T10:15:00Z"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 5);
+        assert!(deferred(&report).is_empty());
+    }
+
+    #[test]
+    fn standard_caps_at_three_and_the_rest_stay_due() {
+        let (engine, _ids, _dirs) = fleet_of(5);
+        let dispatcher = Recording::default();
+        let now = at("2026-11-22T10:15:00Z");
+        let report = pass_with_env(
+            &engine,
+            &Canned(due("curator")),
+            &dispatcher,
+            now,
+            Some("standard"),
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 3);
+        let reasons = deferred(&report);
+        assert_eq!(reasons.len(), 2);
+        assert_eq!(reasons[0], "workload tier standard: 3 dispatches this pass");
+        let dispatches = engine.list_upkeep_dispatches().unwrap();
+        assert_eq!(dispatches.len(), 3);
+        let later = pass_with_env(
+            &engine,
+            &Canned(due("curator")),
+            &dispatcher,
+            now,
+            Some("standard"),
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 5);
+        assert_eq!(deferred(&later).len(), 0);
+    }
+
+    #[test]
+    fn conservative_caps_at_one_per_pass() {
+        let (engine, _ids, _dirs) = fleet_of(3);
+        let dispatcher = Recording::default();
+        let report = pass_with_env(
+            &engine,
+            &Canned(due("curator")),
+            &dispatcher,
+            at("2026-11-22T10:15:00Z"),
+            Some("conservative"),
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 1);
+        assert_eq!(
+            deferred(&report),
+            vec![
+                "workload tier conservative: 1 dispatches this pass",
+                "workload tier conservative: 1 dispatches this pass"
+            ]
+        );
+        assert!(report
+            .projects
+            .iter()
+            .any(|p| p.outcome == "deferred" && p.detail.contains("conservative")));
+    }
+
+    #[test]
+    fn a_non_aggressive_tier_defers_a_project_with_a_working_run() {
+        let (engine, ids, _dirs) = fleet_of(2);
+        put_run(&engine, "busy", &ids[0], "working");
+        let dispatcher = Recording::default();
+        let report = pass_with_env(
+            &engine,
+            &Canned(due("curator")),
+            &dispatcher,
+            at("2026-11-22T10:15:00Z"),
+            Some("standard"),
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 1);
+        assert_eq!(
+            deferred(&report),
+            vec!["workload tier standard: project has a working run"]
+        );
+        assert!(engine.list_upkeep_dispatches().unwrap().len() == 1);
+    }
+
+    #[test]
+    fn a_project_tier_decides_the_busy_rule_and_the_fleet_tier_the_cap() {
+        let (engine, ids, dirs) = fleet_of(2);
+        put_run(&engine, "busy", &ids[0], "working");
+        std::fs::write(
+            dirs[0].path().join(".waggledance.toml"),
+            "workload_tier = \"standard\"\n",
+        )
+        .unwrap();
+        let dispatcher = Recording::default();
+        let report = pass_with_env(
+            &engine,
+            &Canned(due("curator")),
+            &dispatcher,
+            at("2026-11-22T10:15:00Z"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 1);
+        assert_eq!(
+            deferred(&report),
+            vec!["workload tier standard: project has a working run"]
+        );
+    }
+
+    #[test]
+    fn a_config_tier_applies_and_an_unknown_env_falls_through_to_it() {
+        let mut config = Config::default();
+        config.paseo.enabled = Some(false);
+        config.fleet.workload_tier = Some("conservative".into());
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), config);
+        let dirs: Vec<_> = (0..2)
+            .map(|i| {
+                let dir = tempfile::Builder::new().prefix("proj").tempdir().unwrap();
+                engine.register(dir.path(), Some(&format!("c{i}"))).unwrap();
+                dir
+            })
+            .collect();
+        let dispatcher = Recording::default();
+        pass_with_env(
+            &engine,
+            &Canned(due("curator")),
+            &dispatcher,
+            at("2026-11-22T10:15:00Z"),
+            Some("turbo"),
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 1);
+        assert_eq!(dirs.len(), 2);
     }
 
     #[test]

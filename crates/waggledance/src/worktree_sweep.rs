@@ -166,6 +166,7 @@ fn sweep_project(pass: &Pass, project: &Project, dispatches: &[UpkeepDispatch]) 
             window: pass.day,
             at: &pass.at,
             dry_run: pass.dry_run,
+            gate: None,
         },
         dispatches
             .iter()

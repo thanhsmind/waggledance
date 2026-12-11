@@ -1,9 +1,10 @@
+use crate::config::WorkloadTier;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = ".waggledance.toml";
 
-const TOP_KEYS: [&str; 3] = ["orchestration", "paseo", "upkeep"];
+const TOP_KEYS: [&str; 4] = ["orchestration", "paseo", "upkeep", "workload_tier"];
 const PASEO_KEYS: [&str; 5] = [
     "workspace",
     "provider",
@@ -17,6 +18,7 @@ const PASEO_KEYS: [&str; 5] = [
 pub struct ProjectSettings {
     pub orchestration: Option<bool>,
     pub upkeep: Option<bool>,
+    pub workload_tier: Option<String>,
     pub paseo: ProjectPaseo,
     #[serde(skip)]
     pub unreadable: Option<String>,
@@ -30,6 +32,24 @@ pub struct ProjectPaseo {
     pub mode: Option<String>,
     pub thinking: Option<String>,
     pub leader_idle_minutes: Option<u64>,
+}
+
+pub fn project_tier(
+    settings: &ProjectSettings,
+    fleet: WorkloadTier,
+) -> (WorkloadTier, Vec<String>) {
+    match settings.workload_tier.as_deref() {
+        None => (fleet, vec![]),
+        Some(value) => match WorkloadTier::parse(value) {
+            Some(tier) => (tier, vec![]),
+            None => (
+                fleet,
+                vec![format!(
+                    "{FILE_NAME}: unknown workload_tier `{value}` ignored"
+                )],
+            ),
+        },
+    }
 }
 
 pub fn settings_path(root: &Path) -> PathBuf {
@@ -181,6 +201,25 @@ mod tests {
         assert!(
             warnings.iter().any(|w| w.contains("`paseo.model`")),
             "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn project_settings_reads_workload_tier_and_falls_back_on_an_unknown_one() {
+        let p = Path::new("/r/.waggledance.toml");
+        let (s, warnings) = parse("workload_tier = \"standard\"", p);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            project_tier(&s, WorkloadTier::Conservative),
+            (WorkloadTier::Standard, vec![])
+        );
+        let (s, _) = parse("workload_tier = \"turbo\"", p);
+        let (tier, warnings) = project_tier(&s, WorkloadTier::Conservative);
+        assert_eq!(tier, WorkloadTier::Conservative);
+        assert!(warnings[0].contains("`turbo`"), "{warnings:?}");
+        assert_eq!(
+            project_tier(&ProjectSettings::default(), WorkloadTier::Standard),
+            (WorkloadTier::Standard, vec![])
         );
     }
 }
