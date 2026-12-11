@@ -32,7 +32,7 @@ One algorithm, sha256 over sorted path-and-bytes pairs of what ships: the worksp
 The check fails in two cases: the recorded version equals `Cargo.toml`'s but the hash differs, or the versions disagree. In order:
 
 1. Commit the code change.
-2. Bump the version in the workspace `Cargo.toml` and commit it.
+2. Bump the version in the workspace `Cargo.toml`, rebuild so `Cargo.lock` picks up the new crate versions, and commit both. A bump that leaves `Cargo.lock` behind changes the surface again on the next build.
 3. Run `cargo xtask release-check --update`.
 4. Commit `release-fingerprint.json`.
 

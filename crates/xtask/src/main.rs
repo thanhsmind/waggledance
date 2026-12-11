@@ -114,7 +114,11 @@ fn release_check(update: bool) -> Result<()> {
             root.join(RECORD),
             serde_json::to_string_pretty(&body)? + "\n",
         )?;
-        println!("release-check: recorded {} {}", now.version, prefix(&now.hash));
+        println!(
+            "release-check: recorded {} {}",
+            now.version,
+            prefix(&now.hash)
+        );
         return Ok(());
     }
     let Some((v, s)) = rec else {
@@ -152,7 +156,9 @@ fn main() {
             Some("--update") => release_check(true),
             Some(other) => Err(anyhow::anyhow!("unknown flag {other}")),
         },
-        _ => Err(anyhow::anyhow!("usage: cargo xtask release-check [--update]")),
+        _ => Err(anyhow::anyhow!(
+            "usage: cargo xtask release-check [--update]"
+        )),
     };
     if let Err(e) = result {
         eprintln!("{e:#}");
@@ -168,7 +174,9 @@ mod tests {
     fn recorded_version_matches_workspace_version() {
         let root = root();
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-        let (version, _) = recorded(&root).unwrap().expect("release-fingerprint.json exists");
+        let (version, _) = recorded(&root)
+            .unwrap()
+            .expect("release-fingerprint.json exists");
         assert_eq!(version, workspace_version(&manifest).unwrap());
     }
 }
