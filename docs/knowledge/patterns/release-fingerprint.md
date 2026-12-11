@@ -1,7 +1,7 @@
 ---
 type: bee.pattern
 title: cargo xtask release-check refuses a changed shipped surface under an unchanged version, and waggledance version prints its own source hash
-description: "Practice: release-fingerprint.json records the version and a sha256 of the shipped source surface. cargo xtask release-check hashes the committed tree at HEAD and fails when the surface changed but the version did not, or when the versions disagree. cargo xtask release-check --update records. waggledance version prints a source line hashed from the working tree when the binary was built, so two builds that both say the same version can be told apart."
+description: "Practice: release-fingerprint.json records the version and a sha256 of the shipped source surface. cargo xtask release-check hashes the committed tree at HEAD and fails when the surface changed but the version did not, or when the versions disagree. cargo xtask release-check --update records. waggledance version prints a source line hashed from the git-tracked working-tree files when the binary was built, so two builds that both say the same version can be told apart."
 timestamp: 2026-12-11
 bee:
   id: release-fingerprint
@@ -25,7 +25,7 @@ One algorithm, sha256 over sorted path-and-bytes pairs of what ships: the worksp
 
 ## HEAD versus the working tree
 
-`release-check` hashes the committed tree at HEAD, through `git ls-tree` and `git cat-file`, never the working tree. An uncommitted edit therefore cannot change the answer, and a dirty tree cannot pass for a release. The binary's own `build.rs` does the opposite on purpose: it hashes the working-tree files with the same function. On a clean tree the two are equal; on a dirty tree the binary's hash says so by differing.
+`release-check` hashes the committed tree at HEAD, through `git ls-tree` and `git cat-file`, never the working tree. An uncommitted edit therefore cannot change the answer. The check never looks at `git status`, so a dirty tree passes whenever HEAD passes; what it vouches for is HEAD, not the checkout. The binary's own `build.rs` does the opposite on purpose: it lists files with `git ls-files` and hashes their working-tree bytes with the same function. On a clean tree the two are equal, and an uncommitted edit to a tracked file makes the binary's hash differ. A file git does not track is left out of both, so a new untracked source file changes neither hash; commit or `git add` it first. Without git, `build.rs` falls back to walking `crates/`.
 
 ## The bump flow
 
