@@ -517,8 +517,8 @@ pub fn run(cli: Cli) -> Result<()> {
             BeeAction::Config { action } => cmd_bee_config(action),
         },
         Command::Version => {
-            // Single source of truth: the workspace Cargo package version.
             println!("waggledance {}", env!("CARGO_PKG_VERSION"));
+            println!("source {}", env!("WAGGLEDANCE_SOURCE_FINGERPRINT"));
             Ok(())
         }
         agent => crate::agent_cli::run(agent),

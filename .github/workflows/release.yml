@@ -53,6 +53,10 @@ jobs:
         with:
           tool: cross
 
+      - name: Release check
+        shell: bash
+        run: cargo xtask release-check
+
       # The desktop crate is excluded from the workspace; only the CLI is built,
       # so no webview system libraries are needed here.
       - name: Build

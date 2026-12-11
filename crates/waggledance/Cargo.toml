@@ -38,5 +38,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[build-dependencies]
+sha2.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
