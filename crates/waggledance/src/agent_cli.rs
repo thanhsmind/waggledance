@@ -221,11 +221,14 @@ fn build(command: &Command) -> Result<Call> {
         }
         Command::Runs {
             project,
+            status,
             out,
             action,
         } => {
             let mut args = json!({});
             put(&mut args, "project", project.as_ref().map(|p| json!(p)));
+            put(&mut args, "status", status.as_ref().map(|v| json!(v)));
+            put(&mut args, "limit", out.limit.map(|n| json!(n)));
             let shape = match action {
                 Some(RunsAction::Show { run_id }) => {
                     args["run_id"] = json!(run_id);
