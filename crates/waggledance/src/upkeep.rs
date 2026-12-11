@@ -1431,6 +1431,83 @@ mod tests {
     }
 
     #[test]
+    fn conservative_dispatches_one_of_five_and_drains_the_rest_over_later_passes() {
+        let (engine, _ids, _dirs) = fleet_of(5);
+        let dispatcher = Recording::default();
+        let now = at("2026-11-22T10:15:00Z");
+        let mut per_pass = Vec::new();
+        for _ in 0..6 {
+            let before = dispatcher.calls.borrow().len();
+            let report = pass_with_env(
+                &engine,
+                &Canned(due("curator")),
+                &dispatcher,
+                now,
+                Some("conservative"),
+            )
+            .unwrap();
+            per_pass.push((
+                dispatcher.calls.borrow().len() - before,
+                deferred(&report).len(),
+            ));
+        }
+        assert_eq!(
+            per_pass,
+            vec![(1, 4), (1, 3), (1, 2), (1, 1), (1, 0), (0, 0)]
+        );
+        assert_eq!(engine.list_upkeep_dispatches().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn an_env_tier_overrides_the_config_tier_for_the_pass() {
+        let mut config = Config::default();
+        config.paseo.enabled = Some(false);
+        config.fleet.workload_tier = Some("conservative".into());
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), config);
+        let _dirs: Vec<_> = (0..5)
+            .map(|i| {
+                let dir = tempfile::Builder::new().prefix("proj").tempdir().unwrap();
+                engine.register(dir.path(), Some(&format!("e{i}"))).unwrap();
+                dir
+            })
+            .collect();
+        let dispatcher = Recording::default();
+        let report = pass_with_env(
+            &engine,
+            &Canned(due("curator")),
+            &dispatcher,
+            at("2026-11-22T10:15:00Z"),
+            Some("aggressive"),
+        )
+        .unwrap();
+        assert_eq!(dispatcher.calls.borrow().len(), 5);
+        assert!(deferred(&report).is_empty());
+    }
+
+    #[test]
+    fn a_busy_project_is_deferred_under_standard_and_dispatched_under_aggressive() {
+        let outcome = |tier: Option<&str>| {
+            let (engine, ids, _dirs) = fleet_of(1);
+            put_run(&engine, "busy", &ids[0], "working");
+            let dispatcher = Recording::default();
+            let report = pass_with_env(
+                &engine,
+                &Canned(due("curator")),
+                &dispatcher,
+                at("2026-11-22T10:15:00Z"),
+                tier,
+            )
+            .unwrap();
+            let calls = dispatcher.calls.borrow().len();
+            (calls, report.projects[0].outcome.clone())
+        };
+        assert_eq!(outcome(Some("standard")), (0, "deferred".to_string()));
+        assert_eq!(outcome(Some("conservative")), (0, "deferred".to_string()));
+        assert_eq!(outcome(Some("aggressive")), (1, "dispatched".to_string()));
+        assert_eq!(outcome(None), (1, "dispatched".to_string()));
+    }
+
+    #[test]
     fn the_next_hour_dispatches_again_once_the_earlier_run_finished() {
         let (engine, project, _dir) = engine();
         let dispatcher = Recording::default();

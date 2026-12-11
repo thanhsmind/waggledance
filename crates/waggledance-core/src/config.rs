@@ -865,6 +865,26 @@ mod tests {
     }
 
     #[test]
+    fn fleet_tier_reports_both_unknown_values_before_the_default() {
+        let (tier, source, warnings) = fleet_tier(Some("turbo"), &fleet_config(Some("nope")));
+        assert_eq!((tier, source), (WorkloadTier::Aggressive, "default"));
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("WAGGLEDANCE_WORKLOAD_TIER"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[1].starts_with("[fleet] workload_tier"),
+            "{warnings:?}"
+        );
+        let (tier, source, warnings) = fleet_tier(Some("standard"), &fleet_config(Some("nope")));
+        assert_eq!(
+            (tier, source, warnings),
+            (WorkloadTier::Standard, "env", vec![])
+        );
+    }
+
+    #[test]
     fn fleet_table_parses_from_toml() {
         let cfg: Config = toml::from_str("[fleet]\nworkload_tier = \"conservative\"\n").unwrap();
         assert_eq!(cfg.fleet.workload_tier.as_deref(), Some("conservative"));
