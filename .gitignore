@@ -60,3 +60,6 @@
 # Rust
 /target
 crates/waggledance-desktop/target/
+
+# skillstation checkout
+.skillstation-checkout.json
