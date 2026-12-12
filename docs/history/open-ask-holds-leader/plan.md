@@ -19,4 +19,4 @@ board, and no run is started.
 | 2 | held_work knows hold and children only | read | crates/waggledance/src/paseo.rs:330 | `pub async fn held_work(paseo: &dyn Paseo, engine: &Engine, leader: &str) -> Option<Held> {` |
 | 3 | The idle sweep skips held leaders | read | crates/waggledance/src/delivery.rs:271 | `if paseo::held_work(self.paseo.as_ref(), &self.engine, &id)` |
 | 4 | dismiss refuses without a blocked run | read | crates/waggledance/src/mcp.rs:2140 | `return tool_error(id, &format!("corr {corr} has no blocked run to dismiss"));` |
-| 5 | Live run done with question open | live | registry.db inbox seq 457 / runs run-8fe0a4e3f4284339 | `457 question 2026-12-09T13:33:37Z answered_at null` vs `run-8fe0 done 2026-12-09T14:50:31Z` |
+| 5 | Live run done with question open | ran | sqlite3 -readonly ~/.waggledance/registry.db (inbox seq 457, run run-8fe0a4e3f4284339) | `457 question 2026-12-09T13:33:37Z answered_at null` vs `run-8fe0 done 2026-12-09T14:50:31Z` |
