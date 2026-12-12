@@ -280,7 +280,7 @@ impl Heartbeat {
 mod tests {
     use super::*;
     use crate::paseo::fake::{Call, FakePaseo};
-    use waggledance_core::domain::{InboxMessage, Project};
+    use waggledance_core::domain::{InboxMessage, Project, Run};
     use waggledance_core::{Config, SqliteStore};
 
     const AT: &str = "2026-10-22T10:00:00Z";
@@ -498,6 +498,39 @@ mod tests {
         r.heartbeat.beat().await;
         assert!(r.nudges().is_empty());
         r.fake.state.lock().unwrap().children.clear();
+        r.heartbeat.beat().await;
+        assert_eq!(r.nudges().len(), 1);
+    }
+
+    fn run_on_lead(r: &Rig, corr: &str) {
+        let run = Run {
+            id: format!("run-{corr}"),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:lead".into(),
+            preset_label: None,
+            task: "one".into(),
+            baseline: AT.into(),
+            marker: String::new(),
+            status: "done".into(),
+            created_at: AT.into(),
+            updated_at: AT.into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, Some(corr), None)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_idle_leader_held_by_an_open_question_is_not_nudged_until_it_is_answered() {
+        let r = rig();
+        r.task("c-1", "2026-10-22T10:01:00Z");
+        run_on_lead(&r, "c-1");
+        r.engine
+            .insert_inbox_message("wd", "c-1", "proj-1", "question", "which?", AT)
+            .unwrap();
+        r.heartbeat.beat().await;
+        assert!(r.nudges().is_empty());
+        r.engine.answer_questions("c-1", &now_rfc3339()).unwrap();
         r.heartbeat.beat().await;
         assert_eq!(r.nudges().len(), 1);
     }

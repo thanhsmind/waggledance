@@ -3097,6 +3097,98 @@ mod tests {
         assert!(r.fake.archived("ask-lead"));
     }
 
+    fn done_on(r: &Rig, run: &str, corr: &str, leader: &str, at: &str) {
+        let done = Run {
+            id: run.into(),
+            project_id: "proj-1".into(),
+            pane_id: format!("paseo:{leader}"),
+            preset_label: None,
+            task: "one".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "done".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&done, None, Some(corr), None)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_answered_question_ends_the_held_run_done_and_a_later_sweep_archives_the_leader() {
+        let r = rig();
+        root_workspace(&r);
+        queue_corr(&r, "run-1", "corr-q");
+        r.engine
+            .insert_inbox_message("wd", "corr-q", "proj-1", "question", "which?", "t")
+            .unwrap();
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        until_header(&r, "run-1", "on corr corr-q").await;
+        assert_eq!(r.status("run-1"), "working");
+        r.set_logs("agent-1", "[User] one\nthe real answer\n");
+        r.engine.answer_questions("corr-q", &now_rfc3339()).unwrap();
+        r.fake
+            .set_updated_at("agent-1", Some("2026-11-11T10:00:00Z"));
+        finish(&mut set).await;
+        assert_eq!(r.status("run-1"), "done");
+        assert!(!r.fake.archived("agent-1"));
+        r.fake.label("agent-1", paseo::ROLE_LABEL);
+        r.fake
+            .set_updated_at("agent-1", Some("2026-11-01T11:00:00Z"));
+        r.sweep_at(clock(NOW)).await;
+        assert!(r.fake.archived("agent-1"));
+    }
+
+    #[tokio::test]
+    async fn a_question_holds_only_the_leader_of_the_corrs_newest_run() {
+        let r = rig();
+        r.fake
+            .add_listed_leader("old-lead", "idle", Some("2026-11-01T11:00:00Z"));
+        r.fake
+            .add_listed_leader("new-lead", "idle", Some("2026-11-01T11:00:00Z"));
+        done_on(&r, "run-old", "corr-m", "old-lead", "2026-10-14T14:00:00Z");
+        done_on(
+            &r,
+            "run-new",
+            "corr-m:2",
+            "new-lead",
+            "2026-10-15T14:00:00Z",
+        );
+        r.engine
+            .insert_inbox_message("wd", "corr-m", "proj-1", "question", "which?", "t")
+            .unwrap();
+        r.sweep_at(clock(NOW)).await;
+        assert!(r.fake.archived("old-lead"));
+        assert!(!r.fake.archived("new-lead"));
+    }
+
+    #[tokio::test]
+    async fn a_question_on_a_closed_tasks_corr_holds_no_leader() {
+        let r = rig();
+        r.fake
+            .add_listed_leader("shut-lead", "idle", Some("2026-11-01T11:00:00Z"));
+        done_on(
+            &r,
+            "run-shut",
+            "corr-shut",
+            "shut-lead",
+            "2026-10-14T14:00:00Z",
+        );
+        r.engine
+            .insert_task("corr-shut", "proj-1", "2026-10-14T14:00:00Z")
+            .unwrap();
+        r.engine
+            .insert_inbox_message("wd", "corr-shut", "proj-1", "question", "which?", "t")
+            .unwrap();
+        r.engine
+            .close_task("corr-shut", "2026-10-14T15:00:00Z")
+            .unwrap();
+        r.sweep_at(clock(NOW)).await;
+        assert!(r.fake.archived("shut-lead"));
+    }
+
     #[tokio::test]
     async fn every_leader_prompt_but_a_steer_note_ends_with_the_hold_line() {
         let r = rig();

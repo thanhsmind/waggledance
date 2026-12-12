@@ -6029,6 +6029,13 @@ mod tests {
         )
         .await;
         assert_ne!(resp["result"]["isError"], true, "{resp}");
+        let text = text_of(&resp);
+        assert!(text.contains("run-bare"), "{resp}");
+        assert!(text.contains(&format!("q-{seq}")), "{resp}");
+        assert!(
+            text.contains("nothing was allowed, denied or started"),
+            "{resp}"
+        );
         assert_eq!(
             resp["result"]["structuredContent"]["dismissed"],
             json!(["run-bare"])
