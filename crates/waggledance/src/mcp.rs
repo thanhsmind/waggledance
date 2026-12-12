@@ -404,8 +404,8 @@ fn task_schema() -> Value {
     `reply` and `redo` queue the user's words for that leader; `accept` closes the task and \
     archives its leader when nothing else uses it; `allow` and `deny` answer the leader's \
     permission request `req_id` (the newest unanswered one when absent); `dismiss` closes the \
-    corr's blocked runs on the ledger without allowing, denying or starting anything, the way \
-    to clear a stale ask with no Paseo leader. Only ever pass the user's own allow, deny or dismiss.",
+    corr's blocked runs and open questions on the ledger without allowing, denying or starting \
+    anything, the way to clear a stale ask with no Paseo leader. Only ever pass the user's own allow, deny or dismiss.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2010,7 +2010,7 @@ async fn task_action(
         "reply" => "Reply from the user:",
         "redo" => "Redo requested:",
         "accept" | "allow" | "deny" => "",
-        "dismiss" => return dismiss_blocked_runs(id, engine, corr),
+        "dismiss" => return dismiss_open_asks(id, engine, corr),
         _ => {
             return tool_error(
                 id,
@@ -2126,7 +2126,7 @@ async fn task_action(
     }
 }
 
-fn dismiss_blocked_runs(id: Option<Value>, engine: &Engine, corr: &str) -> Value {
+fn dismiss_open_asks(id: Option<Value>, engine: &Engine, corr: &str) -> Value {
     let family = match engine.runs_for_corr(corr) {
         Ok(family) => family,
         Err(e) => return tool_error(id, &format!("run lookup failed: {e}")),
@@ -2136,8 +2136,16 @@ fn dismiss_blocked_runs(id: Option<Value>, engine: &Engine, corr: &str) -> Value
         .filter(|r| r.run.status == "blocked")
         .map(|r| r.run.id.clone())
         .collect();
-    if blocked.is_empty() {
-        return tool_error(id, &format!("corr {corr} has no blocked run to dismiss"));
+    let open: Vec<i64> = match engine.unanswered_questions() {
+        Ok(all) => all
+            .into_iter()
+            .filter(|q| q.corr == corr)
+            .map(|q| q.seq)
+            .collect(),
+        Err(e) => return tool_error(id, &format!("question lookup failed: {e}")),
+    };
+    if blocked.is_empty() && open.is_empty() {
+        return tool_error(id, &format!("corr {corr} has no open ask to dismiss"));
     }
     let at = now_rfc3339();
     for run in &blocked {
@@ -2151,14 +2159,20 @@ fn dismiss_blocked_runs(id: Option<Value>, engine: &Engine, corr: &str) -> Value
             return tool_error(id, &format!("run {run} was not dismissed: {e}"));
         }
     }
+    if let Err(e) = engine.answer_questions(corr, &at) {
+        return tool_error(id, &format!("questions of {corr} were not closed: {e}"));
+    }
+    let seqs: Vec<String> = open.iter().map(|s| format!("q-{s}")).collect();
+    let mut closed = blocked.clone();
+    closed.extend(seqs);
     ok(
         id,
         json!({
             "content": [{ "type": "text", "text": format!(
                 "corr {corr}: dismissed {}; nothing was allowed, denied or started",
-                blocked.join(", ")
+                closed.join(", ")
             ) }],
-            "structuredContent": { "corr": corr, "dismissed": blocked }
+            "structuredContent": { "corr": corr, "dismissed": blocked, "answered": open }
         }),
     )
 }
@@ -5952,7 +5966,106 @@ mod tests {
         )
         .await;
         assert_eq!(again["result"]["isError"], true, "{again}");
-        assert!(text_of(&again).contains("no blocked run"), "{again}");
+        assert!(
+            text_of(&again).contains("no open ask to dismiss"),
+            "{again}"
+        );
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    fn ask_on(engine: &Engine, project: &Project, corr: &str) -> i64 {
+        engine
+            .insert_inbox_message(
+                "wd",
+                corr,
+                &project.id,
+                "question",
+                "which?",
+                "2026-10-22T10:06:00Z",
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn dismiss_closes_an_open_question_with_no_blocked_run_and_starts_nothing() {
+        let (engine, project, data_dir, fake) = bare_blocked_rig("task-dismiss-question");
+        let mut done = seeded_run(&project.id, "run-asked");
+        done.pane_id = "paseo:lead-7".into();
+        done.status = "done".into();
+        engine
+            .insert_run_with_request(&done, None, Some("c-ask"), None)
+            .unwrap();
+        let seq = ask_on(&engine, &project, "c-ask");
+        let runs_before = engine.runs_for_corr("c-ask").unwrap().len();
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "c-ask", "action": "dismiss" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        assert_eq!(resp["result"]["structuredContent"]["corr"], "c-ask");
+        assert_eq!(resp["result"]["structuredContent"]["dismissed"], json!([]));
+        assert_eq!(
+            resp["result"]["structuredContent"]["answered"],
+            json!([seq])
+        );
+        assert!(engine.unanswered_questions().unwrap().is_empty());
+        assert_eq!(engine.runs_for_corr("c-ask").unwrap().len(), runs_before);
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn dismiss_closes_a_blocked_run_and_its_open_questions_in_one_call() {
+        let (engine, project, data_dir, fake) = bare_blocked_rig("task-dismiss-both");
+        let seq = ask_on(&engine, &project, "run-bare");
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "run-bare", "action": "dismiss" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        assert_eq!(
+            resp["result"]["structuredContent"]["dismissed"],
+            json!(["run-bare"])
+        );
+        assert_eq!(
+            resp["result"]["structuredContent"]["answered"],
+            json!([seq])
+        );
+        assert_eq!(
+            engine.get_run("run-bare").unwrap().unwrap().status,
+            "dismissed"
+        );
+        assert!(engine.unanswered_questions().unwrap().is_empty());
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn dismiss_on_a_corr_with_no_blocked_run_and_no_open_question_refuses_by_name() {
+        let (engine, project, data_dir, fake) = bare_blocked_rig("task-dismiss-none");
+        let mut done = seeded_run(&project.id, "run-fin");
+        done.status = "done".into();
+        engine
+            .insert_run_with_request(&done, None, Some("c-fin"), None)
+            .unwrap();
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "c-fin", "action": "dismiss" }),
+        )
+        .await;
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        assert!(
+            text_of(&resp).contains("corr c-fin has no open ask to dismiss"),
+            "{resp}"
+        );
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 

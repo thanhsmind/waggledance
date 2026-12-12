@@ -3024,6 +3024,79 @@ mod tests {
         assert!(r.fake.archived("free-lead"));
     }
 
+    fn queue_corr(r: &Rig, run: &str, corr: &str) {
+        let at = "2026-10-14T14:00:00Z";
+        let queued = Run {
+            id: run.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "one".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&queued, None, Some(corr), None)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_open_question_keeps_the_leaders_run_working_until_it_is_answered() {
+        let r = rig();
+        root_workspace(&r);
+        queue_corr(&r, "run-1", "corr-q");
+        r.engine
+            .insert_inbox_message("wd", "corr-q", "proj-1", "question", "which?", "t")
+            .unwrap();
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        until_header(&r, "run-1", "waiting on the human: question q-").await;
+        assert_eq!(r.status("run-1"), "working");
+        r.set_logs("agent-1", "[User] one\nthe real answer\n");
+        r.engine.answer_questions("corr-q", &now_rfc3339()).unwrap();
+        r.fake
+            .set_updated_at("agent-1", Some("2026-11-11T10:00:00Z"));
+        finish(&mut set).await;
+        assert_eq!(r.status("run-1"), "done");
+    }
+
+    #[tokio::test]
+    async fn the_idle_sweep_keeps_a_leader_with_an_open_question_on_its_corr() {
+        let r = rig();
+        r.fake
+            .add_listed_leader("ask-lead", "idle", Some("2026-11-01T11:00:00Z"));
+        r.fake
+            .add_listed_leader("free-lead", "idle", Some("2026-11-01T11:00:00Z"));
+        let at = "2026-10-14T14:00:00Z";
+        let done = Run {
+            id: "run-ask".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:ask-lead".into(),
+            preset_label: None,
+            task: "one".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "done".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&done, None, Some("corr-ask"), None)
+            .unwrap();
+        r.engine
+            .insert_inbox_message("wd", "corr-ask", "proj-1", "question", "which?", at)
+            .unwrap();
+        r.sweep_at(clock(NOW)).await;
+        assert!(!r.fake.archived("ask-lead"));
+        assert!(r.fake.archived("free-lead"));
+        r.engine.answer_questions("corr-ask", at).unwrap();
+        r.sweep_at(clock(NOW)).await;
+        assert!(r.fake.archived("ask-lead"));
+    }
+
     #[tokio::test]
     async fn every_leader_prompt_but_a_steer_note_ends_with_the_hold_line() {
         let r = rig();

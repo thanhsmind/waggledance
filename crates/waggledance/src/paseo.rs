@@ -338,6 +338,19 @@ pub async fn held_work(paseo: &dyn Paseo, engine: &Engine, leader: &str) -> Opti
         Ok(None) => {}
         Err(e) => tracing::warn!("could not read leader {leader}'s hold: {e}"),
     }
+    match engine.open_question_on_pane(&format!("paseo:{leader}")) {
+        Ok(Some(q)) => {
+            return Some(Held {
+                why: format!(
+                    "waiting on the human: question q-{} on corr {}",
+                    q.seq, q.corr
+                ),
+                hold: None,
+            })
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("could not read leader {leader}'s open questions: {e}"),
+    }
     match paseo.children(leader).await {
         Ok(kids) if !kids.is_empty() => Some(Held {
             why: format!("its Paseo child {} is still running", kids.join(", ")),
