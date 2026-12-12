@@ -392,6 +392,10 @@ impl Engine {
         self.store.unanswered_questions()
     }
 
+    pub fn open_question_on_pane(&self, pane_id: &str) -> Result<Option<UnansweredQuestion>> {
+        self.store.open_question_on_pane(pane_id)
+    }
+
     pub fn answer_questions(&self, corr: &str, at: &str) -> Result<usize> {
         self.store.answer_questions(corr, at)
     }

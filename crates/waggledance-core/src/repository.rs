@@ -401,6 +401,16 @@ impl SqliteStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn open_question_on_pane(&self, pane_id: &str) -> Result<Option<UnansweredQuestion>> {
+        for q in self.unanswered_questions()? {
+            let family = self.runs_for_corr(&q.corr)?;
+            if family.first().is_some_and(|r| r.run.pane_id == pane_id) {
+                return Ok(Some(q));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn answer_questions(&self, corr: &str, at: &str) -> Result<usize> {
         let c = self.conn.lock().unwrap();
         Ok(c.execute(
@@ -3851,6 +3861,33 @@ mod tests {
             .map(|q| q.seq)
             .collect();
         assert_eq!(seqs, vec![early, late]);
+    }
+
+    fn corr_run_on(s: &SqliteStore, id: &str, request_id: &str, pane: &str, at: &str) {
+        let mut run = queued_leader_run(id, "p1", at);
+        run.pane_id = pane.into();
+        run.status = "done".into();
+        s.insert_run_with_request(&run, None, Some(request_id), Some("caller"))
+            .unwrap();
+    }
+
+    #[test]
+    fn open_question_on_pane_finds_the_question_whose_newest_run_sits_on_that_pane() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        corr_run_on(&s, "r-1", "c-1", "paseo:old", "2026-01-01T00:00:00Z");
+        corr_run_on(&s, "r-2", "c-1:2", "paseo:new", "2026-01-02T00:00:00Z");
+        corr_run_on(&s, "r-3", "c-closed", "paseo:shut", "2026-01-01T00:00:00Z");
+        s.insert_task("c-closed", "p1", "t0").unwrap();
+        s.close_task("c-closed", "t1").unwrap();
+        let seq = ask(&s, "c-1", "2026-01-03T00:00:00Z");
+        ask(&s, "c-closed", "2026-01-03T00:00:00Z");
+        let found = s.open_question_on_pane("paseo:new").unwrap().unwrap();
+        assert_eq!((found.seq, found.corr.as_str()), (seq, "c-1"));
+        assert!(s.open_question_on_pane("paseo:old").unwrap().is_none());
+        assert!(s.open_question_on_pane("paseo:shut").unwrap().is_none());
+        s.answer_questions("c-1", "t").unwrap();
+        assert!(s.open_question_on_pane("paseo:new").unwrap().is_none());
     }
 
     #[test]
