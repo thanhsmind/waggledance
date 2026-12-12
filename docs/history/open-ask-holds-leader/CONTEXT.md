@@ -54,6 +54,15 @@ Recording a question's sender in the inbox schema; closing the live q-457/q-459
 
 ## Read set
 
+### Knowledge
+
+| Concept | Grade at read | Why it matters |
+|---------|---------------|----------------|
+| docs/knowledge/patterns/supervisor-board.md | unverified | ask sources, answer lines, dismiss semantics |
+| docs/knowledge/patterns/wd-direct-leader.md | unverified | task verbs table, hold and follow-up commands |
+
+### Code
+
 | Path | What it decides |
 |------|-----------------|
 | `crates/waggledance/src/paseo.rs` | `held_work`, `Held` |
@@ -61,4 +70,3 @@ Recording a question's sender in the inbox schema; closing the live q-457/q-459
 | `crates/waggledance/src/heartbeat.rs` | nudge guard |
 | `crates/waggledance/src/mcp.rs` | `dismiss_blocked_runs`, `stamp_answered` |
 | `crates/waggledance-core/src/repository.rs` | `unanswered_questions`, `answer_questions`, `runs_for_corr` |
-| `docs/knowledge/patterns/supervisor-board.md`, `wd-direct-leader.md` | doc sync |
