@@ -8,7 +8,7 @@ bee:
   lifecycle: active
   areas: [orchestration]
   anchors: [crates/waggledance/src/board.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance-core/src/repository.rs]
-  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/supervisor-board/plan.md, docs/history/fleet-run-hygiene/CONTEXT.md]
+  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/supervisor-board/plan.md, docs/history/fleet-run-hygiene/CONTEXT.md, docs/history/open-ask-holds-leader/CONTEXT.md]
   polarity: practice
   signature: a session asks if it is a leader or a supervisor
 ---
@@ -101,9 +101,12 @@ Any other blocked run (a herdr pane such as `wA:p3`, or a leader not yet started
 `waggledance task <corr> dismiss`. `dismiss` moves every `blocked` run of the corr's
 family to the terminal status `dismissed` on the ledger and does nothing else: no
 permission is allowed or denied, nothing is sent to a pane or leader, and any wd task
-and bee state stay as they are. A corr with no blocked run refuses `dismiss` by name.
-It is how the human clears a stale ask nobody can answer any more
-(dismiss-runid-ask D1–D3).
+and bee state stay as they are. `dismiss` also stamps `answered_at` on every open
+question of the corr: ledger only, it starts no run and sends nothing. It refuses by name
+only when the corr has no blocked run and no open question: `corr <corr> has no open ask
+to dismiss`. Its reply lists the dismissed runs and the closed question seqs. It is how
+the human clears a stale ask nobody can answer any more, or closes an ask whose work is
+proven finished (dismiss-runid-ask D1–D3; open-ask-holds-leader D3).
 
 A question is answered when its corr gets `reply`, `redo` or `accept` (D7): `waggledance
 task` stamps `answered_at` on every unanswered question row of that corr. `waggledance
@@ -117,8 +120,14 @@ dispatches have no task row, so without D8 their asks could not be answered.
   id: `runs_for_corr` also matches a run by its `id` and the `<run id>:` reply runs, so
   every task verb accepts a run id where it takes a corr. Dispatching with
   `--request-id` still keeps the family under one readable corr.
-- A question stays on the board until `reply`, `redo` or `accept`. An old wd task left
-  open keeps its question there; `accept` clears it.
+- A question stays on the board until `reply`, `redo`, `accept` or `dismiss`. An old wd
+  task left open keeps its question there; `accept` or `dismiss` clears it.
+- An open question holds the leader of its corr's newest run (open-ask-holds-leader D1,
+  D2): `paseo::held_work` counts it beside a `waggledance hold` and live Paseo children, so
+  the run stays `working`, the idle sweep keeps the leader and the heartbeat does not nudge
+  it. The inbox has no sender column, so the newest run of the corr stands for the leader
+  the answer goes to. The hold ends when the question is answered by `reply`, `redo`,
+  `accept` or `dismiss`; the held run then ends `done` as before.
 - The env rides `paseo run --env`. A Paseo without the flag would fail every leader
   start; accepted, because Paseo 0.19.1 on this host documents it. If a leader will not
   start after a Paseo change, check `paseo run --help` first.
