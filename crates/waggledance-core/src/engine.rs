@@ -679,6 +679,26 @@ impl Engine {
         self.store.requeue_run(id)
     }
 
+    pub fn active_load(&self) -> Result<crate::config::ActiveLoad> {
+        Ok(crate::config::ActiveLoad::from_rows(
+            &self.store.active_run_rows()?,
+        ))
+    }
+
+    pub fn spend_since(&self, since: &str) -> Result<crate::config::Spend> {
+        let costs: Vec<f64> = self
+            .store
+            .report_rows(since)?
+            .iter()
+            .filter_map(|r| r.cost)
+            .collect();
+        Ok(if costs.is_empty() {
+            crate::config::Spend::Unknown
+        } else {
+            crate::config::Spend::Known(costs.iter().sum())
+        })
+    }
+
     pub fn list_inflight_paseo_runs(&self) -> Result<Vec<Run>> {
         self.store.list_inflight_paseo_runs()
     }

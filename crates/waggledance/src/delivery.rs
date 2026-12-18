@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use waggledance_core::config::{ActiveLoad, Cap, LimitsConfig, Spend};
 use waggledance_core::domain::{
     dependency_gate, reply_event_id, DependencyGate, ReplyEvent, ReplyKind, Run,
 };
@@ -54,6 +55,8 @@ struct State {
     inflight: HashSet<String>,
     not_before: HashMap<String, Instant>,
     quiet_until: HashMap<String, Instant>,
+    held: HashMap<String, Cap>,
+    budget_warned: bool,
 }
 
 struct Notice {
@@ -150,6 +153,41 @@ fn notice_text(project: &str, run_id: &str, status: &str) -> String {
              no action needed; read it with waggledance_await {{\"run_id\": \"{run_id}\"}}."
         )
     }
+}
+
+struct Capacity {
+    limits: LimitsConfig,
+    load: ActiveLoad,
+    spend: Spend,
+}
+
+impl Capacity {
+    fn unlimited() -> Self {
+        Self {
+            limits: LimitsConfig::default(),
+            load: ActiveLoad::default(),
+            spend: Spend::Unknown,
+        }
+    }
+
+    fn refusal(&self, project: &str, upkeep: bool) -> Option<(Cap, String)> {
+        self.limits.refusal(&self.load, project, upkeep, self.spend)
+    }
+
+    fn admit(&mut self, project: &str, upkeep: bool) {
+        self.load.add(project, upkeep);
+    }
+}
+
+pub(crate) fn day_start_rfc3339() -> String {
+    let start = waggledance_core::usage_rows::day_start_ms(waggledance_core::usage_rows::today());
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(start) * 1_000_000)
+        .ok()
+        .and_then(|at| {
+            at.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_default()
 }
 
 fn minutes_between(from: &str, to: &str) -> i64 {
@@ -564,20 +602,76 @@ impl Delivery {
                 tracing::warn!("delivery could not list queued leader runs: {e}");
                 Vec::new()
             });
+        let mut queue: Vec<(Run, bool)> = Vec::new();
         for project_id in projects {
             for run in self.deliverable(&project_id) {
-                {
-                    let mut s = self.state.lock().unwrap();
-                    if !s.inflight.insert(run.id.clone()) {
-                        continue;
-                    }
-                }
-                let this = self.clone();
-                deliveries.spawn(async move {
-                    this.deliver(&run).await;
-                    this.state.lock().unwrap().inflight.remove(&run.id);
-                });
+                let upkeep = self.is_upkeep(&run);
+                queue.push((run, upkeep));
             }
+        }
+        queue.sort_by_key(|(_, upkeep)| *upkeep);
+        let mut capacity = self.capacity();
+        for (run, upkeep) in queue {
+            if let Some((cap, why)) = capacity.refusal(&run.project_id, upkeep) {
+                self.hold(&run, cap, &why);
+                continue;
+            }
+            {
+                let mut s = self.state.lock().unwrap();
+                if !s.inflight.insert(run.id.clone()) {
+                    continue;
+                }
+                s.held.remove(&run.id);
+            }
+            capacity.admit(&run.project_id, upkeep);
+            let this = self.clone();
+            deliveries.spawn(async move {
+                this.deliver(&run).await;
+                this.state.lock().unwrap().inflight.remove(&run.id);
+            });
+        }
+    }
+
+    fn is_upkeep(&self, run: &Run) -> bool {
+        matches!(
+            self.engine.run_request_id(&run.id),
+            Ok(Some(request)) if request.starts_with("upkeep-")
+        )
+    }
+
+    fn capacity(&self) -> Capacity {
+        let limits = self.engine.config.limits.clone();
+        if !limits.is_set() {
+            return Capacity::unlimited();
+        }
+        let load = self.engine.active_load().unwrap_or_else(|e| {
+            tracing::warn!("delivery could not count active runs: {e}");
+            ActiveLoad::default()
+        });
+        let spend = if limits.daily_budget_usd.is_some() {
+            let since = day_start_rfc3339();
+            let spend = self.engine.spend_since(&since).unwrap_or(Spend::Unknown);
+            if spend == Spend::Unknown
+                && !std::mem::replace(&mut self.state.lock().unwrap().budget_warned, true)
+            {
+                tracing::warn!("daily_budget_usd is set but run cost is unknown: not enforced");
+            }
+            spend
+        } else {
+            Spend::Unknown
+        };
+        Capacity {
+            limits,
+            load,
+            spend,
+        }
+    }
+
+    fn hold(&self, run: &Run, cap: Cap, why: &str) {
+        let fresh = self.state.lock().unwrap().held.insert(run.id.clone(), cap) != Some(cap);
+        if fresh {
+            tracing::info!("run {} stays queued: {why}", run.id);
+            self.add_header(&run.id, &format!("[waggledance] queued: {why}"));
         }
     }
 
@@ -4663,5 +4757,132 @@ mod tests {
             wd_mail += 1;
         }
         assert_eq!(wd_mail, 2);
+    }
+
+    fn limited(limits: LimitsConfig) -> Config {
+        Config {
+            limits,
+            ..Config::default()
+        }
+    }
+
+    fn occupy(r: &Rig, project: &str, id: &str, request: &str) {
+        let run = Run {
+            id: id.into(),
+            project_id: project.into(),
+            pane_id: "paseo:busy".into(),
+            preset_label: None,
+            task: format!("occupied {id}"),
+            baseline: String::new(),
+            marker: String::new(),
+            status: "working".into(),
+            created_at: "2026-10-14T13:00:00Z".into(),
+            updated_at: "2026-10-14T13:00:00Z".into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, Some(request), None)
+            .unwrap();
+    }
+
+    fn queue_upkeep(r: &Rig, project: &str, id: &str, request: &str) {
+        r.queue(project, id, &format!("task {id}"), None);
+        r.engine.set_run_request(id, request).unwrap();
+    }
+
+    fn settled_rig(config: Config) -> Rig {
+        let r = rig_with(config);
+        r.delivery.state.lock().unwrap().recovered = true;
+        r
+    }
+
+    #[tokio::test]
+    async fn over_the_upkeep_cap_upkeep_queues_and_owner_work_still_starts() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_upkeep: Some(1),
+            ..LimitsConfig::default()
+        }));
+        occupy(&r, "proj-1", "run-busy", "upkeep-proj-1-a-1");
+        queue_upkeep(&r, "proj-1", "run-up", "upkeep-proj-1-b-1");
+        r.queue("proj-1", "run-owner", "owner task", Some("lead"));
+        r.tick().await;
+        assert_eq!(r.status("run-up"), "queued");
+        assert_ne!(r.status("run-owner"), "queued");
+        let header = r
+            .delivery
+            .state
+            .lock()
+            .unwrap()
+            .headers
+            .get("run-up")
+            .cloned();
+        assert!(header.unwrap().contains("max_active_upkeep"));
+    }
+
+    #[tokio::test]
+    async fn the_global_cap_holds_owner_work_and_owner_goes_before_upkeep() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_global: Some(1),
+            ..LimitsConfig::default()
+        }));
+        queue_upkeep(&r, "proj-1", "run-up", "upkeep-proj-1-b-1");
+        r.queue_at(
+            "proj-2",
+            "run-owner",
+            "owner task",
+            None,
+            "2026-10-14T14:05:00Z",
+        );
+        r.tick().await;
+        assert_ne!(r.status("run-owner"), "queued");
+        assert_eq!(r.status("run-up"), "queued");
+        occupy(&r, "proj-2", "run-busy", "plain");
+        r.queue("proj-2", "run-owner-2", "owner two", None);
+        r.tick().await;
+        assert_eq!(r.status("run-owner-2"), "queued");
+    }
+
+    #[tokio::test]
+    async fn the_project_cap_holds_one_project_without_stalling_another() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_per_project: Some(1),
+            ..LimitsConfig::default()
+        }));
+        occupy(&r, "proj-1", "run-busy", "plain");
+        r.queue("proj-1", "run-a", "a", None);
+        r.queue("proj-2", "run-b", "b", None);
+        r.tick().await;
+        assert_eq!(r.status("run-a"), "queued");
+        assert_ne!(r.status("run-b"), "queued");
+    }
+
+    #[tokio::test]
+    async fn without_a_limits_section_everything_is_sent() {
+        let r = settled_rig(Config::default());
+        for n in 0..4 {
+            queue_upkeep(
+                &r,
+                "proj-1",
+                &format!("run-{n}"),
+                &format!("upkeep-proj-1-k{n}-1"),
+            );
+        }
+        r.tick().await;
+        for n in 0..4 {
+            assert_ne!(r.status(&format!("run-{n}")), "queued");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_budget_with_unknown_cost_blocks_nothing() {
+        let r = settled_rig(limited(LimitsConfig {
+            daily_budget_usd: Some(0.01),
+            ..LimitsConfig::default()
+        }));
+        queue_upkeep(&r, "proj-1", "run-up", "upkeep-proj-1-b-1");
+        r.tick().await;
+        assert_ne!(r.status("run-up"), "queued");
+        assert!(r.delivery.state.lock().unwrap().budget_warned);
+        let view = crate::upkeep::status(&r.engine).unwrap().limits;
+        assert!(view.warning.unwrap().contains("unknown"));
     }
 }

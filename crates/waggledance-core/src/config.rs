@@ -22,6 +22,7 @@ pub struct Config {
     pub intake: IntakeConfig,
     pub upkeep: Option<UpkeepConfig>,
     pub fleet: FleetConfig,
+    pub limits: LimitsConfig,
     #[serde(default)]
     pub reply_routes: Vec<ReplyRouteConfig>,
 }
@@ -158,6 +159,120 @@ impl Default for UpkeepConfig {
             daily_at: None,
             daily_utc_offset: None,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LimitsConfig {
+    pub max_active_global: Option<u32>,
+    pub max_active_per_project: Option<u32>,
+    pub max_active_upkeep: Option<u32>,
+    pub daily_budget_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Cap {
+    Global,
+    Project,
+    Upkeep,
+    Budget,
+}
+
+impl Cap {
+    pub fn key(self) -> &'static str {
+        match self {
+            Cap::Global => "max_active_global",
+            Cap::Project => "max_active_per_project",
+            Cap::Upkeep => "max_active_upkeep",
+            Cap::Budget => "daily_budget_usd",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Spend {
+    Known(f64),
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveLoad {
+    pub global: u32,
+    pub upkeep: u32,
+    pub projects: std::collections::BTreeMap<String, u32>,
+}
+
+impl ActiveLoad {
+    pub fn from_rows(rows: &[(String, bool, u32)]) -> Self {
+        let mut load = Self::default();
+        for (project, upkeep, n) in rows {
+            for _ in 0..*n {
+                load.add(project, *upkeep);
+            }
+        }
+        load
+    }
+
+    pub fn add(&mut self, project: &str, upkeep: bool) {
+        self.global += 1;
+        if upkeep {
+            self.upkeep += 1;
+        }
+        *self.projects.entry(project.to_string()).or_default() += 1;
+    }
+
+    pub fn in_project(&self, project: &str) -> u32 {
+        self.projects.get(project).copied().unwrap_or(0)
+    }
+}
+
+impl LimitsConfig {
+    pub fn is_set(&self) -> bool {
+        self.max_active_global.is_some()
+            || self.max_active_per_project.is_some()
+            || self.max_active_upkeep.is_some()
+            || self.daily_budget_usd.is_some()
+    }
+
+    pub fn refusal(
+        &self,
+        load: &ActiveLoad,
+        project: &str,
+        upkeep: bool,
+        spend: Spend,
+    ) -> Option<(Cap, String)> {
+        let reached = |cap: Cap, have: u32, max: Option<u32>| {
+            max.filter(|max| have >= *max).map(|max| {
+                (
+                    cap,
+                    format!("{} = {max} reached ({have} active)", cap.key()),
+                )
+            })
+        };
+        reached(Cap::Global, load.global, self.max_active_global)
+            .or_else(|| {
+                reached(
+                    Cap::Project,
+                    load.in_project(project),
+                    self.max_active_per_project,
+                )
+            })
+            .or_else(|| {
+                upkeep
+                    .then(|| reached(Cap::Upkeep, load.upkeep, self.max_active_upkeep))
+                    .flatten()
+            })
+            .or_else(|| match (upkeep, self.daily_budget_usd, spend) {
+                (true, Some(budget), Spend::Known(spent)) if spent >= budget => Some((
+                    Cap::Budget,
+                    format!(
+                        "{} = {budget} reached ({spent} spent today)",
+                        Cap::Budget.key()
+                    ),
+                )),
+                _ => None,
+            })
     }
 }
 
@@ -1677,5 +1792,86 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn load(rows: &[(&str, bool, u32)]) -> ActiveLoad {
+        let rows: Vec<(String, bool, u32)> = rows
+            .iter()
+            .map(|(p, u, n)| (p.to_string(), *u, *n))
+            .collect();
+        ActiveLoad::from_rows(&rows)
+    }
+
+    #[test]
+    fn absent_limits_section_refuses_nothing() {
+        let config: Config = toml::from_str("").unwrap();
+        assert!(!config.limits.is_set());
+        let busy = load(&[("a", true, 500), ("a", false, 500)]);
+        assert_eq!(
+            config.limits.refusal(&busy, "a", true, Spend::Known(1e9)),
+            None
+        );
+    }
+
+    #[test]
+    fn limits_parse_each_key_independently() {
+        let config: Config = toml::from_str("[limits]\nmax_active_upkeep = 2\n").unwrap();
+        assert_eq!(config.limits.max_active_upkeep, Some(2));
+        assert_eq!(config.limits.max_active_global, None);
+        assert_eq!(config.limits.daily_budget_usd, None);
+    }
+
+    #[test]
+    fn upkeep_cap_refuses_upkeep_but_not_owner_work() {
+        let limits = LimitsConfig {
+            max_active_upkeep: Some(2),
+            ..LimitsConfig::default()
+        };
+        let busy = load(&[("a", true, 2)]);
+        let refused = limits.refusal(&busy, "a", true, Spend::Unknown);
+        assert_eq!(refused.map(|(cap, _)| cap), Some(Cap::Upkeep));
+        assert_eq!(limits.refusal(&busy, "a", false, Spend::Unknown), None);
+    }
+
+    #[test]
+    fn global_and_project_caps_hold_owner_work_too() {
+        let limits = LimitsConfig {
+            max_active_global: Some(3),
+            max_active_per_project: Some(2),
+            ..LimitsConfig::default()
+        };
+        let one_project = load(&[("a", false, 2)]);
+        assert_eq!(
+            limits
+                .refusal(&one_project, "a", false, Spend::Unknown)
+                .map(|(c, _)| c),
+            Some(Cap::Project)
+        );
+        assert_eq!(
+            limits.refusal(&one_project, "b", false, Spend::Unknown),
+            None
+        );
+        let full = load(&[("a", false, 2), ("b", false, 1)]);
+        let (cap, why) = limits.refusal(&full, "c", false, Spend::Unknown).unwrap();
+        assert_eq!(cap, Cap::Global);
+        assert!(why.contains("max_active_global"), "{why}");
+    }
+
+    #[test]
+    fn unknown_spend_never_blocks_and_known_overspend_queues_upkeep_only() {
+        let limits = LimitsConfig {
+            daily_budget_usd: Some(10.0),
+            ..LimitsConfig::default()
+        };
+        let none = ActiveLoad::default();
+        assert_eq!(limits.refusal(&none, "a", true, Spend::Unknown), None);
+        assert_eq!(limits.refusal(&none, "a", true, Spend::Known(9.0)), None);
+        assert_eq!(
+            limits
+                .refusal(&none, "a", true, Spend::Known(10.0))
+                .map(|(c, _)| c),
+            Some(Cap::Budget)
+        );
+        assert_eq!(limits.refusal(&none, "a", false, Spend::Known(50.0)), None);
     }
 }
