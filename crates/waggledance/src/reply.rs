@@ -143,7 +143,7 @@ impl RouteRunner for CommandRunner {
                 return Err(format!(
                     "route command `{program}` timed out after {}s",
                     timeout.as_secs()
-                ))
+                ));
             }
         };
 
@@ -826,7 +826,10 @@ mod tests {
         let sh = test_sh();
 
         let mut unrelated = std::process::Command::new(&sh)
-            .args(["-c", &format!("sleep 2; touch '{unrelated_late}'; sleep 30")])
+            .args([
+                "-c",
+                &format!("sleep 2; touch '{unrelated_late}'; sleep 30"),
+            ])
             .spawn()
             .unwrap();
 
