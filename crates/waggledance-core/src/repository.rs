@@ -712,6 +712,23 @@ impl SqliteStore {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    pub fn active_run_rows(&self) -> Result<Vec<(String, bool, u32)>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT project_id, COALESCE(request_id,'') LIKE 'upkeep-%', COUNT(*) FROM runs
+             WHERE status IN ('working','blocked') AND pane_id LIKE 'paseo:%'
+             GROUP BY project_id, 2",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? == 1,
+                r.get::<_, u32>(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn claim_queued_run(&self, id: &str) -> Result<bool> {
         let c = self.conn.lock().unwrap();
         let changed = c.execute(

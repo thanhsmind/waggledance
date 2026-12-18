@@ -8,7 +8,7 @@ bee:
   id: goal-verification
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs]
+  anchors: [crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
   sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/wd-goal-verification/protocol-v1.md]
 ---
 
@@ -54,3 +54,12 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - Cost is `unknown` on purpose. Per-run usage is read from agent transcript files keyed by session id, and no table joins it to a run id; `ReportRun.cost` stays `None` until one exists. A `0` there would claim a measurement nobody made. Cost per verified goal is `undetermined` at zero verified, `unknown` when verified is above zero but cost is unknown.
 - The window is runs created or updated inside it plus every open run, because the stale runs the report exists to expose are older than any window. The `rules` key in the output names each derivation; find the exact wording there, not here.
 - Human wait counts an open `blocked` interval up to now (a guess at intent: a run waiting on a human still costs the human's time). No migration was needed: everything comes from `runs`, `run_transitions` and `run_results`.
+
+## Limits (D10)
+
+- Read when: a queued run never starts while the fleet looks idle, upkeep stays queued, or `waggledance status` shows a limits warning.
+- Every `[limits]` key is optional and absent means unlimited; with none set, delivery builds an empty capacity and behaves as before.
+- Upkeep is recognised by a `request_id` that starts `upkeep-`, not by a stored priority. A priority column would need a migration and a second source of truth beside the id upkeep already mints; no migration was added. A `priority=owner` argument is therefore not a separate input: any run without that prefix is owner work.
+- Owner work skips only `max_active_upkeep` (and the budget). The global and per-project caps hold it too. Delivery sends owner runs before upkeep each tick, so a shared slot goes to the owner.
+- The budget reads the same `ReportRun.cost` as the report. While that is `unknown` the budget is not enforced and status warns; treating unknown as zero spent would claim a measurement nobody made. A known overspend queues upkeep only (a reading of D10, not a stated rule).
+- A held run stays `queued` and carries a header line naming the cap; active means `working` or `blocked` on a Paseo leader.
