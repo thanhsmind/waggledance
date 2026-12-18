@@ -7,12 +7,12 @@ use waggledance_core::bee_verdict::Request;
 use waggledance_core::domain::{Project, Run};
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const BUNDLE: &str = "/tmp/bee-wd-exchange/08075e20c";
+const BUNDLE: &str = "../waggledance-core/tests/fixtures/bee-verdict-v1";
 const RUN: &str = "run-recheck";
 const PROJECT: &str = "beehive";
 
 fn bundle(rel: &str) -> PathBuf {
-    let path = Path::new(BUNDLE).join(rel);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(BUNDLE).join(rel);
     assert!(path.exists(), "bundle file missing: {}", path.display());
     path
 }
