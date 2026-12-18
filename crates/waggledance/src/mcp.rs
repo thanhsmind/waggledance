@@ -1613,6 +1613,17 @@ fn handle_dispatch(
         Ok(None) => return tool_error(id, &format!("project not found: {project_id}")),
         Err(e) => return tool_error(id, &format!("project lookup failed: {e}")),
     };
+    if leader {
+        let (settings, _) = engine.project_settings(&project);
+        let mut paseo_settings = settings.paseo.clone();
+        if let Some(mode) = runtime.mode.as_ref() {
+            paseo_settings.mode = Some(mode.clone());
+        }
+        let mode = paseo::leader_mode(&engine.config.paseo, &paseo_settings, &project.id);
+        if let Err(why) = paseo::check_mode_allowed(&mode, &settings.permissions) {
+            return tool_error(id, &why);
+        }
+    }
     if let Some(request_id) = request_id {
         match engine.run_by_request(&project.id, request_id) {
             Ok(Some(run)) => return duplicate(id, &run),
@@ -2736,6 +2747,9 @@ fn handle_runs(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
                 "updated_at": r.updated_at
             });
             crate::verification::decorate(engine, r, &mut row);
+            let (requested, effective) = engine.run_modes(&r.id).unwrap_or_default();
+            row["mode_requested"] = json!(requested);
+            row["mode_effective"] = json!(effective);
             if run_id.is_some() {
                 row["task"] = json!(r.task);
             }
@@ -5804,6 +5818,124 @@ mod tests {
         assert_eq!(none_left["result"]["isError"], true);
         assert!(text_of(&none_left).contains("no unanswered permission request"));
         std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_permit_that_times_out_or_fails_grants_nothing_and_leaves_the_request_open() {
+        let (engine, project, data_dir, fake) = task_rig("task-permit-fails");
+        engine
+            .insert_permission_request(&permission("req-1", "2026-10-22T10:05:00Z"))
+            .unwrap();
+        fake.state.lock().unwrap().permit_fails = true;
+        for action in ["allow", "deny"] {
+            let resp = task_call(
+                &engine,
+                &fake,
+                &data_dir,
+                json!({ "corr": "t-1", "action": action }),
+            )
+            .await;
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            assert!(text_of(&resp).contains("failed"), "{}", text_of(&resp));
+        }
+        assert_eq!(
+            engine.unanswered_permission_requests("t-1").unwrap().len(),
+            1
+        );
+        assert!(fake
+            .calls()
+            .iter()
+            .all(|c| matches!(c, paseo::fake::Call::Permit(_, _, _))));
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_permit_lookup_that_fails_grants_nothing() {
+        let (engine, project, data_dir, fake) = task_rig("task-permit-lookup");
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "t-1", "action": "allow" }),
+        )
+        .await;
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        assert!(fake
+            .calls()
+            .iter()
+            .all(|c| !matches!(c, paseo::fake::Call::Permit(_, _, _))));
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn dispatch_to_a_leader_refuses_a_mode_outside_allowed_modes_naming_the_list() {
+        let (engine, project, data_dir) = leader_engine("allowed-modes", true, true, true);
+        write(
+            &project.root_path,
+            ".waggledance.toml",
+            "[permissions]\nallowed_modes = [\"default\"]\n",
+        );
+        let _ = data_dir;
+        for args in [
+            json!({ "project": project.id, "task": "go", "leader": true, "mode": "bypassPermissions" }),
+            json!({ "project": project.id, "task": "go", "leader": true }),
+        ] {
+            let resp = call_tool(&engine, "waggledance_dispatch", args);
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            let text = text_of(&resp);
+            assert!(text.contains("allowed_modes [default]"), "{text}");
+        }
+        assert!(engine.list_runs(&project.id, 10).unwrap().is_empty());
+        let ok = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({ "project": project.id, "task": "go", "leader": true, "mode": "default" }),
+        );
+        assert_ne!(ok["result"]["isError"], true, "{ok}");
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn runs_show_exposes_the_requested_and_effective_leader_mode() {
+        let engine = empty_engine();
+        let project = engine
+            .ensure_project(&std::env::temp_dir(), Some("pm"))
+            .unwrap();
+        let run = Run {
+            id: "run-m".into(),
+            project_id: project.id.clone(),
+            pane_id: "paseo:a".into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: String::new(),
+            marker: "m".into(),
+            status: "done".into(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        };
+        engine.insert_run(&run, None).unwrap();
+        engine
+            .set_run_modes("run-m", "default", Some("acceptEdits"))
+            .unwrap();
+        let resp = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-m" }));
+        let row = &resp["result"]["structuredContent"]["runs"][0];
+        assert_eq!(row["mode_requested"], "default");
+        assert_eq!(row["mode_effective"], "acceptEdits");
+    }
+
+    #[test]
+    fn bee_upgrade_with_an_unusable_approval_applies_nothing() {
+        let engine = empty_engine();
+        for args in [
+            json!({ "apply": true, "projects": "x" }),
+            json!({ "apply": true, "projects": [1] }),
+            json!({ "apply": "true", "projects": ["x"] }),
+            json!({ "apply": true }),
+        ] {
+            let resp = call_tool(&engine, "waggledance_bee_upgrade", args);
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            assert!(resp["result"]["structuredContent"].is_null(), "{resp}");
+        }
     }
 
     #[tokio::test]

@@ -286,6 +286,25 @@ impl SqliteStore {
         }
     }
 
+    pub fn set_run_modes(&self, id: &str, requested: &str, effective: Option<&str>) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE runs SET leader_mode_requested=?2, leader_mode_effective=?3 WHERE id=?1",
+            params![id, requested, effective],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_modes(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt =
+            c.prepare("SELECT leader_mode_requested, leader_mode_effective FROM runs WHERE id=?1")?;
+        let mut rows = stmt.query(params![id])?;
+        match rows.next()? {
+            Some(r) => Ok((r.get(0)?, r.get(1)?)),
+            None => Ok((None, None)),
+        }
+    }
+
     pub fn runs_on_pane(&self, pane_id: &str) -> Result<Vec<Run>> {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(
@@ -1724,10 +1743,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (20, migration_20_inbox_answered),
     (21, migration_21_run_transitions),
     (22, migration_22_run_results),
+    (23, migration_23_run_modes),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1744,6 +1764,22 @@ fn migrate(conn: &Connection) -> Result<()> {
         step(conn)?;
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
+    }
+    Ok(())
+}
+
+fn migration_23_run_modes(conn: &Connection) -> Result<()> {
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs {
+        for column in ["leader_mode_requested", "leader_mode_effective"] {
+            if !has_column(conn, "runs", column)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"), [])?;
+            }
+        }
     }
     Ok(())
 }

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use waggledance_core::config::PaseoConfig;
 use waggledance_core::domain::{LeaderHold, Project};
 use waggledance_core::engine::now_rfc3339;
-use waggledance_core::project_settings::ProjectPaseo;
+use waggledance_core::project_settings::{ProjectPaseo, ProjectPermissions};
 use waggledance_core::Engine;
 
 pub const ROLE_LABEL: &str = "waggledance.role=leader";
@@ -1252,8 +1252,41 @@ fn either(file: &Option<String>, global: &str) -> String {
         .unwrap_or_else(|| global.to_string())
 }
 
-pub fn leader_mode(config: &PaseoConfig, settings: &ProjectPaseo) -> String {
-    either(&settings.mode, &config.mode)
+pub fn leader_mode(config: &PaseoConfig, settings: &ProjectPaseo, project_id: &str) -> String {
+    let explicit = settings.mode.as_ref().is_some_and(|m| !m.is_empty());
+    let pilot = config.safe_mode_pilot.iter().any(|p| p == project_id);
+    match (explicit, pilot) {
+        (false, true) => config.safe_mode.clone(),
+        _ => either(&settings.mode, &config.mode),
+    }
+}
+
+pub fn check_mode_allowed(
+    mode: &str,
+    permissions: &ProjectPermissions,
+) -> std::result::Result<(), String> {
+    let allowed = &permissions.allowed_modes;
+    if mode.is_empty() || allowed.is_empty() || allowed.iter().any(|a| a == mode) {
+        return Ok(());
+    }
+    Err(format!(
+        "leader mode {mode} is not in this project's allowed_modes [{}] ({})",
+        allowed.join(", "),
+        waggledance_core::project_settings::FILE_NAME
+    ))
+}
+
+pub fn filter_env(env: Vec<String>, permissions: &ProjectPermissions) -> Vec<String> {
+    let allow = &permissions.env_allow;
+    if allow.is_empty() {
+        return env;
+    }
+    env.into_iter()
+        .filter(|entry| {
+            let key = entry.split('=').next().unwrap_or(entry);
+            allow.iter().any(|a| a == key)
+        })
+        .collect()
 }
 
 pub async fn resolve_leader(
@@ -1301,7 +1334,7 @@ pub async fn resolve_leader(
         .collect(),
         reason,
         provider,
-        mode: leader_mode(config, settings),
+        mode: leader_mode(config, settings, &project.id),
         thinking: either(&settings.thinking, &config.thinking),
     })
 }
@@ -1374,6 +1407,7 @@ pub mod fake {
         pub stuck: std::collections::HashSet<String>,
         pub labelled: HashMap<String, Vec<String>>,
         pub archive_fails: std::collections::HashSet<String>,
+        pub permit_fails: bool,
         pub appear_after: Duration,
         pub run_after: Duration,
         pub gone_after_run: bool,
@@ -1700,6 +1734,13 @@ pub mod fake {
 
         async fn permit(&self, id: &str, req_id: &str, allow: bool) -> Result<()> {
             self.record(Call::Permit(id.to_string(), req_id.to_string(), allow));
+            if self.state.lock().unwrap().permit_fails {
+                return Err(PaseoError::Timeout {
+                    binary: "fake".into(),
+                    command: "permit".into(),
+                    secs: 15,
+                });
+            }
             Ok(())
         }
 
@@ -2916,9 +2957,65 @@ mod tests {
             mode: String::new(),
             ..PaseoConfig::default()
         };
-        assert_eq!(leader_mode(&empty, &none), "");
+        assert_eq!(leader_mode(&empty, &none, "p-1"), "");
         let args = argv(&empty, &none).await;
         assert!(!args.iter().any(|a| a == "--mode"), "{args:?}");
+    }
+
+    #[test]
+    fn pilot_projects_get_the_safe_mode_and_everyone_else_keeps_the_global_mode() {
+        let config = PaseoConfig {
+            safe_mode_pilot: vec!["pilot".into()],
+            ..PaseoConfig::default()
+        };
+        let none = ProjectPaseo::default();
+        assert_eq!(leader_mode(&config, &none, "pilot"), "default");
+        assert_eq!(leader_mode(&config, &none, "other"), "bypassPermissions");
+        let explicit = ProjectPaseo {
+            mode: Some("bypassPermissions".into()),
+            ..ProjectPaseo::default()
+        };
+        assert_eq!(
+            leader_mode(&config, &explicit, "pilot"),
+            "bypassPermissions"
+        );
+        let blank = ProjectPaseo {
+            mode: Some(String::new()),
+            ..ProjectPaseo::default()
+        };
+        assert_eq!(leader_mode(&config, &blank, "pilot"), "default");
+        let custom = PaseoConfig {
+            safe_mode: "acceptEdits".into(),
+            ..config
+        };
+        assert_eq!(leader_mode(&custom, &none, "pilot"), "acceptEdits");
+    }
+
+    #[test]
+    fn a_mode_outside_allowed_modes_is_refused_naming_the_list_and_never_upgraded() {
+        let open = ProjectPermissions::default();
+        assert!(check_mode_allowed("bypassPermissions", &open).is_ok());
+        let tight = ProjectPermissions {
+            allowed_modes: vec!["default".into(), "acceptEdits".into()],
+            env_allow: Vec::new(),
+        };
+        assert!(check_mode_allowed("default", &tight).is_ok());
+        assert!(check_mode_allowed("", &tight).is_ok());
+        let err = check_mode_allowed("bypassPermissions", &tight).unwrap_err();
+        assert!(err.contains("bypassPermissions"), "{err}");
+        assert!(err.contains("[default, acceptEdits]"), "{err}");
+    }
+
+    #[test]
+    fn env_allow_keeps_only_the_named_variables_and_an_empty_list_filters_nothing() {
+        let env = leader_env("run-1", Some("t-abc:2"));
+        let open = ProjectPermissions::default();
+        assert_eq!(filter_env(env.clone(), &open), env);
+        let tight = ProjectPermissions {
+            allowed_modes: Vec::new(),
+            env_allow: vec!["WAGGLEDANCE_RUN_ID".into()],
+        };
+        assert_eq!(filter_env(env, &tight), ["WAGGLEDANCE_RUN_ID=run-1"]);
     }
 
     fn set_modes(fake: &FakePaseo) -> Vec<(String, String)> {

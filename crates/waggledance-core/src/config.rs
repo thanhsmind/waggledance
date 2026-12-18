@@ -41,6 +41,8 @@ pub struct PaseoConfig {
     pub binary: String,
     pub provider: String,
     pub mode: String,
+    pub safe_mode: String,
+    pub safe_mode_pilot: Vec<String>,
     pub thinking: String,
     pub turn_timeout_secs: u64,
     pub leader_idle_minutes: u64,
@@ -55,6 +57,8 @@ impl Default for PaseoConfig {
             binary: String::new(),
             provider: String::new(),
             mode: "bypassPermissions".into(),
+            safe_mode: "default".into(),
+            safe_mode_pilot: Vec::new(),
             thinking: String::new(),
             turn_timeout_secs: 3600,
             leader_idle_minutes: 30,
@@ -1267,6 +1271,13 @@ mod tests {
         assert_eq!(c.paseo.leader_idle_minutes, 30);
         assert!(c.paseo.provider.is_empty() && c.paseo.thinking.is_empty());
         assert_eq!(c.paseo.mode, "bypassPermissions");
+        assert_eq!(c.paseo.safe_mode, "default");
+        assert!(c.paseo.safe_mode_pilot.is_empty());
+        let pilot: Config =
+            toml::from_str("[paseo]\nsafe_mode = \"acceptEdits\"\nsafe_mode_pilot = [\"p-1\"]\n")
+                .unwrap();
+        assert_eq!(pilot.paseo.safe_mode, "acceptEdits");
+        assert_eq!(pilot.paseo.safe_mode_pilot, ["p-1"]);
 
         let parsed: Config = toml::from_str(
             "[paseo]\nenabled = true\nbinary = \"/opt/paseo\"\n\n[[paseo.leaders]]\nproject = \"waggledance\"\nworkspace = \"wks_a\"\n\n[[paseo.leaders]]\nproject = \"p-2\"\nworkspace = \"wks_b\"\n",
