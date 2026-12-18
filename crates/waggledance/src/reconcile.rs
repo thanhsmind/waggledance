@@ -217,6 +217,7 @@ pub fn run_cli(project: Option<&str>, apply: bool) -> Result<Value> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use waggledance_core::repository::Requeue;
     use waggledance_core::SqliteStore;
 
     fn at(hours_ago: i64, now: OffsetDateTime) -> String {
@@ -448,5 +449,206 @@ mod tests {
         );
         assert_eq!(stale_count(&engine, now).unwrap(), 2);
         assert_eq!(stale_line(2), "stale runs: 2 open run(s) silent >24h");
+    }
+
+    #[tokio::test]
+    async fn nine_old_working_runs_close_once_across_a_restart_and_a_retry() {
+        let now = OffsetDateTime::now_utc();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("registry.db");
+        assert!(db.starts_with(dir.path()));
+        let open = || {
+            Engine::new(
+                SqliteStore::open(&db).unwrap(),
+                waggledance_core::Config::default(),
+            )
+        };
+        let engine = open();
+        let stamp = at(90 * 24, now);
+        let ids: Vec<String> = (0..9).map(|i| format!("old-{i}")).collect();
+        let mut panes = HashMap::new();
+        for (i, id) in ids.iter().enumerate() {
+            let pane = format!("paseo:gone-{i}");
+            let mut r = run(id, &pane, "working", &stamp);
+            r.project_id = if i == 0 { "beehive" } else { "goglbe-tools" }.into();
+            engine.insert_run(&r, None).unwrap();
+            panes.insert(pane, Some(false));
+        }
+        let live = Fake(panes);
+        let count = |engine: &Engine, id: &str| engine.run_transitions(id).unwrap().len();
+        let applied_lost = |engine: &Engine, id: &str| {
+            engine
+                .run_transitions(id)
+                .unwrap()
+                .iter()
+                .filter(|t| t.applied && t.to_status == "lost")
+                .count()
+        };
+        let before: Vec<usize> = ids.iter().map(|id| count(&engine, id)).collect();
+
+        let dry = reconcile(&engine, &live, None, false, now).await.unwrap();
+        assert_eq!(dry["closed"], 0);
+        let rows = dry["runs"].as_array().unwrap();
+        assert_eq!(rows.len(), 9);
+        assert!(rows.iter().all(|r| r["verdict"] == "close_lost"));
+        assert!(rows.iter().all(|r| r.get("result").is_none()));
+        for (id, n) in ids.iter().zip(&before) {
+            assert_eq!(engine.get_run(id).unwrap().unwrap().status, "working");
+            assert_eq!(count(&engine, id), *n);
+        }
+
+        let out = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(out["closed"], 9);
+        assert_eq!(out["runs"].as_array().unwrap().len(), 9);
+        for id in &ids {
+            assert_eq!(engine.get_run(id).unwrap().unwrap().status, "lost");
+            assert_eq!(applied_lost(&engine, id), 1);
+            let last = engine.run_transitions(id).unwrap().pop().unwrap();
+            assert_eq!(last.actor, ACTOR);
+            assert_eq!(last.reason.as_deref(), Some(REASON));
+            assert!(last.applied);
+        }
+        let closed_counts: Vec<usize> = ids.iter().map(|id| count(&engine, id)).collect();
+        drop(engine);
+
+        let engine = open();
+        for (id, n) in ids.iter().zip(&closed_counts) {
+            assert_eq!(engine.get_run(id).unwrap().unwrap().status, "lost");
+            assert_eq!(count(&engine, id), *n);
+        }
+
+        let again = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(again["closed"], 0);
+        assert_eq!(again["runs"].as_array().unwrap().len(), 0);
+        for id in &ids {
+            assert_eq!(engine.requeue_run(id).unwrap(), Requeue::NotWorking);
+            assert_eq!(engine.get_run(id).unwrap().unwrap().status, "lost");
+        }
+        for (id, n) in ids.iter().zip(&closed_counts) {
+            assert_eq!(count(&engine, id), *n);
+            assert_eq!(applied_lost(&engine, id), 1);
+        }
+
+        let late = engine
+            .finish_run(
+                &ids[0],
+                "done",
+                &now_rfc3339(),
+                Some("late"),
+                None,
+                "delivery",
+                None,
+            )
+            .unwrap();
+        assert!(matches!(late, StatusWrite::Refused { .. }));
+        assert_eq!(engine.get_run(&ids[0]).unwrap().unwrap().status, "lost");
+        assert_eq!(applied_lost(&engine, &ids[0]), 1);
+        assert!(engine
+            .run_transitions(&ids[0])
+            .unwrap()
+            .iter()
+            .all(|t| !t.applied || t.to_status != "done"));
+        assert_eq!(stale_count(&engine, now).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn mixed_liveness_runs_hold_steady_across_two_reopens_and_three_applies() {
+        let now = OffsetDateTime::now_utc();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("wg21t.db");
+        let open = || {
+            Engine::new(
+                SqliteStore::open(&db).unwrap(),
+                waggledance_core::Config::default(),
+            )
+        };
+        let liveness: [Option<bool>; 9] = [
+            Some(false),
+            None,
+            Some(false),
+            Some(true),
+            Some(false),
+            None,
+            Some(false),
+            Some(false),
+            Some(false),
+        ];
+        let stamp = at(24 * 90, now);
+        let engine = open();
+        let mut panes = HashMap::new();
+        let ids: Vec<String> = (0..9).map(|i| format!("aged-{i}")).collect();
+        for (i, id) in ids.iter().enumerate() {
+            let pane = format!("pane-{i}");
+            engine
+                .insert_run(&run(id, &pane, "working", &stamp), None)
+                .unwrap();
+            if let Some(alive) = liveness[i] {
+                panes.insert(pane, Some(alive));
+            }
+        }
+        let live = Fake(panes);
+        let snapshot = |engine: &Engine| -> Vec<(String, usize, usize)> {
+            ids.iter()
+                .map(|id| {
+                    let t = engine.run_transitions(id).unwrap();
+                    (
+                        engine.get_run(id).unwrap().unwrap().status,
+                        t.len(),
+                        t.iter().filter(|t| t.applied).count(),
+                    )
+                })
+                .collect()
+        };
+
+        let first = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(first["closed"], 6);
+        let baseline = snapshot(&engine);
+        for (i, (status, total, applied)) in baseline.iter().enumerate() {
+            if liveness[i] == Some(false) {
+                assert_eq!(status, "lost");
+                assert_eq!((*total, *applied), (1, 1));
+            } else {
+                assert_eq!(status, "working");
+                assert_eq!((*total, *applied), (0, 0));
+            }
+        }
+        drop(engine);
+
+        for _ in 0..2 {
+            let engine = open();
+            assert_eq!(snapshot(&engine), baseline);
+            let again = reconcile(&engine, &live, None, true, now).await.unwrap();
+            assert_eq!(again["closed"], 0);
+            let rows = again["runs"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert!(rows.iter().all(|r| r.get("result").is_none()));
+            assert_eq!(snapshot(&engine), baseline);
+        }
+
+        let engine = open();
+        let closed = &ids[0];
+        let cross = engine
+            .update_run_status(closed, "done", &now_rfc3339(), None, None, "tester", None)
+            .unwrap();
+        assert_eq!(
+            cross,
+            StatusWrite::Refused {
+                current: "lost".into()
+            }
+        );
+        let refused = engine.run_transitions(closed).unwrap().pop().unwrap();
+        assert!(!refused.applied);
+        assert_eq!(refused.to_status, "done");
+        let after_refusal = snapshot(&engine);
+        assert_eq!(after_refusal[0], ("lost".to_string(), 2, 1));
+        assert_eq!(&after_refusal[1..], &baseline[1..]);
+
+        let repeat = engine
+            .update_run_status(closed, "lost", &now_rfc3339(), None, None, "tester", None)
+            .unwrap();
+        assert_eq!(repeat, StatusWrite::Applied);
+        let after_repeat = snapshot(&engine);
+        assert_eq!(after_repeat[0], ("lost".to_string(), 3, 2));
+        assert_ne!(after_repeat, after_refusal);
     }
 }
