@@ -2332,6 +2332,212 @@ mod tests {
         }
     }
 
+    fn dispatch_after(
+        r: &Rig,
+        id: &str,
+        request: &str,
+        task: &str,
+        deps: &[&str],
+    ) -> Result<String, String> {
+        let wanted: Vec<String> = deps.iter().map(|d| d.to_string()).collect();
+        let resolved = r
+            .engine
+            .resolve_dependencies("proj-1", Some(request), &wanted)?;
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: task.into(),
+            baseline: "2026-10-14T14:00:00Z".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-10-14T14:00:01Z".into(),
+            updated_at: "2026-10-14T14:00:01Z".into(),
+        };
+        r.engine
+            .insert_leader_run_after(
+                &run,
+                Some(request),
+                None,
+                None,
+                false,
+                &waggledance_core::domain::LeaderRuntime::default(),
+                &resolved,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    fn end_run(r: &Rig, id: &str, status: &str) {
+        r.engine
+            .update_run_status(id, status, "2026-12-18T00:00:00Z", None, None, "test", None)
+            .unwrap();
+    }
+
+    fn ever_started(r: &Rig, task: &str) -> bool {
+        r.started_tasks().iter().any(|t| t.contains(task))
+    }
+
+    fn proj_runs(r: &Rig) -> usize {
+        r.engine.list_runs("proj-1", 1000).unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_chain_holds_b_queued_while_a_runs_and_releases_b_once_a_is_verified() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        dispatch_after(&r, "run-b", "req-b", "task-of-b", &["req-a"]).unwrap();
+        r.tick().await;
+        assert!(ever_started(&r, "task-of-a"));
+        assert!(!ever_started(&r, "task-of-b"));
+        assert_eq!(r.status("run-b"), "queued");
+        end_run(&r, "run-a", "done");
+        r.tick().await;
+        assert_eq!(r.status("run-b"), "queued");
+        assert!(!ever_started(&r, "task-of-b"));
+        record_verdict(&r, "run-a", "verified");
+        r.tick().await;
+        assert!(ever_started(&r, "task-of-b"));
+        assert_ne!(r.status("run-b"), "queued");
+        r.tick().await;
+        assert_eq!(
+            r.started_tasks()
+                .iter()
+                .filter(|t| t.contains("task-of-b"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dependency_rejected_while_b_waits_blocks_b_with_a_reason_naming_a() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        dispatch_after(&r, "run-b", "req-b", "task-of-b", &["run-a"]).unwrap();
+        r.tick().await;
+        assert_eq!(r.status("run-b"), "queued");
+        end_run(&r, "run-a", "done");
+        record_verdict(&r, "run-a", "rejected");
+        r.tick().await;
+        assert_eq!(r.status("run-b"), "blocked");
+        let last = r.engine.run_transitions("run-b").unwrap().pop().unwrap();
+        assert_eq!(last.to_status, "blocked");
+        assert!(last.applied);
+        assert_eq!(last.actor, "delivery");
+        let reason = last.reason.unwrap();
+        assert!(
+            reason.contains("run-a") && reason.contains("rejected"),
+            "{reason}"
+        );
+        r.tick().await;
+        assert!(!ever_started(&r, "task-of-b"));
+        assert_eq!(r.status("run-b"), "blocked");
+    }
+
+    #[tokio::test]
+    async fn one_unverified_dependency_of_two_still_holds_the_run() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        dispatch_after(&r, "run-c", "req-c", "task-of-c", &[]).unwrap();
+        dispatch_after(&r, "run-b", "req-b", "task-of-b", &["req-a", "run-c"]).unwrap();
+        r.tick().await;
+        end_run(&r, "run-a", "done");
+        end_run(&r, "run-c", "done");
+        record_verdict(&r, "run-a", "verified");
+        record_verdict(&r, "run-c", "unverified");
+        r.tick().await;
+        assert_eq!(r.status("run-b"), "queued");
+        assert!(!ever_started(&r, "task-of-b"));
+        record_verdict(&r, "run-c", "verified");
+        r.tick().await;
+        assert!(ever_started(&r, "task-of-b"));
+    }
+
+    #[tokio::test]
+    async fn a_self_dependency_is_refused_and_writes_no_run() {
+        let r = rig();
+        let before = proj_runs(&r);
+        let refusal =
+            dispatch_after(&r, "run-self", "req-self", "task-self", &["req-self"]).unwrap_err();
+        assert!(refusal.contains("cycle"), "{refusal}");
+        assert_eq!(proj_runs(&r), before);
+        assert!(r.engine.get_run("run-self").unwrap().is_none());
+        assert!(r.engine.run_dependencies("run-self").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn closing_an_a_b_a_cycle_by_replay_writes_no_edge_and_a_still_runs() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        dispatch_after(&r, "run-b", "req-b", "task-of-b", &["req-a"]).unwrap();
+        let before = proj_runs(&r);
+        let again = dispatch_after(&r, "run-a2", "req-a", "task-of-a", &["req-b"]).unwrap();
+        assert_eq!(again, "run-a");
+        assert_eq!(proj_runs(&r), before);
+        assert!(r.engine.run_dependencies("run-a").unwrap().is_empty());
+        assert!(r.engine.run_dependencies("run-a2").unwrap().is_empty());
+        r.tick().await;
+        assert!(ever_started(&r, "task-of-a"));
+        assert!(!ever_started(&r, "task-of-b"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_foreign_dependency_is_refused_and_writes_no_run() {
+        let r = rig();
+        r.queue("proj-2", "run-foreign", "elsewhere", None);
+        let before = proj_runs(&r);
+        for dep in ["no-such-run", "run-foreign"] {
+            let refusal = dispatch_after(&r, "run-b", "req-b", "task-of-b", &[dep]).unwrap_err();
+            assert!(refusal.contains(dep), "{refusal}");
+        }
+        assert_eq!(proj_runs(&r), before);
+        assert!(r.engine.get_run("run-b").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_same_request_id_dispatched_twice_is_one_run_sent_once() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        let first = dispatch_after(&r, "run-b", "req-b", "task-of-b", &["run-a"]).unwrap();
+        let second = dispatch_after(&r, "run-b2", "req-b", "task-of-b", &[]).unwrap();
+        assert_eq!(first, "run-b");
+        assert_eq!(second, "run-b");
+        assert!(r.engine.get_run("run-b2").unwrap().is_none());
+        assert_eq!(r.engine.run_dependencies("run-b").unwrap().len(), 1);
+        r.tick().await;
+        assert!(!ever_started(&r, "task-of-b"));
+        end_run(&r, "run-a", "done");
+        record_verdict(&r, "run-a", "verified");
+        r.tick().await;
+        r.tick().await;
+        assert_eq!(
+            r.started_tasks()
+                .iter()
+                .filter(|t| t.contains("task-of-b"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn record_only_a_rejected_verdict_never_holds_or_blocks_a_run_without_dependencies() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        r.tick().await;
+        end_run(&r, "run-a", "done");
+        let transitions = r.engine.run_transitions("run-a").unwrap().len();
+        record_verdict(&r, "run-a", "rejected");
+        assert_eq!(r.status("run-a"), "done");
+        assert_eq!(
+            r.engine.run_transitions("run-a").unwrap().len(),
+            transitions
+        );
+        dispatch_after(&r, "run-free", "req-free", "task-free", &[]).unwrap();
+        r.tick().await;
+        assert!(ever_started(&r, "task-free"));
+        assert_ne!(r.status("run-free"), "blocked");
+    }
+
     #[tokio::test]
     async fn delivery_waits_out_the_backoff_before_a_retry() {
         let mut r = rig();
