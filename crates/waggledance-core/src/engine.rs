@@ -513,6 +513,13 @@ impl Engine {
         own_request_id: Option<&str>,
         wanted: &[String],
     ) -> std::result::Result<Vec<String>, String> {
+        let owner = match own_request_id {
+            Some(own) => match self.run_by_request(project_id, own) {
+                Ok(run) => run.map(|r| r.id),
+                Err(e) => return Err(format!("depends_on lookup failed: {e}")),
+            },
+            None => None,
+        };
         let mut resolved: Vec<String> = Vec::new();
         for want in wanted {
             if own_request_id == Some(want.as_str()) {
@@ -533,11 +540,52 @@ impl Engine {
                     "depends_on {want:?} names no run in project {project_id}: pass a run_id or request_id of this project"
                 ));
             };
+            if let Some(owner) = &owner {
+                match self.dependency_path_reaches(&dep, owner) {
+                    Ok(true) => {
+                        return Err(format!(
+                            "depends_on {want:?} would close a dependency cycle back to this run"
+                        ))
+                    }
+                    Ok(false) => {}
+                    Err(e) => return Err(format!("depends_on lookup failed: {e}")),
+                }
+            }
             if !resolved.contains(&dep) {
                 resolved.push(dep);
             }
         }
         Ok(resolved)
+    }
+
+    fn dependency_path_reaches(&self, from: &str, target: &str) -> Result<bool> {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut stack = vec![from.to_string()];
+        while let Some(run) = stack.pop() {
+            if run == target {
+                return Ok(true);
+            }
+            if !seen.insert(run.clone()) {
+                continue;
+            }
+            for edge in self.store.run_dependencies(&run)? {
+                stack.push(edge.run_id);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn ignored_replay_dependencies(
+        &self,
+        run_id: &str,
+        resolved: &[String],
+    ) -> Result<Vec<String>> {
+        let stored = self.store.run_dependencies(run_id)?;
+        Ok(resolved
+            .iter()
+            .filter(|dep| !stored.iter().any(|edge| &edge.run_id == *dep))
+            .cloned()
+            .collect())
     }
 
     pub fn run_is_handoff(&self, id: &str) -> Result<bool> {
@@ -1091,6 +1139,52 @@ mod tests {
             .resolve_dependencies("p1", Some("req-b"), &wanted(&["req-b"]))
             .unwrap_err();
         assert!(cycle.contains("cycle"), "{cycle}");
+    }
+
+    #[test]
+    fn a_three_hop_cycle_is_refused_and_a_diamond_is_accepted() {
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        let wanted = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        insert_after(&engine, "run-a", "req-a", &[]);
+        insert_after(&engine, "run-b", "req-b", &["run-a".to_string()]);
+        insert_after(&engine, "run-c", "req-c", &["run-b".to_string()]);
+        let cycle = engine
+            .resolve_dependencies("p1", Some("req-a"), &wanted(&["req-c"]))
+            .unwrap_err();
+        assert!(cycle.contains("cycle"), "{cycle}");
+        insert_after(&engine, "run-d", "req-d", &["run-a".to_string()]);
+        insert_after(
+            &engine,
+            "run-e",
+            "req-e",
+            &["run-b".to_string(), "run-d".to_string()],
+        );
+        let diamond = engine
+            .resolve_dependencies("p1", Some("req-f"), &wanted(&["req-e", "req-c"]))
+            .unwrap();
+        assert_eq!(diamond, vec!["run-e", "run-c"]);
+        assert_eq!(
+            engine
+                .resolve_dependencies("p1", Some("req-e"), &wanted(&["req-a"]))
+                .unwrap(),
+            vec!["run-a"]
+        );
+    }
+
+    #[test]
+    fn a_replay_reports_only_dependencies_the_stored_run_does_not_hold() {
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        insert_after(&engine, "run-a", "req-a", &[]);
+        insert_after(&engine, "run-x", "req-x", &[]);
+        insert_after(&engine, "run-b", "req-b", &["run-a".to_string()]);
+        let same = engine
+            .ignored_replay_dependencies("run-b", &["run-a".to_string()])
+            .unwrap();
+        assert!(same.is_empty());
+        let different = engine
+            .ignored_replay_dependencies("run-b", &["run-a".to_string(), "run-x".to_string()])
+            .unwrap();
+        assert_eq!(different, vec!["run-x"]);
     }
 
     #[test]

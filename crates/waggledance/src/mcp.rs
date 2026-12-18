@@ -1904,7 +1904,18 @@ fn handle_dispatch(
     }
     if let Some(request_id) = request_id {
         match engine.run_by_request(&project.id, request_id) {
-            Ok(Some(run)) => return duplicate(id, &run),
+            Ok(Some(run)) => {
+                let resolved =
+                    match engine.resolve_dependencies(&project.id, Some(request_id), &depends_on) {
+                        Ok(ids) => ids,
+                        Err(refusal) => return tool_error(id, &refusal),
+                    };
+                let ignored = match engine.ignored_replay_dependencies(&run.id, &resolved) {
+                    Ok(ignored) => ignored,
+                    Err(e) => return tool_error(id, &format!("depends_on lookup failed: {e}")),
+                };
+                return duplicate(id, &run, &ignored);
+            }
             Ok(None) => {}
             Err(e) => return tool_error(id, &format!("request lookup failed: {e}")),
         }
@@ -2064,15 +2075,24 @@ fn delivery_paused(data_dir: &Path) -> bool {
     }
 }
 
-fn duplicate(id: Option<Value>, run: &Run) -> Value {
+fn duplicate(id: Option<Value>, run: &Run, ignored: &[String]) -> Value {
+    let mut text = format!(
+        "request already accepted as run {} ({}) — nothing sent again",
+        run.id, run.status
+    );
+    let mut structured = json!({ "run_id": run.id, "status": run.status, "duplicate": true });
+    if !ignored.is_empty() {
+        text.push_str(&format!(
+            "; depends_on {} ignored on replay: the stored run keeps its original dependencies",
+            ignored.join(", ")
+        ));
+        structured["depends_on_ignored"] = json!(ignored);
+    }
     ok(
         id,
         json!({
-            "content": [{ "type": "text", "text": format!(
-                "request already accepted as run {} ({}) — nothing sent again",
-                run.id, run.status
-            ) }],
-            "structuredContent": { "run_id": run.id, "status": run.status, "duplicate": true }
+            "content": [{ "type": "text", "text": text }],
+            "structuredContent": structured
         }),
     )
 }
@@ -2295,7 +2315,7 @@ fn dispatch_to_leader(
     };
     if stored != run.id {
         return match engine.get_run(&stored) {
-            Ok(Some(existing)) => duplicate(id, &existing),
+            Ok(Some(existing)) => duplicate(id, &existing, &[]),
             Ok(None) => tool_error(id, &format!("run {stored} vanished")),
             Err(e) => tool_error(id, &format!("run lookup failed: {e}")),
         };
@@ -5261,6 +5281,45 @@ mod tests {
         assert_eq!(sc["duplicate"], true, "{resp}");
         assert_eq!(sc["run_id"], first_id);
         assert_eq!(engine.list_runs(&project.id, 10).unwrap().len(), 1);
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn a_replay_is_refused_when_its_depends_on_closes_a_cycle_and_reports_ignored_ones() {
+        let (engine, project, data_dir) = leader_engine("replay-deps", true, true, true);
+        beat(&data_dir, 0);
+        let dispatch = |request: &str, deps: Value| {
+            call_tool(
+                &engine,
+                "waggledance_dispatch",
+                json!({
+                    "project": project.id, "task": "t", "leader": true,
+                    "request_id": request, "depends_on": deps
+                }),
+            )
+        };
+        let a = dispatch("req-a", json!([]));
+        let b = dispatch("req-b", json!(["req-a"]));
+        assert_eq!(b["result"]["structuredContent"]["duplicate"], false, "{b}");
+        let cycle = dispatch("req-a", json!(["req-b"]));
+        assert!(text_of(&cycle).contains("cycle"), "{cycle}");
+        let same = dispatch("req-b", json!(["req-a"]));
+        let sc = &same["result"]["structuredContent"];
+        assert_eq!(sc["duplicate"], true, "{same}");
+        assert!(sc.get("depends_on_ignored").is_none(), "{same}");
+        let other = dispatch("req-b", json!(["req-a", "req-a2"]));
+        assert!(text_of(&other).contains("req-a2"), "{other}");
+        let c = dispatch("req-c", json!([]));
+        let c_id = c["result"]["structuredContent"]["run_id"].clone();
+        let different = dispatch("req-b", json!(["req-a", "req-c"]));
+        let sc = &different["result"]["structuredContent"];
+        assert_eq!(sc["duplicate"], true, "{different}");
+        assert_eq!(sc["depends_on_ignored"], json!([c_id]), "{different}");
+        assert!(
+            text_of(&different).contains("ignored on replay"),
+            "{different}"
+        );
+        assert_eq!(a["result"]["structuredContent"]["duplicate"], false);
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 
