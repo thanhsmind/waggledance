@@ -24,6 +24,88 @@ pub trait RouteRunner: Send + Sync {
 
 pub struct CommandRunner;
 
+#[cfg(unix)]
+mod tree {
+    pub struct Tree(Option<u32>);
+
+    pub fn prepare(cmd: &mut tokio::process::Command) {
+        cmd.process_group(0);
+    }
+
+    pub fn adopt(child: &tokio::process::Child) -> Tree {
+        Tree(child.id())
+    }
+
+    impl Tree {
+        pub fn kill(&self) {
+            if let Some(pid) = self.0 {
+                // SAFETY: killpg only sends SIGKILL to the process group led by our own spawned child.
+                unsafe {
+                    libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod tree {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    pub struct Tree(usize);
+
+    pub fn prepare(_cmd: &mut tokio::process::Command) {}
+
+    pub fn adopt(child: &tokio::process::Child) -> Tree {
+        // SAFETY: the job handle is created and owned here, closed in Drop, and only passed to job APIs.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Tree(0);
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::addr_of!(info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if let Some(process) = child.raw_handle() {
+                AssignProcessToJobObject(job, process);
+            }
+            Tree(job as usize)
+        }
+    }
+
+    impl Tree {
+        pub fn kill(&self) {
+            if self.0 != 0 {
+                // SAFETY: self.0 is the live job handle created in adopt.
+                unsafe {
+                    TerminateJobObject(self.0 as _, 1);
+                }
+            }
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                // SAFETY: self.0 is the live job handle created in adopt, closed once here.
+                unsafe {
+                    CloseHandle(self.0 as _);
+                }
+            }
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl RouteRunner for CommandRunner {
     async fn run(&self, argv: &[String], stdin: &[u8], timeout: Duration) -> Result<(), String> {
@@ -35,14 +117,18 @@ impl RouteRunner for CommandRunner {
                 "route command `{program}` must be an absolute path"
             ));
         }
-        let mut child = tokio::process::Command::new(program)
+        let mut command = tokio::process::Command::new(program);
+        command
             .args(&argv[1..])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        tree::prepare(&mut command);
+        let mut child = command
             .spawn()
             .map_err(|e| format!("spawning route command `{program}`: {e}"))?;
+        let tree = tree::adopt(&child);
 
         if let Some(mut writer) = child.stdin.take() {
             let _ = writer.write_all(stdin).await;
@@ -53,6 +139,7 @@ impl RouteRunner for CommandRunner {
             Ok(Ok(output)) => output,
             Ok(Err(e)) => return Err(format!("waiting for route command `{program}`: {e}")),
             Err(_) => {
+                tree.kill();
                 return Err(format!(
                     "route command `{program}` timed out after {}s",
                     timeout.as_secs()
@@ -690,8 +777,13 @@ mod tests {
     async fn timeout_counts_as_a_failure_and_kills_the_command() {
         let dir = tempfile::tempdir().unwrap();
         let late = dir.path().join("late");
+        let late_grandchild = dir.path().join("late-grandchild");
         let sh = test_sh();
-        let script = format!("sleep 1; touch '{}'", late.display());
+        let script = format!(
+            "(sleep 1; touch '{}') & sleep 1; touch '{}'",
+            late_grandchild.display(),
+            late.display()
+        );
         let routes = vec![route_cfg("dot-a", vec![sh.as_str(), "-c", &script])];
         let (engine, _edir, pid) = setup_engine(routes.clone());
         engine
@@ -718,6 +810,65 @@ mod tests {
 
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(!late.exists(), "timed-out route command kept running");
+        assert!(
+            !late_grandchild.exists(),
+            "timed-out route command's grandchild kept running"
+        );
+    }
+
+    #[tokio::test]
+    async fn timeout_kills_the_command_and_its_grandchild_but_not_an_unrelated_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let (cmd_started, cmd_late) = (path("cmd-started"), path("cmd-late"));
+        let (grand_started, grand_late) = (path("grand-started"), path("grand-late"));
+        let unrelated_late = path("unrelated-late");
+        let sh = test_sh();
+
+        let mut unrelated = std::process::Command::new(&sh)
+            .args(["-c", &format!("sleep 2; touch '{unrelated_late}'; sleep 30")])
+            .spawn()
+            .unwrap();
+
+        let script = format!(
+            "touch '{cmd_started}'; sleep 0.3; (touch '{grand_started}'; sleep 1.5; touch '{grand_late}') & sleep 1.5; touch '{cmd_late}'"
+        );
+        let argv = vec![sh.clone(), "-c".into(), script];
+        let err = CommandRunner
+            .run(&argv, b"", Duration::from_millis(1000))
+            .await
+            .unwrap_err();
+        assert!(err.contains("timed out"), "unexpected err: {err}");
+        assert!(
+            std::path::Path::new(&cmd_started).exists(),
+            "command never started"
+        );
+        assert!(
+            std::path::Path::new(&grand_started).exists(),
+            "grandchild never started"
+        );
+        assert!(
+            unrelated.try_wait().unwrap().is_none(),
+            "unrelated process died at the timeout"
+        );
+
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let unrelated_alive = unrelated.try_wait().unwrap().is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        assert!(
+            !std::path::Path::new(&cmd_late).exists(),
+            "timed-out command kept running"
+        );
+        assert!(
+            !std::path::Path::new(&grand_late).exists(),
+            "timed-out command's grandchild kept running"
+        );
+        assert!(
+            std::path::Path::new(&unrelated_late).exists(),
+            "unrelated process was killed with the command's tree"
+        );
+        assert!(unrelated_alive, "unrelated process exited early");
     }
 
     #[tokio::test]

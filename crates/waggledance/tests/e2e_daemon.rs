@@ -84,6 +84,7 @@ fn run_with_timeout_env(
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .env("HOME", home)
+        .env("WAGGLEDANCE_HOME", home.join(".waggledance"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -126,6 +127,7 @@ fn spawn_serve(bin: &str, home: &Path) -> ChildGuard {
     let child = Command::new(bin)
         .arg("serve")
         .env("HOME", home)
+        .env("WAGGLEDANCE_HOME", home.join(".waggledance"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

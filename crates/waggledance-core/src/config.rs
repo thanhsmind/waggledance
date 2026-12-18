@@ -3,6 +3,7 @@
 
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
@@ -620,11 +621,27 @@ impl Default for SearchConfig {
         }
     }
 }
-/// `~/.waggledance/` — the app data directory (created on demand).
+/// `$WAGGLEDANCE_HOME` when set and non-empty, else `~/.waggledance/` — the
+/// app data directory (created on demand).
 pub fn data_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".waggledance")
+    data_dir_choice(
+        std::env::var_os("WAGGLEDANCE_HOME").as_deref(),
+        dirs::home_dir().as_deref(),
+    )
+    .0
+}
+
+/// The data directory for an env value and a home directory, and whether the
+/// D2 `~/.mdview` migration applies to it (never when the env value chose
+/// the directory).
+fn data_dir_choice(env: Option<&OsStr>, home: Option<&Path>) -> (PathBuf, bool) {
+    match env {
+        Some(dir) if !dir.is_empty() => (PathBuf::from(dir), false),
+        _ => (
+            home.unwrap_or_else(|| Path::new(".")).join(".waggledance"),
+            true,
+        ),
+    }
 }
 
 /// The pre-rename data directory (`~/.mdview/`), read only by the D2
@@ -664,6 +681,13 @@ static MIGRATE_DATA_DIR_ONCE: Once = Once::new();
 /// one) or when the old directory does not exist (nothing to migrate).
 fn migrate_data_dir_once() {
     if !DATA_DIR_MIGRATION_ARMED.load(Ordering::SeqCst) {
+        return;
+    }
+    let (_, migrates) = data_dir_choice(
+        std::env::var_os("WAGGLEDANCE_HOME").as_deref(),
+        dirs::home_dir().as_deref(),
+    );
+    if !migrates {
         return;
     }
     MIGRATE_DATA_DIR_ONCE.call_once(|| {
@@ -1149,6 +1173,28 @@ mod tests {
         assert!(encoded.contains("[[reply_routes]]"));
         let decoded: Config = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.reply_routes, cfg.reply_routes);
+    }
+
+    #[test]
+    fn data_dir_choice_uses_a_set_env_value_exactly_and_skips_the_migration() {
+        let (dir, migrates) =
+            data_dir_choice(Some(OsStr::new("/srv/wd-home")), Some(Path::new("/home/u")));
+        assert_eq!(dir, PathBuf::from("/srv/wd-home"));
+        assert!(!migrates);
+    }
+
+    #[test]
+    fn data_dir_choice_keeps_the_default_for_an_empty_or_unset_env_value() {
+        let want = Path::new("/home/u").join(".waggledance");
+        for env in [Some(OsStr::new("")), None] {
+            let (dir, migrates) = data_dir_choice(env, Some(Path::new("/home/u")));
+            assert_eq!(dir, want);
+            assert!(migrates);
+        }
+        assert_eq!(
+            data_dir_choice(None, None).0,
+            Path::new(".").join(".waggledance")
+        );
     }
 
     #[test]

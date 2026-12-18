@@ -2567,6 +2567,20 @@ mod tests {
             );
         }
 
+        fn present_kinds_past_a_busy_script(root: &Path) -> Probe {
+            let mut probe = BeeProber.present_kinds(root);
+            for _ in 0..50 {
+                match &probe {
+                    Probe::Skipped(why) if why.contains("Text file busy") => {
+                        std::thread::sleep(Duration::from_millis(20));
+                        probe = BeeProber.present_kinds(root);
+                    }
+                    _ => break,
+                }
+            }
+            probe
+        }
+
         #[test]
         fn present_kinds_come_from_both_exit_codes_whatever_is_due() {
             let dir = tempfile::tempdir().unwrap();
@@ -2578,7 +2592,7 @@ mod tests {
             for exit in [0, 10] {
                 super::real_script::bee_script(dir.path(), &body(exit));
                 assert_eq!(
-                    BeeProber.present_kinds(dir.path()),
+                    present_kinds_past_a_busy_script(dir.path()),
                     Probe::Due(vec![DueItem {
                         kind: "knowledge".into(),
                         invoke: "/k".into()
@@ -2587,7 +2601,7 @@ mod tests {
             }
             super::real_script::bee_script(dir.path(), "exit 3");
             assert!(matches!(
-                BeeProber.present_kinds(dir.path()),
+                present_kinds_past_a_busy_script(dir.path()),
                 Probe::Skipped(_)
             ));
         }

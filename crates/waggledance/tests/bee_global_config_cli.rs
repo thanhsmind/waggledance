@@ -28,6 +28,7 @@ impl Env {
     fn cmd(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_waggledance"));
         cmd.env("HOME", self.home.path())
+            .env("WAGGLEDANCE_HOME", self.home.path().join(".waggledance"))
             .env_remove("BEEHIVE_CONFIG_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .stdin(Stdio::null());
@@ -81,6 +82,16 @@ fn starts_with_path(line: &str, expected: &Path) {
     );
 }
 
+fn home_leg(home: &Path) -> PathBuf {
+    let honours_home = dirs::home_dir() == std::env::var_os("HOME").map(PathBuf::from);
+    let effective = if honours_home {
+        home.to_path_buf()
+    } else {
+        dirs::home_dir().unwrap()
+    };
+    waggledance_core::bee_global_config::resolve_path(None, None, Some(&effective)).unwrap()
+}
+
 #[test]
 fn path_honours_beehive_dir_then_xdg_then_home_with_empty_as_unset() {
     let mut env = Env::bare();
@@ -100,15 +111,9 @@ fn path_honours_beehive_dir_then_xdg_then_home_with_empty_as_unset() {
     starts_with_path(&path_line(&env), &xdg.join("beehive").join("config.json"));
 
     env.xdg = Some(String::new());
-    starts_with_path(
-        &path_line(&env),
-        &home.join(".config").join("beehive").join("config.json"),
-    );
+    starts_with_path(&path_line(&env), &home_leg(&home));
     env.xdg = None;
-    starts_with_path(
-        &path_line(&env),
-        &home.join(".config").join("beehive").join("config.json"),
-    );
+    starts_with_path(&path_line(&env), &home_leg(&home));
 
     env.beehive = Some(bh.display().to_string());
     ok(env.run(&["set", "a", "1"]));
