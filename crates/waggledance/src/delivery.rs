@@ -1699,10 +1699,14 @@ mod tests {
         rig_with(Config::default())
     }
 
-    fn rig_with(mut config: Config) -> Rig {
+    fn rig_with(config: Config) -> Rig {
+        rig_on(SqliteStore::open_in_memory().unwrap(), config)
+    }
+
+    fn rig_on(store: SqliteStore, mut config: Config) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         config.paseo.enabled = Some(true);
-        let engine = Arc::new(Engine::new(SqliteStore::open_in_memory().unwrap(), config));
+        let engine = Arc::new(Engine::new(store, config));
         for id in ["proj-1", "proj-2"] {
             let root = dir.path().join(id);
             std::fs::create_dir_all(&root).unwrap();
@@ -5474,5 +5478,406 @@ mod tests {
         let warning = view.warning.unwrap();
         assert!(warning.contains("daily_budget_usd"), "{warning}");
         assert!(warning.contains("unknown"), "{warning}");
+    }
+
+    const CORR_P: &str = "corr-P";
+    const P_TASK: &str = "build the parent goal";
+    const F_TEXT: &str = "follow up on the parent goal";
+    const MAIL_CHILD: &str = "WAGGLEDANCE_TEST_DELIVERY_MAIL_CHILD";
+
+    struct Observed {
+        r: Rig,
+        home: tempfile::TempDir,
+        set: JoinSet<()>,
+        a: String,
+        b: String,
+    }
+
+    fn db_of(home: &tempfile::TempDir) -> PathBuf {
+        home.path().join("registry.db")
+    }
+
+    fn reopened(r: Rig, db: &std::path::Path) -> Rig {
+        let mut config = Config::default();
+        config.paseo.enabled = Some(true);
+        let engine = Arc::new(Engine::new(SqliteStore::open(db).unwrap(), config));
+        let mut delivery = Delivery::new(
+            r.fake.clone(),
+            engine.clone(),
+            r._dir.path().join("data"),
+            Arc::default(),
+        );
+        delivery.backoff = [Duration::ZERO; 4];
+        delivery.permission_poll = Duration::from_millis(1);
+        delivery.mode_settle = Duration::from_millis(10);
+        delivery.mode_poll = Duration::from_millis(1);
+        Rig {
+            fake: r.fake,
+            engine,
+            delivery,
+            _dir: r._dir,
+        }
+    }
+
+    fn family_run(r: &Rig, id: &str, text: &str, at: &str, label: Option<&str>, handoff: bool) {
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: label.map(str::to_string),
+            task: text.into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_follow_up_run(&run, None, None, Some("run-p"), handoff)
+            .unwrap();
+    }
+
+    async fn observed() -> Observed {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.engine
+            .set_hold(
+                "agent-1",
+                "waiting on the handed-off leader",
+                Some(120),
+                &now_rfc3339(),
+            )
+            .unwrap();
+        let at = "2026-10-14T14:00:00Z";
+        let p = Run {
+            id: "run-p".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: P_TASK.into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&p, None, Some(CORR_P), None)
+            .unwrap();
+        r.engine
+            .set_run_expectation("run-p", &criteria(&["C1", "C2"]))
+            .unwrap();
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        until_header(&r, "run-p", "held: waiting on the handed-off leader").await;
+        let a = leader_of(&r, "run-p");
+        family_run(&r, "run-c", "take over", "2026-10-14T14:00:05Z", None, true);
+        r.engine
+            .update_run_status("run-c", "working", &now_rfc3339(), None, None, "test", None)
+            .unwrap();
+        r.engine
+            .set_run_pane("run-c", &format!("{PASEO_PANE_PREFIX}agent-b"))
+            .unwrap();
+        r.fake.add_leader("agent-b", "idle", false);
+        r.engine
+            .finish_run(
+                "run-c",
+                "done",
+                &now_rfc3339(),
+                Some("handed off"),
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        family_run(&r, "run-f", F_TEXT, "2026-10-14T14:00:06Z", None, false);
+        for _ in 0..3 {
+            let mut waits = JoinSet::new();
+            r.delivery.tick(&mut waits).await;
+            finish(&mut waits).await;
+        }
+        Observed {
+            r,
+            home,
+            set,
+            a,
+            b: "agent-b".into(),
+        }
+    }
+
+    fn mail_result(home: &tempfile::TempDir, corr: &str) {
+        std::fs::write(
+            home.path().join("result.md"),
+            "Done: the parent goal\nProof: cargo test green\nLeft: nothing\nWhere: commit abc123\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("HOME", home.path())
+            .env("WAGGLEDANCE_HOME", home.path())
+            .env(MAIL_CHILD, corr)
+            .args([
+                "--exact",
+                "delivery::tests::result_mail_child",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}\n{stderr}");
+        assert!(stdout.contains("\"seq\""), "{stdout}\n{stderr}");
+    }
+
+    #[test]
+    #[ignore]
+    fn result_mail_child() {
+        let Some(corr) = std::env::var_os(MAIL_CHILD) else {
+            return;
+        };
+        let home = PathBuf::from(std::env::var_os("WAGGLEDANCE_HOME").unwrap());
+        crate::mail::run(crate::cli::MailAction::Send {
+            to: "wd".into(),
+            corr: corr.into_string().unwrap(),
+            kind: "result".into(),
+            body_file: Some(home.join("result.md")),
+        })
+        .unwrap();
+    }
+
+    fn p_prompt() -> String {
+        format!("{P_TASK}\n\n[waggledance] criteria to report on: C1, C2")
+    }
+
+    fn sends_to(r: &Rig, leader: &str) -> usize {
+        r.fake
+            .calls()
+            .iter()
+            .filter(|c| match c {
+                Call::SendAndWait(id, _) | Call::Send(id, _) => id == leader,
+                _ => false,
+            })
+            .count()
+    }
+
+    fn f_sends(r: &Rig) -> Vec<String> {
+        send_waits(r)
+            .into_iter()
+            .filter(|(_, text)| text == F_TEXT)
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    async fn ticks(r: &Rig, n: usize) {
+        for _ in 0..n {
+            r.tick().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn observed_handoff_case_before_the_result_mail_keeps_the_follow_up_queued_behind_the_held_parent(
+    ) {
+        let o = observed().await;
+        let r = &o.r;
+        assert_eq!(o.a, "agent-1");
+        assert_eq!(r.engine.run_caller("run-p").unwrap(), None);
+        assert!(r.engine.get_task(CORR_P).unwrap().is_none());
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_some());
+        assert_eq!(r.status("run-p"), "working");
+        assert_eq!(r.status("run-c"), "done");
+        assert_eq!(r.status("run-f"), "queued");
+        assert!(f_sends(r).is_empty());
+        assert_eq!(r.started_tasks().len(), 1);
+        assert_eq!(r.engine.run_attempts("run-f").unwrap(), Some(0));
+        let header = r
+            .delivery
+            .state
+            .lock()
+            .unwrap()
+            .headers
+            .get("run-f")
+            .cloned()
+            .unwrap_or_default();
+        assert!(!header.contains("[waggledance] queued:"), "{header}");
+        assert!(!r.delivery.state.lock().unwrap().held.contains_key("run-f"));
+    }
+
+    #[tokio::test]
+    async fn observed_handoff_case_a_result_mail_frees_the_parent_and_the_follow_up_reaches_the_successor_once(
+    ) {
+        let mut o = observed().await;
+        mail_result(&o.home, CORR_P);
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_none());
+        finish(&mut o.set).await;
+        let r = &o.r;
+        assert_ne!(r.status("run-p"), "working");
+        assert_eq!(r.status("run-p"), "done");
+        ticks(r, 4).await;
+        assert_eq!(f_sends(r), vec![o.b.clone()]);
+        assert_eq!(r.status("run-f"), "done");
+        assert_eq!(leader_of(r, "run-f"), o.b);
+        assert_eq!(sends_to(r, &o.a), 0);
+        assert_eq!(r.started_tasks(), vec![p_prompt()]);
+        let (kind, _) = r.engine.run_continuation("run-f").unwrap().unwrap();
+        assert_eq!(kind, "resume");
+    }
+
+    #[tokio::test]
+    async fn observed_handoff_case_across_two_delivery_restarts_sends_the_follow_up_exactly_once() {
+        let mut o = observed().await;
+        o.set.shutdown().await;
+        let db = db_of(&o.home);
+        let r = reopened(o.r, &db);
+        assert_eq!(r.status("run-p"), "working");
+        assert_eq!(r.status("run-f"), "queued");
+        r.engine
+            .set_hold(&o.b, "busy with its own child", Some(120), &now_rfc3339())
+            .unwrap();
+        mail_result(&o.home, CORR_P);
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_none());
+        assert!(r.engine.live_hold(&o.b, &now_rfc3339()).unwrap().is_some());
+        let mut set = JoinSet::new();
+        for _ in 0..400 {
+            r.delivery.tick(&mut set).await;
+            if !f_sends(&r).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        until_header(&r, "run-f", "held: busy with its own child").await;
+        assert_eq!(r.status("run-p"), "done");
+        assert_eq!(r.status("run-f"), "working");
+        assert_eq!(f_sends(&r), vec![o.b.clone()]);
+        set.shutdown().await;
+
+        let r = reopened(r, &db);
+        assert_eq!(r.status("run-f"), "working");
+        r.engine.release_hold(&o.b).unwrap();
+        ticks(&r, 4).await;
+        assert_eq!(r.status("run-f"), "done");
+        assert_eq!(f_sends(&r), vec![o.b.clone()]);
+        assert!(r.fake.calls().contains(&Call::Wait(o.b.clone())));
+        assert_eq!(sends_to(&r, &o.a), 0);
+        assert_eq!(r.started_tasks(), vec![p_prompt()]);
+    }
+
+    #[tokio::test]
+    async fn observed_handoff_case_with_the_successor_archived_opens_a_leader_carrying_the_parents_criteria(
+    ) {
+        let mut o = observed().await;
+        o.r.fake.archive(&o.b).await.unwrap();
+        mail_result(&o.home, CORR_P);
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_none());
+        finish(&mut o.set).await;
+        let r = &o.r;
+        ticks(r, 4).await;
+        assert_eq!(r.status("run-f"), "done");
+        let fresh = leader_of(r, "run-f");
+        assert_ne!(fresh, o.a);
+        assert_ne!(fresh, o.b);
+        assert!(f_sends(r).is_empty());
+        assert_eq!(sends_to(r, &o.a) + sends_to(r, &o.b), 0);
+        let started = r.started_tasks();
+        assert_eq!(started.len(), 2, "{started:?}");
+        let prompt = &started[1];
+        assert!(prompt.contains(P_TASK), "{prompt}");
+        assert!(prompt.contains(F_TEXT), "{prompt}");
+        assert!(
+            prompt.contains("[waggledance] criteria to report on: C1, C2"),
+            "{prompt}"
+        );
+        assert_eq!(
+            r.engine.run_expectation("run-f").unwrap().criteria,
+            criteria(&["C1", "C2"]).criteria
+        );
+        let (kind, _) = r.engine.run_continuation("run-f").unwrap().unwrap();
+        assert_eq!(kind, "recover");
+    }
+
+    #[tokio::test]
+    async fn observed_handoff_case_a_reviewer_follow_up_never_reuses_the_parent_or_the_successor() {
+        let mut o = observed().await;
+        mail_result(&o.home, CORR_P);
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_none());
+        finish(&mut o.set).await;
+        let r = &o.r;
+        ticks(r, 3).await;
+        assert_eq!(f_sends(r), vec![o.b.clone()]);
+        r.fake.set_status(&o.a, "idle");
+        r.fake.set_status(&o.b, "idle");
+        family_run(
+            r,
+            "run-rv",
+            "review the parent goal",
+            "2026-10-14T14:00:09Z",
+            Some("reviewer"),
+            false,
+        );
+        ticks(r, 3).await;
+        assert_eq!(r.status("run-rv"), "done");
+        let reviewer = leader_of(r, "run-rv");
+        assert_ne!(reviewer, o.a);
+        assert_ne!(reviewer, o.b);
+        assert!(send_waits(r)
+            .iter()
+            .all(|(_, text)| text != "review the parent goal"));
+        let (kind, _) = r.engine.run_continuation("run-rv").unwrap().unwrap();
+        assert_eq!(kind, "fresh");
+        let prompt = r.started_tasks().last().unwrap().clone();
+        assert!(prompt.contains("C1, C2"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn observed_handoff_case_a_pre_send_failure_on_the_follow_up_stops_at_the_requeue_cap() {
+        let mut o = observed().await;
+        o.r.fake.archive(&o.b).await.unwrap();
+        o.r.fake.state.lock().unwrap().workspaces_fail = true;
+        mail_result(&o.home, CORR_P);
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_none());
+        finish(&mut o.set).await;
+        let r = &o.r;
+        assert_eq!(r.status("run-p"), "done");
+        for attempt in 1..=MAX_RUN_ATTEMPTS {
+            r.tick().await;
+            assert_eq!(r.status("run-f"), "queued");
+            assert_eq!(r.engine.run_attempts("run-f").unwrap(), Some(attempt));
+        }
+        r.tick().await;
+        assert_eq!(r.status("run-f"), "lost");
+        assert_eq!(
+            r.engine.run_attempts("run-f").unwrap(),
+            Some(MAX_RUN_ATTEMPTS)
+        );
+        assert!(r.engine.run_attempts("run-f").unwrap().unwrap() <= 3);
+        let last = r.engine.run_transitions("run-f").unwrap().pop().unwrap();
+        assert_eq!(last.reason.as_deref(), Some("requeue cap reached"));
+        r.fake.state.lock().unwrap().workspaces_fail = false;
+        ticks(r, 2).await;
+        assert_eq!(r.status("run-f"), "lost");
+        assert!(f_sends(r).is_empty());
+        assert_eq!(r.started_tasks(), vec![p_prompt()]);
     }
 }
