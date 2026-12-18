@@ -5152,6 +5152,138 @@ mod tests {
         assert!(elapsed >= Duration::from_millis(5 * 300), "{elapsed:?}");
     }
 
+    struct Drain {
+        ticks: u32,
+        elapsed: Duration,
+        peak_upkeep: u32,
+        peak_project: u32,
+    }
+
+    async fn drain_twelve_upkeep_with_two_owner_runs(run_after: Duration) -> Drain {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_upkeep: Some(2),
+            max_active_per_project: Some(3),
+            ..LimitsConfig::default()
+        }));
+        r.fake.state.lock().unwrap().run_after = run_after;
+        let mut upkeep: Vec<String> = Vec::new();
+        for project in ["proj-1", "proj-2"] {
+            for n in 0..6 {
+                let id = format!("run-up-{project}-{n}");
+                queue_upkeep(&r, project, &id, &format!("upkeep-{project}-k{n}-1"));
+                upkeep.push(id);
+            }
+        }
+        let owners = [
+            ("proj-1", "run-owner-1", "owner goal 1", 2),
+            ("proj-2", "run-owner-2", "owner goal 2", 6),
+        ];
+        let every_run: Vec<String> = upkeep
+            .iter()
+            .cloned()
+            .chain(owners.iter().map(|o| o.1.to_string()))
+            .collect();
+        let terminal = |status: &str| matches!(status, "done" | "lost" | "dismissed" | "timeout");
+        let began = std::time::Instant::now();
+        let mut running = JoinSet::new();
+        let mut queued_at: Vec<Option<u32>> = vec![None; owners.len()];
+        let mut started_at: Vec<Option<u32>> = vec![None; owners.len()];
+        let mut drain = Drain {
+            ticks: 0,
+            elapsed: Duration::ZERO,
+            peak_upkeep: 0,
+            peak_project: 0,
+        };
+        let observe = |r: &Rig, drain: &mut Drain, tick: u32| {
+            let load = r.engine.active_load().unwrap();
+            assert!(load.upkeep <= 2, "tick {tick}: upkeep {}", load.upkeep);
+            for (project, n) in &load.projects {
+                assert!(*n <= 3, "tick {tick}: {project} has {n}");
+                drain.peak_project = drain.peak_project.max(*n);
+            }
+            drain.peak_upkeep = drain.peak_upkeep.max(load.upkeep);
+        };
+        for tick in 1..=80u32 {
+            r.delivery.tick(&mut running).await;
+            drain.ticks = tick;
+            observe(&r, &mut drain, tick);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            while let Some(done) = running.try_join_next() {
+                done.unwrap();
+            }
+            observe(&r, &mut drain, tick);
+            for (i, (_, id, _, _)) in owners.iter().enumerate() {
+                if let (Some(q), None) = (queued_at[i], started_at[i]) {
+                    assert_ne!(r.status(id), "queued", "{id} queued at {q}, tick {tick}");
+                    started_at[i] = Some(tick);
+                }
+            }
+            let started_upkeep = r
+                .started_tasks()
+                .iter()
+                .filter(|t| t.starts_with("task run-up-"))
+                .count();
+            for (i, (project, id, task, after)) in owners.iter().enumerate() {
+                if queued_at[i].is_none() && started_upkeep >= *after {
+                    r.queue(project, id, task, Some("lead"));
+                    queued_at[i] = Some(tick);
+                }
+            }
+            if started_at.iter().all(Option::is_some)
+                && every_run.iter().all(|id| terminal(&r.status(id)))
+            {
+                break;
+            }
+        }
+        while let Some(done) = running.join_next().await {
+            done.unwrap();
+        }
+        drain.elapsed = began.elapsed();
+        for (i, (_, id, _, _)) in owners.iter().enumerate() {
+            let (q, s) = (queued_at[i].unwrap(), started_at[i].unwrap());
+            assert_eq!(s, q + 1, "{id} queued at {q} started at {s}");
+        }
+        assert!(queued_at[0] < queued_at[1], "{queued_at:?}");
+        for id in &every_run {
+            assert!(terminal(&r.status(id)), "{id} is {}", r.status(id));
+        }
+        let started = r.started_tasks();
+        let expected: Vec<String> = upkeep
+            .iter()
+            .map(|id| format!("task {id}"))
+            .chain(owners.iter().map(|o| o.2.to_string()))
+            .collect();
+        for task in &expected {
+            assert_eq!(started.iter().filter(|t| *t == task).count(), 1, "{task}");
+        }
+        assert_eq!(started.len(), 14, "{started:?}");
+        drain
+    }
+
+    #[tokio::test]
+    async fn two_caps_hold_over_slow_rounds_across_two_projects_and_owner_runs_start_next_tick() {
+        let slow_ms = 300;
+        let slow = drain_twelve_upkeep_with_two_owner_runs(Duration::from_millis(slow_ms)).await;
+        let fast = drain_twelve_upkeep_with_two_owner_runs(Duration::ZERO).await;
+        assert_eq!(slow.peak_upkeep, 2);
+        assert!(
+            slow.elapsed >= Duration::from_millis(6 * slow_ms),
+            "{:?}",
+            slow.elapsed
+        );
+        assert!(slow.ticks >= 12, "slow ticks {}", slow.ticks);
+        assert!(
+            fast.ticks < slow.ticks,
+            "fast {} slow {}",
+            fast.ticks,
+            slow.ticks
+        );
+        eprintln!(
+            "wg-22t slow ticks={} elapsed={:?} peak_upkeep={} peak_project={}; fast ticks={} elapsed={:?}",
+            slow.ticks, slow.elapsed, slow.peak_upkeep, slow.peak_project, fast.ticks, fast.elapsed
+        );
+    }
+
     #[tokio::test]
     async fn a_full_project_holds_its_queue_while_another_project_keeps_sending() {
         let r = settled_rig(limited(LimitsConfig {
