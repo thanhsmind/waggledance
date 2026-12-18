@@ -694,6 +694,7 @@ impl SqliteStore {
         row: &RunResultRow,
         event_id: &str,
         generated_at: &str,
+        claimed_stale: bool,
     ) -> Result<VerdictStored> {
         let c = self.conn.lock().unwrap();
         let seen: i64 = c.query_row(
@@ -714,7 +715,7 @@ impl SqliteStore {
                 |r| r.get(0),
             )
             .optional()?;
-        let stale = newest.is_some_and(|newest| is_older(generated_at, &newest));
+        let stale = claimed_stale || newest.is_some_and(|newest| is_older(generated_at, &newest));
         let n = c.execute(
             "INSERT OR IGNORE INTO run_results
              (run_id, request_id, project_id, schema, digest, raw, verification, reasons, bee_claim, received_at, late, event_id, generated_at, stale)
@@ -2939,17 +2940,17 @@ mod tests {
         leader_after(&s, "run-a", "req-a", &[]);
         let at = |n: u32| format!("2026-12-18T00:00:{n:02}+00:00");
         assert_eq!(
-            s.insert_verdict_result(&verdict_row("d1", "verified"), "e1", &at(10))
+            s.insert_verdict_result(&verdict_row("d1", "verified"), "e1", &at(10), false)
                 .unwrap(),
             VerdictStored::New
         );
         assert_eq!(
-            s.insert_verdict_result(&verdict_row("d2", "rejected"), "e2", &at(5))
+            s.insert_verdict_result(&verdict_row("d2", "rejected"), "e2", &at(5), false)
                 .unwrap(),
             VerdictStored::Stale
         );
         assert_eq!(
-            s.insert_verdict_result(&verdict_row("d3", "rejected"), "e1", &at(20))
+            s.insert_verdict_result(&verdict_row("d3", "rejected"), "e1", &at(20), false)
                 .unwrap(),
             VerdictStored::Duplicate
         );
@@ -2960,7 +2961,7 @@ mod tests {
             "verified"
         );
         assert_eq!(
-            s.insert_verdict_result(&verdict_row("d4", "unverified"), "e3", &at(30))
+            s.insert_verdict_result(&verdict_row("d4", "unverified"), "e3", &at(30), false)
                 .unwrap(),
             VerdictStored::New
         );
@@ -2976,10 +2977,20 @@ mod tests {
         s.upsert_project(&sample_project()).unwrap();
         leader_after(&s, "run-a", "req-a", &[]);
         leader_after(&s, "run-b", "req-b", &["run-a"]);
-        s.insert_verdict_result(&verdict_row("d1", "verified"), "e1", "2026-12-18T00:00:10Z")
-            .unwrap();
-        s.insert_verdict_result(&verdict_row("d2", "rejected"), "e2", "2026-12-18T00:00:01Z")
-            .unwrap();
+        s.insert_verdict_result(
+            &verdict_row("d1", "verified"),
+            "e1",
+            "2026-12-18T00:00:10Z",
+            false,
+        )
+        .unwrap();
+        s.insert_verdict_result(
+            &verdict_row("d2", "rejected"),
+            "e2",
+            "2026-12-18T00:00:01Z",
+            false,
+        )
+        .unwrap();
         let dep = s.run_dependencies("run-b").unwrap().remove(0);
         assert_eq!(dep.verification.as_deref(), Some("verified"));
     }

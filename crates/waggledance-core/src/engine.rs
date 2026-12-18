@@ -610,9 +610,10 @@ impl Engine {
         row: &RunResultRow,
         event_id: &str,
         generated_at: &str,
+        claimed_stale: bool,
     ) -> Result<crate::repository::VerdictStored> {
         self.store
-            .insert_verdict_result(row, event_id, generated_at)
+            .insert_verdict_result(row, event_id, generated_at, claimed_stale)
     }
 
     pub fn insert_run_result(&self, row: &RunResultRow) -> Result<bool> {

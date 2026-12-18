@@ -1,0 +1,28 @@
+{
+  "schema": "bee-verdict-lock/1",
+  "request_id": "req-x2",
+  "revision": 1,
+  "project": "beehive",
+  "goal_id": "g-1",
+  "task_id": "t-x2",
+  "expected_revision": "1111111111111111111111111111111111111111",
+  "criteria": [
+    {
+      "criterion_id": "X2.1",
+      "text": "claimed verified, exit 0",
+      "required": true,
+      "scope": [],
+      "evidence_kind": "test"
+    },
+    {
+      "criterion_id": "X2.2",
+      "text": "claimed verified, exit 0",
+      "required": true,
+      "scope": [],
+      "evidence_kind": "test"
+    }
+  ],
+  "ci": null,
+  "locked_at": "2026-12-18T08:25:15Z",
+  "unchanged": false
+}

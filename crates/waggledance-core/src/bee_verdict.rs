@@ -47,6 +47,10 @@ fn default_true() -> bool {
     true
 }
 
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 fn default_checks() -> Vec<String> {
     DEFAULT_CI_CHECKS.iter().map(|c| (*c).to_string()).collect()
 }
@@ -313,17 +317,17 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Verdict {
     pub schema: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub request_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub event_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub project: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub goal_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub task_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub profile: String,
     #[serde(default)]
     pub expected_revision: Option<String>,
@@ -343,9 +347,9 @@ pub struct Verdict {
     pub reasons: Vec<Value>,
     #[serde(default)]
     pub report: Report,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub generated_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub bee_version: String,
     #[serde(default)]
     pub duplicate: bool,
