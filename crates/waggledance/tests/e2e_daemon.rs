@@ -1,6 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 struct ChildGuard(Child);
@@ -92,23 +93,17 @@ fn run_with_timeout_env(
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().expect("spawn waggledance");
+    let stdout_rx = drain(child.stdout.take());
+    let stderr_rx = drain(child.stderr.take());
 
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait().expect("try_wait") {
             Some(status) => {
-                let mut stdout = Vec::new();
-                let mut stderr = Vec::new();
-                if let Some(mut s) = child.stdout.take() {
-                    let _ = s.read_to_end(&mut stdout);
-                }
-                if let Some(mut s) = child.stderr.take() {
-                    let _ = s.read_to_end(&mut stderr);
-                }
                 return Some(Output {
                     status,
-                    stdout,
-                    stderr,
+                    stdout: collect(&stdout_rx, deadline),
+                    stderr: collect(&stderr_rx, deadline),
                 });
             }
             None => {
@@ -121,6 +116,23 @@ fn run_with_timeout_env(
             }
         }
     }
+}
+
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+fn collect(rx: &mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Vec<u8> {
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or_default()
 }
 
 fn spawn_serve(bin: &str, home: &Path) -> ChildGuard {

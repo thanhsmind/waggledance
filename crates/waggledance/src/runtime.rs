@@ -65,8 +65,32 @@ pub fn spawn_daemon_detached() -> Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     apply_detach(&mut cmd);
+    #[cfg(windows)]
+    stop_inheriting_stdio();
     cmd.spawn()?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn stop_inheriting_stdio() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
+    let handles = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE as _ {
+            continue;
+        }
+        // SAFETY: handle is a live standard handle owned by this process; clearing its inherit flag mutates no memory.
+        unsafe {
+            SetHandleInformation(handle as _, HANDLE_FLAG_INHERIT, 0);
+        }
+    }
 }
 
 #[cfg(test)]
