@@ -213,7 +213,7 @@ tasks that have a leader. The rules are code, not a model turn (D8):
    `board` message (corr `board`, project `all`) listing every open task as
    `<corr> <project> <leader state>`, then stamps `board_sent_at` on every task.
 
-A leader held by `waggledance hold`, a live Paseo child or an open question on its corr is skipped by rule 1: no nudge while it waits, its run stays `working` and the idle sweep keeps it until the question gets `reply`, `redo`, `accept` or `dismiss` (open-ask-holds-leader D1–D2). A `result` mail clears the hold, so the leader is nudgeable again afterwards. A leader's reply after its run ended `done` or `lost` reaches wd as one `progress` mail headed `late reply`, unless a mail arrived after the run's end. See [Each request for a project starts its own Paseo leader](paseo-leader-dispatch.md).
+A leader held by `waggledance hold`, a live Paseo child or an open question on its corr is skipped by rule 1: no nudge while it waits, its run stays `working` and the idle sweep keeps it until the question gets `reply`, `redo`, `accept` or `dismiss` (open-ask-holds-leader D1–D2). A `result` mail clears the hold of the task's leader and of every started Paseo leader of the corr's queued, working or blocked runs, so an owner-dispatched run with no `tasks` row (a handoff successor sent the mail) does not stay `working` until the hold expires and keep its family follow-up waiting; a done run's leader keeps its hold. The leader is nudgeable again afterwards. A leader's reply after its run ended `done` or `lost` reaches wd as one `progress` mail headed `late reply`, unless a mail arrived after the run's end. See [Each request for a project starts its own Paseo leader](paseo-leader-dispatch.md).
 
 ## The permission watcher
 
