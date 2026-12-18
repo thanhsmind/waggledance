@@ -811,7 +811,6 @@ pub enum AcceptanceState {
     Pending,
     Accepted,
     Declined,
-    NotRequired,
 }
 
 impl AcceptanceState {
@@ -820,7 +819,6 @@ impl AcceptanceState {
             Self::Pending => "pending",
             Self::Accepted => "accepted",
             Self::Declined => "declined",
-            Self::NotRequired => "not_required",
         }
     }
 }
@@ -878,7 +876,6 @@ pub fn acceptance_state(
             }
         }
         AcceptanceKind::Declined if human => AcceptanceState::Declined,
-        AcceptanceKind::NotRequired => AcceptanceState::NotRequired,
         _ => AcceptanceState::Pending,
     }
 }
@@ -1486,7 +1483,7 @@ mod tests {
         assert_eq!(state(&verdict_json()), AcceptanceState::Pending);
         let mut none = verdict_json();
         none["acceptance"]["state"] = json!("not_required");
-        assert_eq!(state(&none), AcceptanceState::NotRequired);
+        assert_eq!(state(&none), AcceptanceState::Pending);
         none.as_object_mut().unwrap().remove("acceptance");
         assert_eq!(state(&none), AcceptanceState::Pending);
     }
