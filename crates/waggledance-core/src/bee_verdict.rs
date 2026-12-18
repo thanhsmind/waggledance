@@ -1544,6 +1544,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn parent_absolute_and_symlink_escapes_are_unverified() {
         let (dir, resolver, _) = project(Ok(()));
         let outside = tempfile::tempdir().unwrap();

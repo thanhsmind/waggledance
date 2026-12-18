@@ -7428,6 +7428,7 @@ mod tests {
         assert_eq!(shown["result"]["structuredContent"]["run_state"], "done");
     }
 
+    #[cfg(unix)]
     #[test]
     fn mcp_fetch_refuses_a_request_id_with_a_semicolon_or_space_before_spawning() {
         use std::os::unix::fs::PermissionsExt;
