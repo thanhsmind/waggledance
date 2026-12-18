@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 10; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 11; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -52,6 +52,12 @@ Slice 3 (plan rev 10; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner 
 | wg-18t | Check the recheck test runs from a clean checkout and keeps every assertion | reports/wg-18t.md | wg-18 | an assert table, counts from a git archive export, a red check | cargo test --test bee_wg14_recheck |
 | wg-19 | Make the remaining Unix-only test fixtures valid on Windows | .gitattributes, tests/bee_verdict_fixtures.rs, bee.rs, worktree_ledger.rs (test code only), tests/worktree_ledger_surfaces.rs, tests/bee_global_config_cli.rs | wg-14r | 15 fixtures valid on Windows, no production hunk | clippy + the listed tests, then ci at the pushed SHA |
 | wg-19t | Check the Windows fixture fixes keep every assertion and change no production code | reports/wg-19t.md | wg-19 | a hunk check, an assert table and equal Linux counts | workspace clippy + test at wg-19 and its parent |
+| wg-23 | Let WAGGLEDANCE_HOME choose the data directory and isolate the test harnesses on Windows | crates/waggledance-core/src/config.rs, crates/waggledance-core/src/bee_global_config.rs, crates/waggledance/src/doctor.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/setup.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance/tests/bee_acceptance_parity.rs, crates/waggledance/tests/bee_acceptance_trust.rs, crates/waggledance/tests/bee_verdict_store.rs, crates/waggledance/tests/bee_wg14_recheck.rs, crates/waggledance/tests/e2e_daemon.rs, crates/waggledance/tests/bee_global_config_cli.rs, crates/waggledance/tests/worktree_ledger_surfaces.rs, docs/history/wd-goal-verification/protocol-v1.md | — | WAGGLEDANCE_HOME non-empty sets the data dir and skips the D2 migration; unset or empty WAGGLEDANCE_HOME leaves the data dir exactly as before; every waggledance data path goes through data_dir(); a leader never receives WAGGLEDANCE_HOME from a payload or project config; every CLI test harness pins WAGGLEDANCE_HOME inside its temp HOME | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test --workspace --no-fail-fast |
+| wg-23t | Independently prove WAGGLEDANCE_HOME isolates data and never reaches a leader | crates/waggledance/tests/waggledance_home.rs, docs/history/wd-goal-verification/reports/wg-23t.md | wg-23 | data, registry and config follow WAGGLEDANCE_HOME through the real binary; nothing is written under the real HOME when it is set; the leader env never carries WAGGLEDANCE_HOME; the tests go red when the fix is reverted | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance-core config:: |
+| wg-24 | Kill the reply command's whole process tree on timeout and normalise CRLF in the doctor template | crates/waggledance/src/reply.rs, crates/waggledance/Cargo.toml, Cargo.lock, crates/waggledance/src/doctor.rs, .gitattributes | wg-23t | on timeout the route command and its descendants are killed on Windows and Unix; no process outside the command's tree is touched; the doctor snippet is the same for CRLF and LF templates; templates check out with LF | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance doctor:: |
+| wg-24t | Independently prove the timeout kills only the command's tree and the doctor snippet ignores line endings | crates/waggledance/src/reply.rs, crates/waggledance/src/doctor.rs, docs/history/wd-goal-verification/reports/wg-24t.md | wg-24 | the unrelated process survives the timeout; command and grandchild are gone after the timeout; CRLF and mixed templates give the LF snippet; each new test goes red when its fix is reverted | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance doctor:: |
+| wg-25 | Refuse transitive dependency cycles including on replay, assert the final status when every provider fails, retry ETXTBSY in the upkeep git test | crates/waggledance-core/src/engine.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/delivery.rs, crates/waggledance/src/upkeep.rs, docs/history/wd-goal-verification/protocol-v1.md | wg-24t | a transitive cycle of three or more hops is refused at dispatch; a replay that would close a cycle is refused; a different-deps replay is reported, an identical one returns the existing run; the final status and reason after every provider fails are asserted; the upkeep real_git test retries ETXTBSY | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance upkeep:: |
+| wg-25t | Independently prove transitive and replay cycles are refused and the all-providers-failed status is final | crates/waggledance/tests/dependency_cycles.rs, crates/waggledance/src/delivery.rs, docs/history/wd-goal-verification/reports/wg-25t.md | wg-25 | transitive and replay cycles are refused through the real surface; the all-providers-failed run ends lost with the reason; the tests go red without the transitive walk | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance delivery:: |
 
 Cell packets for the current slice:
 
@@ -984,6 +990,316 @@ Cell packets for the current slice:
     "docs/history/wd-goal-verification/reports/wg-22t.md"
    ],
    "why": "an independent tester confirms WD-08 under sustained load",
+   "out_of_scope": [
+    "production code"
+   ]
+  }
+ },
+ {
+  "id": "wg-23",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [],
+  "title": "Let WAGGLEDANCE_HOME choose the data directory and isolate the test harnesses on Windows",
+  "files": [
+   "crates/waggledance-core/src/config.rs",
+   "crates/waggledance-core/src/bee_global_config.rs",
+   "crates/waggledance/src/doctor.rs",
+   "crates/waggledance/src/mcp.rs",
+   "crates/waggledance/src/setup.rs",
+   "crates/waggledance/src/paseo.rs",
+   "crates/waggledance/src/delivery.rs",
+   "crates/waggledance/tests/bee_acceptance_parity.rs",
+   "crates/waggledance/tests/bee_acceptance_trust.rs",
+   "crates/waggledance/tests/bee_verdict_store.rs",
+   "crates/waggledance/tests/bee_wg14_recheck.rs",
+   "crates/waggledance/tests/e2e_daemon.rs",
+   "crates/waggledance/tests/bee_global_config_cli.rs",
+   "crates/waggledance/tests/worktree_ledger_surfaces.rs",
+   "docs/history/wd-goal-verification/protocol-v1.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Owner-approved product fix (directive run-9a1470150d4a2439, seam 1). Windows CI 50325831624 at 0bf0b5d fails 32 tests because the CLI test harnesses set HOME to a temp dir but data_dir() (crates/waggledance-core/src/config.rs:624) and legacy_data_dir() (:632) call dirs::home_dir(), which ignores HOME on Windows, so the binary reads and writes the runner's real profile. (1) Add WAGGLEDANCE_HOME: when set and non-empty, data_dir() returns exactly that path and the D2 ~/.mdview migration is skipped; unset or empty keeps today's behaviour byte for byte. Keep the decision in one pure function taking the env value and the home dir (unit-testable without touching process env). (2) Unify: rg every place that builds a path under the waggledance data dir by hand (e.g. dirs::home_dir().join(\".waggledance\") in doctor.rs, mcp.rs, setup.rs and anywhere else rg finds) and route it through data_dir(), so the registry, config.toml, logs, locks and sockets all follow WAGGLEDANCE_HOME. Paths that are not waggledance data (paseo home, beehive config, node installs) stay as they are. (3) Payload safety: a dispatch payload or project .waggledance.toml env must never pass WAGGLEDANCE_HOME (nor change permissions) to a leader: find where the leader env is built (paseo.rs filter_env at ~:1280 and its callers) and always strip WAGGLEDANCE_HOME from leader env, whatever env_allow says. (4) In every harness listed under crates/waggledance/tests/ that sets HOME for the binary, also set WAGGLEDANCE_HOME to <that temp HOME>/.waggledance, and for in-process tests do the same where they set HOME. bee_global_config_cli's home case: make the HOME leg testable on Windows through the existing resolve_path seam, without changing which file is read when env is unset. (5) Add unit tests: set value -> exact path; empty -> default; unset -> default; migration skipped when set; the leader env strip drops WAGGLEDANCE_HOME even when env_allow lists it. Write the before/after count of the touched test files in the cap. Document the variable in protocol-v1.md only if it already lists env vars; otherwise leave docs to the leader.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test --workspace --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "WAGGLEDANCE_HOME non-empty sets the data dir and skips the D2 migration",
+    "unset or empty WAGGLEDANCE_HOME leaves the data dir exactly as before",
+    "every waggledance data path goes through data_dir()",
+    "a leader never receives WAGGLEDANCE_HOME from a payload or project config",
+    "every CLI test harness pins WAGGLEDANCE_HOME inside its temp HOME"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/src/config.rs",
+    "crates/waggledance-core/src/bee_global_config.rs",
+    "crates/waggledance/src/doctor.rs",
+    "crates/waggledance/src/mcp.rs",
+    "crates/waggledance/src/setup.rs",
+    "crates/waggledance/src/paseo.rs",
+    "crates/waggledance/src/delivery.rs",
+    "crates/waggledance/tests/bee_acceptance_parity.rs",
+    "crates/waggledance/tests/bee_acceptance_trust.rs",
+    "crates/waggledance/tests/bee_verdict_store.rs",
+    "crates/waggledance/tests/bee_wg14_recheck.rs",
+    "crates/waggledance/tests/e2e_daemon.rs",
+    "crates/waggledance/tests/bee_global_config_cli.rs",
+    "crates/waggledance/tests/worktree_ledger_surfaces.rs",
+    "docs/history/wd-goal-verification/protocol-v1.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no new cfg gate",
+    "never weaken or delete an existing assertion",
+    "no change outside the listed files"
+   ],
+   "why": "the Windows CLI tests touch the real profile because dirs::home_dir ignores HOME there; the owner approved a minimal env override",
+   "out_of_scope": [
+    "reply timeout",
+    "doctor CRLF",
+    "release.yml",
+    "cfg(unix) gates"
+   ]
+  },
+  "full_suite_reason": "WAGGLEDANCE_HOME changes data_dir for every crate and pins env in seven integration harnesses; only the whole workspace shows no test still reaches the real profile"
+ },
+ {
+  "id": "wg-23t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-23"
+  ],
+  "title": "Independently prove WAGGLEDANCE_HOME isolates data and never reaches a leader",
+  "files": [
+   "crates/waggledance/tests/waggledance_home.rs",
+   "docs/history/wd-goal-verification/reports/wg-23t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Without reading the implementer's reasoning, test wg-23 against the owner's terms: WAGGLEDANCE_HOME isolates data, registry and config; default unchanged when unset; the real profile is untouched; a payload can never change permissions. New integration test file crates/waggledance/tests/waggledance_home.rs driving the real binary (CARGO_BIN_EXE_waggledance): (a) with HOME=A and WAGGLEDANCE_HOME=B, `register` a temp git repo and `projects`: registry.db and config live under B, nothing is created under A/.waggledance; (b) with WAGGLEDANCE_HOME empty and HOME=A the files land under A/.waggledance on Unix (gate only this Unix-default leg with cfg(unix) because dirs::home_dir ignores HOME on Windows; name the reason in the report); (c) no ~/.mdview migration when WAGGLEDANCE_HOME is set (create A/.mdview and assert it is untouched). Add an in-process test (in the same file or via the public API) that the leader env builder drops WAGGLEDANCE_HOME even when the project env_allow lists it and even when the dispatch payload carries it. Prove the tests can fail: revert data_dir to dirs::home_dir only in a scratch edit you revert, record which tests go red, then restore. Write reports/wg-23t.md with commands, counts, the red check and a verdict line.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test waggledance_home && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core config::",
+  "must_haves": {
+   "truths": [
+    "data, registry and config follow WAGGLEDANCE_HOME through the real binary",
+    "nothing is written under the real HOME when it is set",
+    "the leader env never carries WAGGLEDANCE_HOME",
+    "the tests go red when the fix is reverted"
+   ],
+   "artifacts": [
+    "crates/waggledance/tests/waggledance_home.rs",
+    "docs/history/wd-goal-verification/reports/wg-23t.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore]",
+    "never weaken or delete an existing assertion",
+    "no change outside the listed files"
+   ],
+   "why": "an independent tester confirms seam 1 without the implementer's context",
+   "out_of_scope": [
+    "production code"
+   ]
+  }
+ },
+ {
+  "id": "wg-24",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-23t"
+  ],
+  "title": "Kill the reply command's whole process tree on timeout and normalise CRLF in the doctor template",
+  "files": [
+   "crates/waggledance/src/reply.rs",
+   "crates/waggledance/Cargo.toml",
+   "Cargo.lock",
+   "crates/waggledance/src/doctor.rs",
+   ".gitattributes"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Owner-approved product fixes (directive run-9a1470150d4a2439, seams 2 and 3). Seam 2: crates/waggledance/src/reply.rs:38-60 CommandRunner spawns the route command with kill_on_drop, which kills only the direct child; on Windows the test reply::tests::timeout_counts_as_a_failure_and_kills_the_command (~reply.rs:720) fails because grandchildren survive. On timeout kill exactly that command's process tree and nothing else: on Windows put the child in a Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (windows-sys is already in Cargo.lock; add it as a target-specific dependency of crates/waggledance with the smallest feature set, reuse a version already locked) and terminate the job on timeout; on Unix spawn the command in its own process group and kill the group on timeout (check Unix behaviour first: if Unix already kills grandchildren in the test, keep Unix as is). Any unsafe block carries a SAFETY: line. Seam 3: doctor.rs:859-864 agent_instruction_snippet splits the include_str! template on \"\\n---\\n\", which misses on a CRLF checkout (doctor::agent_instruction_tests::snippet_strips_preamble fails on Windows). Make the split line-ending agnostic (normalise CRLF to LF before splitting, returning an owned or cached String as fits the callers) and add `.gitattributes` line `docs/waggledance-*-template.md text eol=lf`. Add unit tests: a CRLF template string yields the same snippet as the LF one; the timeout test additionally asserts a grandchild spawned by the command is gone after the timeout.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance reply:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance doctor::",
+  "must_haves": {
+   "truths": [
+    "on timeout the route command and its descendants are killed on Windows and Unix",
+    "no process outside the command's tree is touched",
+    "the doctor snippet is the same for CRLF and LF templates",
+    "templates check out with LF"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/reply.rs",
+    "crates/waggledance/Cargo.toml",
+    "Cargo.lock",
+    "crates/waggledance/src/doctor.rs",
+    ".gitattributes"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no new cfg gate",
+    "never weaken or delete an existing assertion",
+    "no change outside the listed files"
+   ],
+   "why": "the owner approved minimal fixes for the reply timeout and doctor CRLF seams on Windows",
+   "out_of_scope": [
+    "WAGGLEDANCE_HOME",
+    "release.yml"
+   ]
+  }
+ },
+ {
+  "id": "wg-24t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-24"
+  ],
+  "title": "Independently prove the timeout kills only the command's tree and the doctor snippet ignores line endings",
+  "files": [
+   "crates/waggledance/src/reply.rs",
+   "crates/waggledance/src/doctor.rs",
+   "docs/history/wd-goal-verification/reports/wg-24t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Without reading the implementer's reasoning, test wg-24. In reply.rs tests add a test where the route command starts a grandchild that would outlive it, plus an unrelated process spawned by the test itself outside the command; after the timeout assert the command and grandchild are gone and the unrelated process is still alive (then kill it). Use process spawning that works on both Linux and Windows CI, with cfg only around the argv, never around the assertions. In doctor.rs tests add a test feeding a CRLF version of the real template and a mixed-ending one. Prove the tests can fail by temporarily reverting each fix in a scratch edit, record which go red, then restore. Write reports/wg-24t.md with commands, counts, the red check and a verdict line.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance reply:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance doctor::",
+  "must_haves": {
+   "truths": [
+    "the unrelated process survives the timeout",
+    "command and grandchild are gone after the timeout",
+    "CRLF and mixed templates give the LF snippet",
+    "each new test goes red when its fix is reverted"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/reply.rs",
+    "crates/waggledance/src/doctor.rs",
+    "docs/history/wd-goal-verification/reports/wg-24t.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no new cfg gate",
+    "never weaken or delete an existing assertion",
+    "no change outside the listed files"
+   ],
+   "why": "an independent tester confirms seams 2 and 3",
+   "out_of_scope": [
+    "production code"
+   ]
+  }
+ },
+ {
+  "id": "wg-25",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-24t"
+  ],
+  "title": "Refuse transitive dependency cycles including on replay, assert the final status when every provider fails, retry ETXTBSY in the upkeep git test",
+  "files": [
+   "crates/waggledance-core/src/engine.rs",
+   "crates/waggledance-core/src/repository.rs",
+   "crates/waggledance/src/mcp.rs",
+   "crates/waggledance/src/delivery.rs",
+   "crates/waggledance/src/upkeep.rs",
+   "docs/history/wd-goal-verification/protocol-v1.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Three PRD gaps (gap report .bee/tmp/wdprd/gather-gaps-report.md in the main checkout /mnt/data/Projects/goglbe/waggledance, sections A and B). (1) WD-04: resolve_dependencies (crates/waggledance-core/src/engine.rs:514-545) refuses only a direct self-reference. Walk run_dependencies transitively from each resolved dependency and refuse with a message containing \"cycle\" when the walk reaches the run that owns own_request_id. Replay (repository.rs:262-305 insert_leader_run_after, ON CONFLICT DO NOTHING) silently drops a new depends_on: per CONTEXT D6 a replay still returns the existing run, but when the replay's depends_on would close a cycle through stored edges it must be refused at dispatch with \"cycle\"; when it differs from the stored edges without a cycle, the dispatch answer must report that depends_on was ignored on replay (a field or note in the MCP/CLI answer, following the existing answer shape). Update delivery.rs test closing_an_a_b_a_cycle_by_replay_writes_no_edge_and_a_still_runs so it asserts the refusal (keep its no-new-row and no-edge assertions; rename it to say refused). Add tests: a three-hop A->B->C->A transitive cycle refused, a diamond (non-cycle) accepted, an identical replay returns the existing run, a different-deps replay reports ignored. (2) WD-09: in delivery.rs test fallback_never_leaves_the_policy_and_tries_each_provider_once (~:2525) and a new sibling test, assert the final run status and reason after every provider fails: Reported/Failed -> status lost with the reason recorded; Spawn -> stays queued then lost with \"requeue cap reached\" once the cap is hit. If production disagrees with D2/D11, report [BLOCKED] with output instead of changing it. (3) Flake p-79a236fc: upkeep::tests::real_git::present_kinds_come_from_both_exit_codes_whatever_is_due fails intermittently with ETXTBSY (Text file busy) when exec'ing a freshly written script; apply the same retry the paseo.rs tests use for \"Text file busy\" (rg it), test code only. Update protocol-v1.md's depends_on section to state the transitive and replay rules.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core engine:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core repository:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance mcp:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance upkeep::",
+  "must_haves": {
+   "truths": [
+    "a transitive cycle of three or more hops is refused at dispatch",
+    "a replay that would close a cycle is refused; a different-deps replay is reported, an identical one returns the existing run",
+    "the final status and reason after every provider fails are asserted",
+    "the upkeep real_git test retries ETXTBSY"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/src/engine.rs",
+    "crates/waggledance-core/src/repository.rs",
+    "crates/waggledance/src/mcp.rs",
+    "crates/waggledance/src/delivery.rs",
+    "crates/waggledance/src/upkeep.rs",
+    "docs/history/wd-goal-verification/protocol-v1.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no new cfg gate",
+    "no change outside the listed files"
+   ],
+   "why": "WD-04 and WD-09 are open PRD gaps and the ETXTBSY flake must not redden CI on the release SHA",
+   "out_of_scope": [
+    "context_exhausted (WD-07) and cost (WD-05), which are decisions"
+   ]
+  }
+ },
+ {
+  "id": "wg-25t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-25"
+  ],
+  "title": "Independently prove transitive and replay cycles are refused and the all-providers-failed status is final",
+  "files": [
+   "crates/waggledance/tests/dependency_cycles.rs",
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-25t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Without reading the implementer's reasoning, test wg-25 through the real surfaces. New integration test crates/waggledance/tests/dependency_cycles.rs (temp HOME with WAGGLEDANCE_HOME pinned inside it, the real binary or the MCP dispatch entry the other tests/ files use, paseo disabled or faked as they do): a four-hop cycle by request_id refused with \"cycle\" and no run row written; a replay closing a cycle refused; an identical replay returns the same run id; a diamond accepted. In delivery.rs tests add one test where three providers each fail with Reported and assert status lost, the reason naming the last provider and \"no provider left in the policy\", and each provider tried once. Prove the tests can fail by temporarily removing the transitive walk in a scratch edit, record the reds, restore. Write reports/wg-25t.md with commands, counts, the red check and a verdict line.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test dependency_cycles && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "transitive and replay cycles are refused through the real surface",
+    "the all-providers-failed run ends lost with the reason",
+    "the tests go red without the transitive walk"
+   ],
+   "artifacts": [
+    "crates/waggledance/tests/dependency_cycles.rs",
+    "crates/waggledance/src/delivery.rs",
+    "docs/history/wd-goal-verification/reports/wg-25t.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no new cfg gate",
+    "never weaken or delete an existing assertion",
+    "no change outside the listed files"
+   ],
+   "why": "an independent tester confirms WD-04 and WD-09",
    "out_of_scope": [
     "production code"
    ]
