@@ -256,7 +256,10 @@ A leader that reaches its context mark hands its work to a successor with
 stored in the referenced run's family with `runs.handoff` set. Delivery never waits on
 the family and never sends to an existing leader: it starts a fresh leader with the
 handoff task text, and the transcript header reads `[waggledance] handoff of run <of>:
-takes over from leader <old>` (D2). As soon as the successor's agent id is known, every
+takes over from leader <old>` (D2), where `<old>` is the leader of the run `<of>` itself, or,
+while that run's pane is still `paseo:pending`, the handoff's dispatching Paseo agent (its
+`caller`); with neither known it reads `takes over from run <of> (its leader is not recorded
+yet)`. It never names a leader of another family run. As soon as the successor's agent id is known, every
 older leader of the family is polled and archived once it is idle with no `queued`,
 `working` or `blocked` run on its pane; when that does not happen within
 `turn_timeout_secs`, the idle sweep takes it.
