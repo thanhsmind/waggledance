@@ -26,6 +26,7 @@ mod setup;
 mod supervisor;
 mod trigger;
 mod upkeep;
+mod verification;
 mod wake;
 mod watcher;
 mod worktree_sweep;

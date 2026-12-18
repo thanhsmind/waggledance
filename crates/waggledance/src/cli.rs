@@ -205,6 +205,20 @@ pub enum Command {
         text: Option<String>,
         #[arg(long, help = "Permission request id for allow and deny")]
         req_id: Option<String>,
+        #[arg(
+            long,
+            help = "Accept even though the run is not verified; recorded in the acceptance note"
+        )]
+        override_unverified: bool,
+        #[command(flatten)]
+        out: OutputArgs,
+    },
+    #[command(
+        about = "Store a bee.result/v1 for a run and show its verdict: `result ingest` reads a file or fetches from bee, `result show` prints what is stored."
+    )]
+    Result {
+        #[command(subcommand)]
+        action: ResultAction,
         #[command(flatten)]
         out: OutputArgs,
     },
@@ -280,6 +294,25 @@ pub enum RunsAction {
         #[arg(long, help = "Only this project's runs")]
         project: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum ResultAction {
+    #[command(about = "Parse, evaluate and store one bee result for a run; record-only.")]
+    Ingest {
+        #[arg(long, help = "Run id or request id")]
+        run: String,
+        #[arg(
+            long,
+            conflicts_with = "fetch",
+            help = "Read the result JSON from this file"
+        )]
+        file: Option<PathBuf>,
+        #[arg(long, help = "Ask the project's bee for the result by request id")]
+        fetch: bool,
+    },
+    #[command(about = "Print a run's stored verification, reasons and result.")]
+    Show { run_id: String },
 }
 
 #[derive(Subcommand)]
