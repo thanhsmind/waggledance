@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 7; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 8; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -48,6 +48,10 @@ Slice 3 (plan rev 7; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 sho
 | wg-17 | Make the Unix-only test fixtures run on the Windows CI job and run every test binary there | agent_cli.rs, board.rs, mcp.rs, reply.rs, setup.rs, wake.rs (test code only), ci.yml test-windows step | wg-16t | the 11 fixtures run on Windows; every binary runs with --no-fail-fast | clippy + cargo test, then ci at the pushed SHA |
 | wg-17t | Check the Windows fixture fixes keep every assertion and the Linux suite unchanged | reports/wg-17t.md | wg-17 | an assert table per test and equal Linux counts | workspace clippy + test at wg-17 and its parent |
 | wg-14r | Independently re-confirm the two production fixes wg-14t made, F01-F09 on a temp DB, A-E and the real Bee CLI | tests/bee_wg14_recheck.rs (new), reports/wg-14r.md | wg-16t | F07 null identity reads unverified, F09 stale order holds, each red when its fix is reverted | cargo test + live bin/bee |
+| wg-18 | Read the wg-14r recheck bundle from the vendored fixtures instead of /tmp | tests/bee_wg14_recheck.rs | wg-14r | the recheck runs 10/0 without /tmp/bee-wd-exchange | clippy + cargo test --test bee_wg14_recheck |
+| wg-18t | Check the recheck test runs from a clean checkout and keeps every assertion | reports/wg-18t.md | wg-18 | an assert table, counts from a git archive export, a red check | cargo test --test bee_wg14_recheck |
+| wg-19 | Make the remaining Unix-only test fixtures valid on Windows | .gitattributes, tests/bee_verdict_fixtures.rs, bee.rs, worktree_ledger.rs (test code only), tests/worktree_ledger_surfaces.rs, tests/bee_global_config_cli.rs | wg-14r | 15 fixtures valid on Windows, no production hunk | clippy + the listed tests, then ci at the pushed SHA |
+| wg-19t | Check the Windows fixture fixes keep every assertion and change no production code | reports/wg-19t.md | wg-19 | a hunk check, an assert table and equal Linux counts | workspace clippy + test at wg-19 and its parent |
 
 Cell packets for the current slice:
 
@@ -601,6 +605,154 @@ Cell packets for the current slice:
   },
   "tester_rule": true,
   "decisions": []
+ },
+ {
+  "id": "wg-18",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-14r"
+  ],
+  "title": "Read the wg-14r recheck bundle from the vendored fixtures instead of /tmp",
+  "files": [
+   "crates/waggledance/tests/bee_wg14_recheck.rs"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/plan.md",
+   "crates/waggledance/tests/bee_verdict_store.rs"
+  ],
+  "action": "ci run https://github.com/thanhsmind/waggledance/actions/runs/50301588704 at 7be9c93: the Linux test job fails only in crates/waggledance/tests/bee_wg14_recheck.rs, all 10 tests, panic at bee_wg14_recheck.rs:16 `bundle file missing: /tmp/bee-wd-exchange/08075e20c/outputs/F01.exit`. The test hard-codes `const BUNDLE: &str = \"/tmp/bee-wd-exchange/08075e20c\"` (line 10), a local-only directory. The repo already vendors the same bundle at crates/waggledance-core/tests/fixtures/bee-verdict-v1 (diff -rq against /tmp/bee-wd-exchange/08075e20c shows identical fixtures/ and outputs/; only bin/ and MANIFEST.sha256 differ, and this test reads neither). crates/waggledance/tests/bee_verdict_store.rs:14-16 already resolves it as Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../waggledance-core/tests/fixtures/bee-verdict-v1\"). Change bee_wg14_recheck.rs to resolve its bundle the same way, and nothing else: keep every test, every assertion, the exists() assert in bundle(), and the temp-DB guards; no #[ignore], no cfg gate. Prove it by running the test with /tmp/bee-wd-exchange hidden: `env -u WAGGLEDANCE_BEE_BIN cargo test -p waggledance --test bee_wg14_recheck` after temporarily renaming /tmp/bee-wd-exchange to /tmp/bee-wd-exchange.off and restoring it afterwards (restore even on failure); paste the 10 passed line. Then run clippy for the workspace.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --tests -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test bee_wg14_recheck",
+  "must_haves": {
+   "truths": [
+    "bee_wg14_recheck passes 10/0 with /tmp/bee-wd-exchange absent",
+    "no assertion removed and no test ignored or gated"
+   ],
+   "artifacts": [
+    "crates/waggledance/tests/bee_wg14_recheck.rs"
+   ],
+   "why": "PRD WD-06 needs a green CI; the Linux job is red only because this test reads a local-only /tmp bundle",
+   "out_of_scope": [
+    "any other test file",
+    "production code",
+    "the Windows home-dir seam"
+   ]
+  }
+ },
+ {
+  "id": "wg-18t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-18"
+  ],
+  "title": "Check the recheck test runs from a clean checkout and keeps every assertion",
+  "files": [
+   "docs/history/wd-goal-verification/reports/wg-18t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/plan.md"
+  ],
+  "action": "Without reading the implementer's reasoning. Diff wg-18's commit against its parent: it must touch only crates/waggledance/tests/bee_wg14_recheck.rs; list every assert/assert_eq/assert_ne/panic line before and after and fail on any removed or weakened one, any #[ignore] or any cfg gate. Prove the test no longer depends on /tmp: git archive the wg-18 commit into a fresh directory under .bee/tmp (removed after), and run `cargo test -p waggledance --test bee_wg14_recheck` there; for the run rename /tmp/bee-wd-exchange to /tmp/bee-wd-exchange.off and restore it after, even on failure. Record passed/failed/ignored. Then make one fix red on purpose to show the test still bites: in that export only, change one expected value the test reads (e.g. edit outputs/F01.exit in the exported vendored bundle) and show the matching test fails, then discard the export. Write docs/history/wd-goal-verification/reports/wg-18t.md with the assert table, the counts and the red check.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test bee_wg14_recheck",
+  "must_haves": {
+   "truths": [
+    "the test passes from a git archive export with /tmp/bee-wd-exchange absent",
+    "a corrupted vendored file turns the matching test red"
+   ],
+   "artifacts": [
+    "docs/history/wd-goal-verification/reports/wg-18t.md"
+   ],
+   "why": "a fix to a verification test must be shown to still bite and to keep its assertions, by someone who did not write it",
+   "out_of_scope": [
+    "changing any code"
+   ]
+  }
+ },
+ {
+  "id": "wg-19",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-14r"
+  ],
+  "title": "Make the remaining Unix-only test fixtures valid on Windows",
+  "files": [
+   ".gitattributes",
+   "crates/waggledance-core/tests/bee_verdict_fixtures.rs",
+   "crates/waggledance-core/src/bee.rs",
+   "crates/waggledance-core/src/worktree_ledger.rs",
+   "crates/waggledance/tests/worktree_ledger_surfaces.rs",
+   "crates/waggledance/tests/bee_global_config_cli.rs"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/plan.md"
+  ],
+  "action": "ci run https://github.com/thanhsmind/waggledance/actions/runs/50301588704 job test-windows at 7be9c93. Fix ONLY test code and checkout attributes for these failures, each traced to a fixture that assumes Unix. Never change production code (only items under #[cfg(test)] / mod tests in src files), never remove or weaken an assertion, no #[ignore], no cfg gate that drops a test on Windows. (A) crates/waggledance-core/tests/bee_verdict_fixtures.rs:345 bee_verdict_f01_and_f02_are_verified: F02 reads Unverified, DanglingEvidence `audit/report.md digest is a02e550e..., not 80299d38...`. Cause, checked: the Windows checkout converts crates/waggledance-core/tests/fixtures/bee-verdict-v1/fixtures/store/audit/report.md to CRLF; sha256 of that file with LF is 80299d38..., with CRLF a02e550e.... Fix with a .gitattributes line outside the `# BEE:START`..`# BEE:END` block marking crates/waggledance-core/tests/fixtures/** as -text (byte-exact fixtures); do not touch the BEE block. (B) bee_verdict_fixtures.rs:241 (request_value) in bee_verdict_x1_and_x2_are_never_verified_and_run_no_payload_command and bee_verdict_every_sample_parses_through_the_wd_reader: serde_json Error(\"invalid escape\", line 13, column 25): a raw Windows path is spliced into a JSON string by .replace(MARKER, ...). Splice the JSON-escaped form instead (e.g. serde_json::to_string of the path string without its surrounding quotes), so Unix behavior is byte-identical. (C) crates/waggledance-core/src/bee.rs:11689 tests::state_json_waiting_on_subject_is_scrubbed_of_absolute_paths: unwrap on None because the test writes state.json with a raw Windows path inside a JSON string literal (format! of r#\"...{file}...\"#), so the state does not parse; escape the path the same way; keep the scrub assertions. (D) crates/waggledance-core/src/worktree_ledger.rs:315 (4 tests: a_real_git_fleet_yields_each_of_the_four_verdicts, a_worktree_whose_directory_is_gone_is_skipped, only_a_lost_newest_run_is_named_in_the_reason, the_main_checkout_never_appears_in_the_ledger) and crates/waggledance/tests/worktree_ledger_surfaces.rs:28 (4 tests: one_project_ask_state_carries_a_worktree_row_per_linked_worktree, the_rollup_counts_unfinished_worktrees_and_promoted_residue_only_as_prunable, the_supervisor_board_lists_unpromoted_and_orphaned_worktrees_with_a_dispatch_answer, a_leader_board_carries_no_worktree_list): `git worktree add ... \\\\?\\C:\\...` fails `could not create leading directories of '//?/C:/...'`: the fixture hands git a verbatim canonical path. wg-17 fixed the same pattern in crates/waggledance/src/board.rs with a test helper plain_canonical that strips the `\\\\?\\` prefix on Windows only (see `git show b1bced3 -- crates/waggledance/src/board.rs`); apply the same approach in these two fixtures. (E) crates/waggledance/tests/bee_global_config_cli.rs:77 path_honours_beehive_dir_then_xdg_then_home_with_empty_as_unset: output `...\\xdg\\beehive\\config.json (does not exist)` does not start with expected `...\\xdg\\beehive/config.json`: the test builds expected paths with join(\"beehive/config.json\") and join(\".config/beehive/config.json\") (lines 98-105); build them from separate components. If after that the HOME branch (line 103/105) still cannot pass on Windows because production resolves home without the HOME env var, do NOT change production: stop, leave that assertion as is, and report the exact line and cause in your result. Linux proof: workspace clippy -D warnings and the listed tests green: cargo test -p waggledance-core --test bee_verdict_fixtures; cargo test -p waggledance-core --lib bee::tests::state_json_waiting_on_subject_is_scrubbed_of_absolute_paths worktree_ledger::tests; cargo test -p waggledance --test worktree_ledger_surfaces --test bee_global_config_cli. Windows cannot be compiled locally; say so; the CI job is the leader's to run. Known limit, do not fix: on Windows dirs::home_dir ignores HOME and USERPROFILE (dirs 5.0.1 win.rs:5 uses SHGetKnownFolderPath), so any test that runs the waggledance binary with .env(\"HOME\", ...) (worktree_ledger_surfaces.rs:53, bee_global_config_cli.rs:30) may still fail there for that reason after your fix; that is a production data-dir seam outside this cell, owner gate. Name in your result which of your targeted tests depend on it.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --tests -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core --test bee_verdict_fixtures && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core --lib worktree_ledger::tests && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core --lib bee::tests::state_json_waiting_on && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test worktree_ledger_surfaces --test bee_global_config_cli",
+  "must_haves": {
+   "truths": [
+    "only test code and .gitattributes change",
+    "every listed test passes on Linux with no assertion removed, no #[ignore], no cfg gate"
+   ],
+   "artifacts": [
+    ".gitattributes",
+    "crates/waggledance-core/tests/bee_verdict_fixtures.rs"
+   ],
+   "why": "PRD WD-06 needs every Windows binary to run; these 15 failures come from fixtures that assume Unix, not from product behaviour",
+   "out_of_scope": [
+    "production code",
+    "the data-dir HOME seam (owner gate)",
+    "reply timeout kill (owner gate)",
+    "e2e_daemon (owner gate)",
+    "doctor CRLF snippet (owner gate)",
+    "ci.yml"
+   ]
+  }
+ },
+ {
+  "id": "wg-19t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-19"
+  ],
+  "title": "Check the Windows fixture fixes keep every assertion and change no production code",
+  "files": [
+   "docs/history/wd-goal-verification/reports/wg-19t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/plan.md"
+  ],
+  "action": "Without reading the implementer's reasoning. For wg-19's commit against its parent: (1) confirm every hunk in crates/waggledance-core/src/bee.rs and crates/waggledance-core/src/worktree_ledger.rs lies inside #[cfg(test)] / mod tests, and the .gitattributes change is outside the BEE:START..BEE:END block; (2) for each of the 15 tests wg-19 targets (bee_verdict_fixtures: bee_verdict_f01_and_f02_are_verified, bee_verdict_x1_and_x2_are_never_verified_and_run_no_payload_command, bee_verdict_every_sample_parses_through_the_wd_reader; bee::tests::state_json_waiting_on_subject_is_scrubbed_of_absolute_paths; worktree_ledger::tests: the four git-fleet tests; worktree_ledger_surfaces: the four tests; bee_global_config_cli: path_honours_beehive_dir_then_xdg_then_home_with_empty_as_unset) list every assert line before and after; any removed or weakened assertion, #[ignore] or cfg that drops a test on Windows is a failure; (3) show the JSON-escape change leaves Unix behavior unchanged by the existing tests passing unchanged; (4) show `git check-attr text crates/waggledance-core/tests/fixtures/bee-verdict-v1/fixtures/store/audit/report.md` reports unset; (5) run workspace clippy and `cargo test --workspace --no-fail-fast` at wg-19 and at its parent in a detached worktree under .bee/tmp (removed after) and compare passed/failed/ignored per binary: they must be equal. Windows cannot be compiled locally; say so. Write docs/history/wd-goal-verification/reports/wg-19t.md with the hunk check, the assert table and the counts.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy --workspace --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test --workspace --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "no production hunk",
+    "no assertion removed",
+    "Linux per-binary counts equal at wg-19 and its parent"
+   ],
+   "artifacts": [
+    "docs/history/wd-goal-verification/reports/wg-19t.md"
+   ],
+   "why": "test-only fixes must be shown to keep every assertion and leave Linux counts unchanged, by someone who did not write them",
+   "out_of_scope": [
+    "changing any code"
+   ]
+  },
+  "full_suite_reason": "the tester compares per-binary passed/failed/ignored counts at wg-19 and its parent, which needs every binary"
  }
 ]
 ```
