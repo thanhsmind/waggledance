@@ -176,7 +176,22 @@ fn send(
             engine.mark_task_mail(corr, now)?;
             engine.touch_run_signal(corr, now)?;
             if kind == "result" {
-                if let Some(leader) = engine.get_task(corr)?.and_then(|t| t.leader_id) {
+                let mut leaders: Vec<String> = engine
+                    .get_task(corr)?
+                    .and_then(|t| t.leader_id)
+                    .into_iter()
+                    .collect();
+                for record in engine.runs_for_corr(corr)? {
+                    let open =
+                        matches!(record.run.status.as_str(), "queued" | "working" | "blocked");
+                    let started = record.run.pane_id.strip_prefix("paseo:");
+                    if let (true, Some(id)) = (open, started) {
+                        if id != "pending" && !leaders.iter().any(|l| l == id) {
+                            leaders.push(id.to_string());
+                        }
+                    }
+                }
+                for leader in leaders {
                     engine.release_hold(&leader)?;
                 }
             }
@@ -316,6 +331,52 @@ mod tests {
             assert_eq!(t.last_mail_at.as_deref(), Some(at), "{kind}");
             assert_eq!(t.changed_at, at, "{kind}");
         }
+    }
+
+    fn run_in(engine: &Engine, id: &str, pane: &str, status: &str, request_id: &str) {
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: pane.into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: String::new(),
+            marker: String::new(),
+            status: status.into(),
+            created_at: NOW.into(),
+            updated_at: NOW.into(),
+        };
+        engine
+            .insert_run_with_request(&run, None, Some(request_id), None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_result_mail_releases_the_hold_of_open_run_leaders_of_a_corr_without_a_task_row() {
+        let e = engine();
+        run_in(&e, "r-old", "paseo:lead-old", "working", "c-9");
+        run_in(&e, "r-blocked", "paseo:lead-blocked", "blocked", "c-9:b");
+        run_in(&e, "r-done", "paseo:lead-done", "done", "c-9:d");
+        run_in(&e, "r-pending", "paseo:pending", "queued", "c-9:p");
+        for leader in ["lead-old", "lead-blocked", "lead-done", "lead-x", "pending"] {
+            e.set_hold(leader, "waiting", Some(30), NOW).unwrap();
+        }
+        send(&e, "wd", "c-9", "progress", FULL, NOW)
+            .unwrap()
+            .unwrap()
+            .seq();
+        for leader in ["lead-old", "lead-blocked", "lead-done", "lead-x"] {
+            assert!(e.live_hold(leader, NOW).unwrap().is_some(), "{leader}");
+        }
+        send(&e, "wd", "c-9", "result", FULL, NOW)
+            .unwrap()
+            .unwrap()
+            .seq();
+        assert!(e.live_hold("lead-old", NOW).unwrap().is_none());
+        assert!(e.live_hold("lead-blocked", NOW).unwrap().is_none());
+        assert!(e.live_hold("lead-done", NOW).unwrap().is_some());
+        assert!(e.live_hold("lead-x", NOW).unwrap().is_some());
+        assert!(e.live_hold("pending", NOW).unwrap().is_some());
     }
 
     #[test]
