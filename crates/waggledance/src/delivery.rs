@@ -3059,6 +3059,128 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_interrupted_run_whose_leader_lives_resumes_in_that_leader() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.add_leader("agent-7", "idle", false);
+        let at = "2026-10-14T14:00:00Z";
+        let interrupted = Run {
+            id: "run-1".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:agent-7".into(),
+            preset_label: None,
+            task: "build it".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "timeout".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&interrupted, None, None, Some("caller-1"))
+            .unwrap();
+        let leader = leader_of(&r, "run-1");
+        queue_follow(&r, "run-2", "run-1", "go on", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "resume");
+        assert!(r.started_tasks().is_empty(), "no new leader");
+        assert_eq!(send_waits(&r), vec![(leader.clone(), "go on".to_string())]);
+        assert_eq!(leader_of(&r, "run-2"), leader);
+    }
+
+    #[tokio::test]
+    async fn a_steer_to_a_leader_mid_task_waits_and_lands_as_a_steer() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "running");
+        let note = paseo::steer_task("new leader run-9 works nearby");
+        queue_follow(&r, "run-2", "run-1", &note, "2026-10-14T14:00:05Z");
+        r.tick().await;
+        assert_eq!(r.status("run-2"), "queued");
+        r.fake.set_status(&leader, "idle");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "steer");
+        assert_eq!(r.started_tasks().len(), 1, "a steer never opens a leader");
+        assert_eq!(leader_of(&r, "run-2"), leader);
+    }
+
+    #[tokio::test]
+    async fn a_dead_session_with_unfinished_criteria_recovers_with_the_same_criteria() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.engine
+            .set_run_expectation("run-1", &criteria(&["AC-1", "AC-2", "AC-3"]))
+            .unwrap();
+        r.tick().await;
+        let old = leader_of(&r, "run-1");
+        r.fake.archive(&old).await.unwrap();
+        queue_follow(&r, "run-2", "run-1", "finish it", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert!(kind == "recover" || kind == "handoff", "{kind}");
+        assert_eq!(
+            r.engine.run_expectation("run-2").unwrap().criteria,
+            criteria(&["AC-1", "AC-2", "AC-3"]).criteria
+        );
+        let sent = r.started_tasks().last().unwrap().clone();
+        for id in ["AC-1", "AC-2", "AC-3"] {
+            assert!(sent.contains(id), "{id} missing from {sent}");
+        }
+        assert_ne!(leader_of(&r, "run-2"), old);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_reviewer_session_carries_every_criterion_of_the_original_request() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        let ids = ["AC-1", "AC-2", "AC-3", "AC-4"];
+        r.engine
+            .set_run_expectation("run-1", &criteria(&ids))
+            .unwrap();
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "idle");
+        labelled_follow(&r, "run-2", "run-1", "review it", "reviewer");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "fresh");
+        assert_ne!(leader_of(&r, "run-2"), leader);
+        assert_eq!(
+            r.engine.run_expectation("run-2").unwrap().criteria,
+            criteria(&ids).criteria
+        );
+        let sent = r.started_tasks().last().unwrap().clone();
+        for id in ids {
+            assert!(sent.contains(id), "{id} missing from {sent}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_run_sends_every_criterion_of_its_own_request() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        let ids = ["AC-1", "AC-2", "AC-3"];
+        r.engine
+            .set_run_expectation("run-1", &criteria(&ids))
+            .unwrap();
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-1").unwrap().unwrap();
+        assert_eq!(kind, "fresh");
+        let sent = r.started_tasks().last().unwrap().clone();
+        for id in ids {
+            assert!(sent.contains(id), "{id} missing from {sent}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_follow_up_of_a_running_leader_waits_queued_and_sends_once_idle() {
         let r = rig();
         root_workspace(&r);

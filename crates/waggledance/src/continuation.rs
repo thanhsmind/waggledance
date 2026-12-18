@@ -241,4 +241,94 @@ mod tests {
             gone.reason
         );
     }
+
+    #[test]
+    fn an_interrupted_run_whose_session_lives_resumes() {
+        for status in ["timeout", "blocked", "working", "lost"] {
+            let got = choose(&Facts {
+                previous_status: Some(status),
+                previous_verification: Some("unverified"),
+                ..base()
+            });
+            assert_eq!(got.continuation, Continuation::Resume, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_steer_into_a_live_pane_mid_task_is_a_steer() {
+        let got = choose(&Facts {
+            steer: true,
+            previous_status: Some("working"),
+            ..base()
+        });
+        assert_eq!(got.continuation, Continuation::Steer);
+        assert!(got.reason.contains("run-1"), "{}", got.reason);
+    }
+
+    #[test]
+    fn a_dead_session_with_unfinished_criteria_recovers_or_hands_off() {
+        for (status, verification) in [
+            ("timeout", "unverified"),
+            ("lost", "unverified"),
+            ("done", "rejected"),
+            ("done", "unverified"),
+        ] {
+            let dead = Facts {
+                session_alive: false,
+                previous_status: Some(status),
+                previous_verification: Some(verification),
+                ..base()
+            };
+            assert_eq!(
+                choose(&dead).continuation,
+                Continuation::Recover,
+                "{status} {verification}"
+            );
+            let exhausted = Facts {
+                context_exhausted: true,
+                ..dead.clone()
+            };
+            assert_eq!(
+                choose(&exhausted).continuation,
+                Continuation::Handoff,
+                "{status} {verification}"
+            );
+            let asked = Facts {
+                handoff: true,
+                ..dead
+            };
+            assert_eq!(
+                choose(&asked).continuation,
+                Continuation::Handoff,
+                "{status} {verification}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reviewer_with_a_live_session_is_always_fresh() {
+        for profile in ["reviewer", "REVIEW", "bee-reviewer", "code-review"] {
+            for facts in [
+                base(),
+                Facts {
+                    steer: true,
+                    ..base()
+                },
+                Facts {
+                    handoff: true,
+                    ..base()
+                },
+                Facts {
+                    context_exhausted: true,
+                    ..base()
+                },
+            ] {
+                let got = choose(&Facts {
+                    profile: Some(profile),
+                    ..facts
+                });
+                assert_eq!(got.continuation, Continuation::Fresh, "{profile}");
+            }
+        }
+    }
 }
