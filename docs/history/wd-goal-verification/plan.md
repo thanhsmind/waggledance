@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 5; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 6; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -43,6 +43,8 @@ Slice 3 (plan rev 5; rev 5 adds wg-15 after the first ci run at 9da2a34 showed t
 | wg-14t | Run Bee's real fixtures and CLI output through the WD reader | crates/waggledance-core/tests/fixtures/bee-verdict-v1/ (new), tests/bee_verdict_fixtures.rs (new), crates/waggledance/tests/bee_verdict_store.rs (new), reports/wg-14t.md | wg-14, wg-14b, wg-14c | 17 Bee samples, F08/F09 on a temporary DB, adversarial A–E with positive controls, live bin/bee | cargo test bee_verdict + live bin/bee table |
 | wg-15 | Gate Unix-only test code so the Windows CI job compiles | agent_usage.rs, bee_verdict.rs, tests/bee_global_config_cli.rs, bee_upgrade.rs, mcp.rs, agent_cli.rs, paseo.rs (test code only) | wg-14t | the ci test-windows job compiles | clippy + cargo test, then ci at the pushed SHA |
 | wg-15t | Check every Unix-only test use is gated and the Linux suite is unchanged | reports/wg-15t.md | wg-15 | a table of every Unix-only use and its gate | workspace clippy + test against the 54700de baseline |
+| wg-16 | Accept only on a trusted human decision and never verify a request with no required proof | bee_verdict.rs, verification.rs, tests/bee_verdict_fixtures.rs, protocol-v1.md | wg-15 | a self-made confirmation file is never accepted; no required criterion is never verified | cargo test bee_verdict verification + clippy |
+| wg-16t | Independently test trusted human acceptance and the no-required-proof case through the real Bee CLI | tests/bee_acceptance_trust.rs (new), reports/wg-16t.md | wg-16 | negatives through the real binary, positive controls with a simulated trusted source, live bin/bee, red check | cargo test bee_acceptance_trust + live bin/bee |
 
 Cell packets for the current slice:
 
@@ -343,6 +345,108 @@ Cell packets for the current slice:
   "tester_rule": true,
   "decisions": [],
   "full_suite_reason": "the cfg gates span both crates and many test modules; the only Linux proof that no test was dropped is the whole-suite count against the 54700de baseline"
+ },
+ {
+  "id": "wg-16",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-15"
+  ],
+  "title": "Accept only on a trusted human decision and never verify a request with no required proof",
+  "files": [
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "crates/waggledance/src/verification.rs",
+   "crates/waggledance-core/tests/bee_verdict_fixtures.rs",
+   "docs/history/wd-goal-verification/protocol-v1.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md",
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "docs/knowledge/areas/goal-verification.md"
+  ],
+  "action": "Two fail-open paths remain in the WD reader at 22e856b. (1) acceptance_state (crates/waggledance-core/src/bee_verdict.rs, fn acceptance_state) returns Accepted when the verdict says accepted, by=human, scope equals the stored request, and confirmation_ref resolves to a file under the project root whose sha256 and JSON match. Any agent in that project can write such a file, so a hash proves content and scope only, never that a human with authority decided. Reproduced: cargo test -p waggledance-core --test bee_verdict_fixtures adversarial_ passes with case E's control reading Accepted on a file the test wrote itself. Fix: add a public trait HumanDecisions in bee_verdict.rs with one method returning the trusted human decision (accepted or declined, or none) for an AcceptanceScope, plus a public NoTrustedSource that always returns none. acceptance_state takes a &dyn HumanDecisions as a new last argument. Accepted is returned only when all of today's conditions hold AND the trusted source returns accepted for exactly that scope; any other combination with a verdict state of accepted returns Pending. Declined by human stays Declined; a trusted source returning declined for the exact scope also gives Declined even when the verdict says accepted. not_required keeps its current mapping. In crates/waggledance/src/verification.rs pass NoTrustedSource at both call sites (ingest_verdict and verdict_acceptance), so in production no verdict or confirmation file can make a run accepted; the existing local run_acceptance human row path in facts() and accept() stays unchanged. (2) rederive returns Verified when the stored request has no required criterion and ci.required is false, because no reason is pushed. Fix: in rederive, when request.criteria has no required entry and request.ci.required is false, push Reason::wd(ReasonCode::EvidenceMissing, Some(\"no required criterion\")). No new reason code. Tests, unit in bee_verdict.rs and the adversarial file: a self-written confirmation file with correct path, hash, scope and by=human under NoTrustedSource reads Pending (this must be red before the fix); positive control with a test HumanDecisions that returns accepted for the exact scope reads Accepted; the same trusted source with a wrong-scope verdict, a made-up confirmation ref, or by=agent reads Pending; trusted declined reads Declined; a request whose only criterion is required=false (and one with criteria all optional) with a verdict claiming verified reads Unverified with evidence_missing, while the control with one required passing criterion still reads Verified. Update existing tests that expected Accepted from a file alone (bee_verdict.rs unit tests near accepted_needs_a_human_and_a_confirmation_that_resolves_for_this_scope, verification.rs tests near acceptance_in_the_verdict_counts_only_with_a_reference_and_the_exact_scope, bee_verdict_fixtures.rs cases B and E) so they assert Pending without a trusted source and Accepted only with the test source. Update protocol-v1.md's acceptance paragraph to state: a confirmation file is a scope record, accepted needs a trusted human decision source independent of the payload and of project files; with none configured WD reads pending; a request with no required criterion and no required CI never reads verified. Never write ~/.waggledance/registry.db; never record a real UAT.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core -p waggledance --no-fail-fast bee_verdict verification",
+  "must_haves": {
+   "truths": [
+    "a self-made confirmation file with correct path, hash, scope and by=human is never accepted without a trusted human decision",
+    "accepted needs a trusted source match for the exact scope",
+    "a request with no required criterion and no required CI never reads verified",
+    "production passes NoTrustedSource"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/src/bee_verdict.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no change to the local run_acceptance row path or to waggledance task accept",
+    "no change to Pi Durable, spool retry or mail flow",
+    "never write ~/.waggledance/registry.db",
+    "never record a real UAT"
+   ],
+   "open_choices": [],
+   "why": "PRD WD-02 owner review 2026-12-18: hash proves content, not a human decision; missing trusted source keeps pending",
+   "out_of_scope": [
+    "choosing a production trusted source (owner gate)",
+    "changing who may call waggledance task accept (locked D3, owner gate)",
+    "Bee's writer verb p-a97490c7"
+   ]
+  },
+  "tester_rule": false,
+  "decisions": []
+ },
+ {
+  "id": "wg-16t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-16"
+  ],
+  "title": "Independently test trusted human acceptance and the no-required-proof case through the real Bee CLI",
+  "files": [
+   "crates/waggledance/tests/bee_acceptance_trust.rs",
+   "docs/history/wd-goal-verification/reports/wg-16t.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "docs/history/wd-goal-verification/reports/wg-14t.md",
+   "crates/waggledance/tests/bee_verdict_store.rs"
+  ],
+  "affects_specs": [],
+  "affects_skills": [],
+  "action": "Without reading the implementer's reasoning. In a new integration test file that runs the real waggledance binary with HOME set to a tempdir (the pattern in crates/waggledance/tests/bee_verdict_store.rs; the DB is <tmp>/.waggledance/registry.db, never ~/.waggledance/registry.db), act as a worker inside the sandbox project: write .bee/confirmations/t-1@<40-hex sha>.json with compact JSON {state accepted, by human, goal_id, task_id, revision} matching the stored request exactly, put that confirmation:<path>@<sha256> on a verdict with acceptance accepted by human and exact scope, ingest it with `waggledance result ingest --file`, and assert `waggledance result show` reads acceptance pending (negative). Also run these negatives the same way: declined by human reads declined; wrong scope reads pending; a fake ref (missing file, wrong digest) reads pending; by agent reads pending; a request with no required criterion ingested with a verdict claiming verified reads unverified with evidence_missing. Positive controls at the library level (crates/waggledance-core public API): a test HumanDecisions source that returns accepted for the exact scope makes acceptance_state Accepted; returning declined makes Declined; and a request with one required passing criterion still reads Verified. Then cross-check the real Bee CLI to WD at the final SHA: with WAGGLEDANCE_BEE_BIN=/tmp/bee-wd-exchange/08075e20c/bin/bee run the existing ignored live test (cargo test -p waggledance --test bee_verdict_store -- --ignored) and the 17-sample fixtures test (cargo test -p waggledance-core --test bee_verdict_fixtures), record pass/fail per sample. Run the new negative self-made-file test against the parent commit of wg-16 too (git worktree or stash-free checkout of that commit in a temp dir under .bee/tmp) and record that it fails there (red check). Write docs/history/wd-goal-verification/reports/wg-16t.md with every command, its exit code, each case's expected and actual result (negative and positive), the WD SHA and the Bee bundle version. Do not record a real UAT.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test bee_acceptance_trust --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "a worker-made confirmation file never reads accepted through the real binary",
+    "positive controls with a simulated trusted source read accepted and declined",
+    "no required criterion reads unverified",
+    "red check against wg-16's parent recorded"
+   ],
+   "artifacts": [
+    "docs/history/wd-goal-verification/reports/wg-16t.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no production code change",
+    "no code comments",
+    "never write ~/.waggledance/registry.db",
+    "never record a real UAT"
+   ],
+   "open_choices": [],
+   "why": "a code cell never certifies itself",
+   "out_of_scope": [
+    "Windows runtime",
+    "release.yml"
+   ]
+  },
+  "tester_rule": true,
+  "decisions": []
  }
 ]
 ```
