@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use waggledance_core::bee_result::{content_digest, evaluate_raw, Expectation, Verdict};
 use waggledance_core::bee_verdict::{
     acceptance_state, is_verdict_schema, parse_verdict, rederive, rederive_without_request,
-    unknown_schema_derived, AcceptanceState, CiCheck, EvidenceResolver, ProjectResolver, RefuseAll,
-    Request, RequestCi, RequestCriterion, VerdictError, REQUEST_SCHEMA,
+    unknown_schema_derived, AcceptanceState, CiCheck, EvidenceResolver, NoTrustedSource,
+    ProjectResolver, RefuseAll, Request, RequestCi, RequestCriterion, VerdictError, REQUEST_SCHEMA,
 };
 use waggledance_core::domain::{Run, RunAcceptance, RunExpectation, RunResultRow};
 use waggledance_core::engine::now_rfc3339;
@@ -350,7 +350,7 @@ fn ingest_verdict(engine: &Engine, run: &Run, raw_json: &str) -> Result<Value> {
             let resolver = resolver_for(engine, run);
             (
                 rederive(&verdict, request, resolver.as_ref()),
-                acceptance_state(&verdict, request, resolver.as_ref()),
+                acceptance_state(&verdict, request, resolver.as_ref(), &NoTrustedSource),
             )
         }
         None => (rederive_without_request(&verdict), AcceptanceState::Pending),
@@ -526,9 +526,12 @@ fn verdict_acceptance(engine: &Engine, run_id: &str, raw: &str) -> AcceptanceSta
         return AcceptanceState::Pending;
     };
     match stored_request(engine, &run) {
-        Ok(Some(request)) => {
-            acceptance_state(&verdict, &request, resolver_for(engine, &run).as_ref())
-        }
+        Ok(Some(request)) => acceptance_state(
+            &verdict,
+            &request,
+            resolver_for(engine, &run).as_ref(),
+            &NoTrustedSource,
+        ),
         _ => AcceptanceState::Pending,
     }
 }
@@ -1078,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn acceptance_in_the_verdict_counts_only_with_a_reference_and_the_exact_scope() {
+    fn a_resolving_confirmation_in_the_verdict_stays_pending_without_a_trusted_source() {
         let engine = engine_with_request("done");
         let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
         verdict["acceptance"] = json!({
@@ -1087,8 +1090,8 @@ mod tests {
             "confirmation_ref": confirmation_ref()
         });
         let out = ingest_value(&engine, &verdict);
-        assert_eq!(out["acceptance"], "accepted");
-        assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "accepted");
+        assert_eq!(out["acceptance"], "pending");
+        assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "pending");
 
         let engine = engine_with_request("done");
         verdict["acceptance"]["scope"]["task_id"] = json!("t-other");
