@@ -20,6 +20,7 @@ mod paseo;
 mod reaper;
 mod reconcile;
 mod reply;
+mod report;
 mod runtime;
 mod service;
 mod setup;

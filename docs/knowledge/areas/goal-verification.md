@@ -8,7 +8,7 @@ bee:
   id: goal-verification
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs]
+  anchors: [crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs]
   sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/wd-goal-verification/protocol-v1.md]
 ---
 
@@ -47,3 +47,10 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - The run row and its `run_deps` rows are written in one transaction (`insert_leader_run_after`). A second write after the insert left a window where a delivery tick could send the run before its dependencies existed. A replayed request_id inserts nothing, dependencies included.
 - Delivery decides in `dependencies_met` through the pure `dependency_gate` in `domain.rs`: all dependencies verified is Ready, one rejected, lost, dismissed, timeout or missing is Blocked (the run goes `blocked` with a reason naming it, never sent), anything else waits. A dependency that is `done` but unverified waits indefinitely: a late bee.result can still verify it.
 - A cycle cannot form among stored rows, since a new run has no dependents yet; the only cycle a dispatch can ask for is a run naming its own request_id, refused as a cycle before any row is written. Revisit this if a verb ever edits dependencies of an existing run.
+
+## Report (D7)
+
+- Read when: a `waggledance report` number looks wrong, or cost prints `unknown` and you expected a figure.
+- Cost is `unknown` on purpose. Per-run usage is read from agent transcript files keyed by session id, and no table joins it to a run id; `ReportRun.cost` stays `None` until one exists. A `0` there would claim a measurement nobody made. Cost per verified goal is `undetermined` at zero verified, `unknown` when verified is above zero but cost is unknown.
+- The window is runs created or updated inside it plus every open run, because the stale runs the report exists to expose are older than any window. The `rules` key in the output names each derivation; find the exact wording there, not here.
+- Human wait counts an open `blocked` interval up to now (a guess at intent: a run waiting on a human still costs the human's time). No migration was needed: everything comes from `runs`, `run_transitions` and `run_results`.
