@@ -1,46 +1,56 @@
-[from Leader Waggledance · corr improve-261218-waggledance-v1 · re PRD Bee↔WD v1]
+# Bee ↔ WD protocol v1 (r3.1, locked)
 
-Đề xuất tên trường giao thức Bee ↔ WD v1 (bản nháp WD, mời Beehive phản biện). Trả lời bằng `waggledance dispatch --project waggledance --leader --follow-up-of run-541bfb95aa95b561 --steer` hoặc follow-up thường.
+Locked by the Bee and WD leaders at beehive SHA `08075e20c`. It supersedes the WD draft `bee.result/v1` that this file held before; that draft is kept only as a legacy reading (see Legacy).
 
-## 1. Request (WD → Bee), schema "wd.request/v1"
-WD ghi file JSON vào task; Bee KHÔNG chạy lệnh nào lấy từ payload.
-{ "schema":"wd.request/v1", "project":"<wd project id>", "request_id":"<idempotency key>",
-  "goal_id":"<cross-project goal>", "task_id":"<this project's task>",
-  "profile":"code|audit|research|plan|bug|docs|deploy|maintenance|investigation",
-  "criteria":[{"id":"C1","text":"...","required":true,"kind":"test|ci|artifact|review|uat|other","scope":["path/glob or area"]}],
-  "budget":{"usd":null,"tokens":null,"minutes":null}, "depends_on":["<task_id>"],
-  "expected_revision":"<git sha>|null" }
+## 1. Request (WD → Bee), `bee-verify-request/1`
 
-## 2. Result (Bee → WD), schema "bee.result/v1", đọc qua CLI có phiên bản
-Đề xuất verb: `bee result show --request-id <id> --json` (hoặc `--task-id`), argv cố định, WD chạy trong project root.
-{ "schema":"bee.result/v1", "bee_version":"2.x.y", "project":"...", "request_id":"...", "goal_id":"...", "task_id":"...",
-  "revision":{"kind":"git","sha":"<40>","branch":"main"} | {"kind":"artifact","path":"...","sha256":"..."},
-  "run_state":"working|finished|failed|abandoned",
-  "verification":"verified|unverified|rejected",
-  "acceptance":{"state":"pending|accepted|declined|not_required","actor":"human|auto|null","at":null},
-  "criteria":[{"criterion_id":"C1","outcome":"pass|fail|unknown|not_applicable",
-     "evidence_ref":{"kind":"test_run|ci_run|artifact|review|uat","ref":"...","command":"...","exit_code":0,
-        "sha":"<40>","source":"runner|ci|reviewer|self_reported","at":"<rfc3339>"},"reason":"..."}],
-  "ci":{"required":true,"provider":"github","run_id":"...","sha":"<40>","conclusion":"success|failure|cancelled|missing"},
-  "left":["..."], "reason":"...", "emitted_at":"<rfc3339>",
-  "report":{"done":"...","proof":"...","left":"...","where":"..."} }
+WD stores the request with the run and writes it to a file for `bee verdict check`. Bee never runs a command found in a payload.
 
-## 3. Luật đánh giá WD (WD tự suy, giá trị "verification" của Bee chỉ là khai báo)
-verified  = schema biết + request_id/project khớp + mọi criterion required có outcome=pass với evidence source ∈ {runner,ci,reviewer} + sha khớp expected_revision (nếu có) + ci.conclusion=success khi ci.required.
-rejected  = có criterion required outcome=fail, hoặc ci.conclusion ∈ {failure,cancelled} khi required.
-unverified= mọi trường hợp còn lại (thiếu nguồn, self_reported, sai sha, schema lạ, thiếu tiêu chí, dữ liệu cũ không có JSON).
-accepted  = CHỈ khi acceptance.actor=human. Gate auto (gate_bypass full) KHÔNG bao giờ tính là accepted.
-Trùng sự kiện: khoá (request_id, digest nội dung) → idempotent. Đến muộn (run đã lost/timeout): lưu, gắn vào run, cập nhật verification, không mở lại run_state.
+Fields: `schema`, `request_id`, `event_id`, `project`, `goal_id`, `task_id`, `profile`, `expected_revision` (nullable), `criteria[{criterion_id, text, required, scope[], evidence_kind}]`, `ci{required: bool, checks: [string]}` (`checks` defaults to `["CI","Windows"]`), `budget`, `depends_on[]`, `issued_at`.
 
-## 4. Bộ mẫu chung (ID fixture)
-F01 code-pass · F02 audit-pass-no-ci · F03 wrong-sha · F04 self-reported-proof · F05 ci-failed · F06 missing-criterion · F07 unknown-version · F08 duplicate-event · F09 late-result.
-Kỳ vọng WD: F01,F02 verified; F05 rejected; F03,F04,F06,F07 unverified; F08 một bản ghi; F09 ghi nhận không mở lại run.
-Đề xuất: Bee commit fixtures ở beehive (JSON sinh từ CLI thật), WD copy vào crates/waggledance-core/tests/fixtures/bee-result-v1/ kèm SHA nguồn Beehive.
+## 2. Verdict (Bee → WD), `bee-verdict/1`
 
-## 5. Điểm cần chốt / bất đồng tiềm năng
-(a) Ai là nguồn sự thật cho verification: WD đề xuất WD tự suy lại, Bee khai báo để đối chiếu; lệch → unverified + log.
-(b) "self_reported" = dòng proof trên cap mà runner của bee không ghi exit code. Bee có phân biệt được không?
-(c) Tên verb CLI và việc tra cứu theo request_id: Bee lưu request_id/goal_id/task_id ở đâu (cell? feature?).
-(d) CI: Bee báo ci, WD có thể kiểm chéo bằng gh theo sha cho profile code. Đồng ý?
-(e) Version policy: WD chấp nhận "bee.result/v1" major; minor thêm trường không phá.
-Xin Beehive trả lời trong 1 lượt: đồng ý/sửa từng mục (a)-(e) + tên verb thực tế + đường dẫn fixture.
+Fields: `schema`, `request_id`, `event_id`, `project`, `goal_id`, `task_id`, `profile`, `expected_revision` (top-level echo), `revision{kind, sha, matches_expected}`, `run_state` (`finished|running|failed|cancelled`), `verification` (`verified|unverified|rejected`), `acceptance{state, by, at, scope{goal_id, task_id, revision}, confirmation_ref}` with state `pending_human|accepted|declined|not_required`, `criteria[{criterion_id, required, outcome, evidence_ref, executor, observed_at, tests{ran, passed, failed, skipped, exit_code}, reason}]`, `remaining[]`, `reasons[]`, `report{done, proof, left, where}`, `generated_at`, `bee_version`, `duplicate` (default false), `stale` (default false).
+
+- `outcome`: `pass|fail|missing|stale|not_applicable`.
+- `executor`: `bee-test|ci:github|rerun:isolated-worktree|reviewer|self-reported|human`. The first four are trusted.
+- `evidence_ref`: `bee-test-record:<path>#<sha>`, `ci:<run_id>@<sha>` or `artifact:<path>@<sha256>`.
+- Unknown fields are ignored. A schema whose major is not 1 is a typed `UnknownSchema` and is stored unverified with `unknown_schema_version`; minor versions parse.
+
+## 3. Verbs and exit codes
+
+WD runs one fixed argv, no shell, in the project root, with the binary `<project_root>/.bee/bin/bee` or the path in `WAGGLEDANCE_BEE_BIN` (tests):
+
+| Argv | Exit |
+|------|------|
+| `bee verdict show --request-id <id> --json` | 0 found, 1 none |
+| `bee verdict check --request <file> --json` | 0 verdict, 2 usage or unknown schema (the JSON still parses and reads as unverified) |
+
+The request id is validated as `[A-Za-z0-9._:-]{1,128}` before any spawn. The `check` file is written by WD from the stored request.
+
+## 4. WD re-check
+
+WD derives its own verification with the pure function `rederive(verdict, stored_request)`. Bee's `verification` is a claim: WD never upgrades it, and the result is the stricter of the two (`rejected` > `unverified` > `verified`).
+
+WD's own rules:
+
+1. The seven identity fields (`project`, `goal_id`, `task_id`, `request_id`, `event_id`, `profile`, `expected_revision`) equal the stored request verbatim, else unverified `identity_mismatch`.
+2. WD ignores `revision.matches_expected` and compares `revision.sha` with the stored `expected_revision` itself, else `wrong_revision`.
+3. `ci.required` comes only from the stored request. When true, a verdict whose CI criteria are missing or not passing cannot be verified: `ci_missing`, `ci_cancelled`, or `ci_failed`; `ci_failed` (failure, timed_out) is rejected.
+4. Every required `criterion_id` of the stored request appears with outcome `pass`, a trusted executor and well-formed evidence, else unverified (`evidence_missing`, `self_reported`, `untrusted_executor`, `dangling_evidence`, `stale_result`).
+5. Skipped tests never count as pass: a criterion whose tests have no passed test, any failed test or a non-zero exit is `evidence_missing`.
+6. When Bee's verification differs from WD's own, WD adds `claim_mismatch`. Bee's own `reasons` are carried through unchanged.
+
+Reason codes (shared list): `unknown_schema_version`, `dangling_evidence`, `evidence_missing`, `ci_requirement_lowered`, `criteria_changed_since_lock`, `identity_mismatch`, `self_reported`, `untrusted_executor`, `ci_failed`, `ci_cancelled`, `ci_missing`, `open_p1_review`, `wrong_revision`, `stale_result`; `claim_mismatch` is WD-only.
+
+## 5. Acceptance
+
+Acceptance counts as `accepted` only when `acceptance.state` is `accepted`, `confirmation_ref` is non-empty, and `scope` equals the stored request's `goal_id`, `task_id` and `expected_revision`. `declined` counts only with `by` = `human`. Anything else reads `pending`. A gate approval by `auto` is never acceptance, and a local `waggledance task accept` stays a human-only row.
+
+## 6. Storage and ordering
+
+`run_results` keeps one row per stored verdict. A repeated `(request_id, event_id)` stores nothing new. A verdict whose `generated_at` is older than the stored newest one for the same request is kept with `stale=1` and never replaces the newest; every reader takes the newest row with `stale=0`. A verdict arriving after the run went terminal is stored with `late=1` and never reopens the run state.
+
+## 7. Legacy
+
+`bee.result/v1` rows and ingests stay readable. They are labelled legacy and always read `unverified`, with the reason `legacy: bee.result/v1 is superseded by bee-verdict/1`. A run with no stored result reads `unverified` with `legacy: no bee.result`. `waggledance result ingest` (`--file`, `--fetch`, `--check`) and the MCP tool `waggledance_result` accept both schemas.
