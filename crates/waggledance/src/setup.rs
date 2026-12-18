@@ -740,13 +740,19 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         assert_eq!(agent_workspace(&home, ""), home.join("workspace-main"));
         assert_eq!(agent_workspace(&home, "wd"), home.join("workspace-wd"));
-        std::fs::write(
-            home.join("openclaw.json"),
-            r#"{"agents":{"list":[{"id":"main","workspace":"/srv/main"},{"id":"wd","workspace":"boxes/wd"},{"id":"bare"}]}}"#,
-        )
-        .unwrap();
+        let main_ws = if cfg!(windows) {
+            tmp.path().join("srv").join("main")
+        } else {
+            PathBuf::from("/srv/main")
+        };
+        let config = serde_json::json!({"agents":{"list":[
+            {"id":"main","workspace":main_ws.to_string_lossy()},
+            {"id":"wd","workspace":"boxes/wd"},
+            {"id":"bare"}
+        ]}});
+        std::fs::write(home.join("openclaw.json"), config.to_string()).unwrap();
         assert_eq!(agent_workspace(&home, "wd"), home.join("boxes/wd"));
-        assert_eq!(agent_workspace(&home, "main"), PathBuf::from("/srv/main"));
+        assert_eq!(agent_workspace(&home, "main"), main_ws);
         assert_eq!(agent_workspace(&home, "bare"), home.join("workspace-bare"));
         assert_eq!(
             agent_workspace(&home, "missing"),
