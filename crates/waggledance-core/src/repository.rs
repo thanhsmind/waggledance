@@ -2337,6 +2337,91 @@ mod tests {
         }
     }
 
+    fn row_count(s: &SqliteStore, sql: &str) -> i64 {
+        s.conn
+            .lock()
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn leader_after(s: &SqliteStore, id: &str, request: &str, deps: &[&str]) -> String {
+        let run = Run {
+            id: id.into(),
+            pane_id: "paseo:pending".into(),
+            status: "queued".into(),
+            ..sample_run()
+        };
+        let deps: Vec<String> = deps.iter().map(|d| d.to_string()).collect();
+        s.insert_leader_run_after(
+            &run,
+            None,
+            Some(request),
+            None,
+            None,
+            false,
+            &LeaderRuntime::default(),
+            &deps,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_replayed_request_id_writes_no_run_row_and_no_dependency_row() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        leader_after(&s, "run-c", "req-c", &[]);
+        assert_eq!(leader_after(&s, "run-b", "req-b", &["run-a"]), "run-b");
+        let runs = row_count(&s, "SELECT COUNT(*) FROM runs");
+        let deps = row_count(&s, "SELECT COUNT(*) FROM run_deps");
+        assert_eq!(deps, 1);
+        assert_eq!(
+            leader_after(&s, "run-b2", "req-b", &["run-a", "run-c"]),
+            "run-b"
+        );
+        assert_eq!(leader_after(&s, "run-a2", "req-a", &["run-b"]), "run-a");
+        assert_eq!(row_count(&s, "SELECT COUNT(*) FROM runs"), runs);
+        assert_eq!(row_count(&s, "SELECT COUNT(*) FROM run_deps"), deps);
+        let edges: Vec<String> = s
+            .run_dependencies("run-b")
+            .unwrap()
+            .into_iter()
+            .map(|d| d.run_id)
+            .collect();
+        assert_eq!(edges, vec!["run-a"]);
+        assert!(s.run_dependencies("run-a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dependency_reads_its_run_state_and_latest_verification() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        leader_after(&s, "run-b", "req-b", &["run-a"]);
+        let dep = s.run_dependencies("run-b").unwrap().remove(0);
+        assert_eq!(dep.status.as_deref(), Some("queued"));
+        assert_eq!(dep.verification, None);
+        for (n, verdict) in ["rejected", "verified"].into_iter().enumerate() {
+            s.insert_run_result(&RunResultRow {
+                run_id: Some("run-a".into()),
+                request_id: Some("req-a".into()),
+                project_id: "p1".into(),
+                schema: Some("bee.result/v1".into()),
+                digest: format!("d{n}"),
+                raw: "{}".into(),
+                verification: verdict.into(),
+                reasons: "[]".into(),
+                bee_claim: None,
+                received_at: "2026-12-18T00:00:00Z".into(),
+                late: false,
+            })
+            .unwrap();
+        }
+        let dep = s.run_dependencies("run-b").unwrap().remove(0);
+        assert_eq!(dep.verification.as_deref(), Some("verified"));
+    }
+
     #[test]
     fn a_fresh_database_is_stamped_with_the_current_version_and_has_no_file_tables() {
         let s = SqliteStore::open_in_memory().unwrap();
