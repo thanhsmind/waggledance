@@ -8,6 +8,7 @@ mod daemon;
 mod delivery;
 mod discovery;
 mod doctor;
+mod goals;
 mod heartbeat;
 mod herdr;
 mod hold;

@@ -1,5 +1,6 @@
 use crate::cli::{
-    Cli, Command, IntakeAction, OutputArgs, ResultAction, RunsAction, TaskVerb, UpkeepAction,
+    Cli, Command, GoalAction, IntakeAction, OutputArgs, ResultAction, RunsAction, TaskVerb,
+    UpkeepAction,
 };
 use anyhow::{anyhow, Context, Result};
 use clap::{CommandFactory, ValueEnum};
@@ -9,8 +10,8 @@ use waggledance_core::config::registry_db_path;
 use waggledance_core::intake::IntakeVerdict;
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const VERBS: [&str; 12] = [
-    "projects", "state", "dispatch", "await", "runs", "task", "result", "report", "intake",
+const VERBS: [&str; 13] = [
+    "projects", "state", "dispatch", "await", "runs", "task", "result", "report", "goal", "intake",
     "upkeep", "schema", "search",
 ];
 const DELTA_TAIL_LINES: usize = 20;
@@ -305,6 +306,58 @@ fn build(command: &Command) -> Result<Call> {
             };
             Call {
                 tool: "waggledance_result",
+                args,
+                shape: Shape::Plain,
+                out: out.clone(),
+            }
+        }
+        Command::Goal { action, out } => {
+            let args = match action {
+                GoalAction::Create {
+                    id,
+                    title,
+                    tasks,
+                    require_artifacts,
+                } => json!({
+                    "action": "create",
+                    "goal_id": id,
+                    "title": title,
+                    "tasks": tasks,
+                    "require_artifacts": require_artifacts,
+                }),
+                GoalAction::Attach {
+                    id,
+                    project,
+                    task,
+                    run,
+                } => json!({
+                    "action": "attach",
+                    "goal_id": id,
+                    "project": project,
+                    "task": task,
+                    "run_id": run,
+                }),
+                GoalAction::Artifact {
+                    id,
+                    kind,
+                    subject,
+                    reference,
+                    project,
+                } => {
+                    let mut args = json!({
+                        "action": "artifact",
+                        "goal_id": id,
+                        "kind": kind,
+                        "subject": subject,
+                        "ref": reference,
+                    });
+                    put(&mut args, "project", project.as_ref().map(|p| json!(p)));
+                    args
+                }
+                GoalAction::Show { id } => json!({ "action": "show", "goal_id": id }),
+            };
+            Call {
+                tool: "waggledance_goal",
                 args,
                 shape: Shape::Plain,
                 out: out.clone(),
@@ -1188,6 +1241,72 @@ mod tests {
         assert_eq!(out["total"]["runs"], 1);
         assert_eq!(out["total"]["cost"], "unknown");
         assert_eq!(out["total"]["cost_per_verified"], "undetermined");
+    }
+
+    #[test]
+    fn cli_goal_verbs_map_to_the_goal_tool() {
+        let call = build(&parse(&[
+            "goal",
+            "create",
+            "--id",
+            "g",
+            "--title",
+            "T",
+            "--task",
+            "a:1",
+            "--task",
+            "b:2",
+            "--require-artifact",
+            "raw_transcript",
+            "--require-artifact",
+            "summary",
+        ]))
+        .unwrap();
+        assert_eq!(call.tool, "waggledance_goal");
+        assert_eq!(
+            call.args,
+            json!({
+                "action": "create", "goal_id": "g", "title": "T",
+                "tasks": ["a:1", "b:2"],
+                "require_artifacts": ["raw_transcript", "summary"]
+            })
+        );
+        let call = build(&parse(&[
+            "goal",
+            "attach",
+            "--id",
+            "g",
+            "--project",
+            "a",
+            "--task",
+            "1",
+            "--run",
+            "r1",
+        ]))
+        .unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "action": "attach", "goal_id": "g", "project": "a", "task": "1", "run_id": "r1" })
+        );
+        let call = build(&parse(&[
+            "goal",
+            "artifact",
+            "--id",
+            "g",
+            "--kind",
+            "summary",
+            "--subject",
+            "m1",
+            "--ref",
+            "/s",
+        ]))
+        .unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "action": "artifact", "goal_id": "g", "kind": "summary", "subject": "m1", "ref": "/s" })
+        );
+        let call = build(&parse(&["goal", "show", "--id", "g"])).unwrap();
+        assert_eq!(call.args, json!({ "action": "show", "goal_id": "g" }));
     }
 
     #[test]

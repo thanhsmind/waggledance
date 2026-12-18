@@ -8,7 +8,7 @@ bee:
   id: goal-verification
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
+  anchors: [crates/waggledance/src/goals.rs, crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
   sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/wd-goal-verification/protocol-v1.md]
 ---
 
@@ -63,3 +63,11 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - Owner work skips only `max_active_upkeep` (and the budget). The global and per-project caps hold it too. Delivery sends owner runs before upkeep each tick, so a shared slot goes to the owner.
 - The budget reads the same `ReportRun.cost` as the report. While that is `unknown` the budget is not enforced and status warns; treating unknown as zero spent would claim a measurement nobody made. A known overspend queues upkeep only (a reading of D10, not a stated rule).
 - A held run stays `queued` and carries a header line naming the cap; active means `working` or `blocked` on a Paseo leader.
+
+## Cross-project goals (D12)
+
+- Read when: a goal reads unverified and you need to know why, or a goal verb seems to have added a duplicate.
+- `evaluate` in `goals.rs` is pure over a loaded `Goal` and a run-to-verification lookup; the lookup is `verification::facts`, so a goal is only as verified as its runs are. A required task with no attached run is a reason, not a pass.
+- Artifacts verify by subject: some one subject must hold every required kind. Kinds spread over different subjects never combine; the reasons name each subject and what it lacks. A goal with no required kinds asks nothing of artifacts.
+- Idempotence is the table keys, not code: `UNIQUE(goal_id, project_id, task_id)` and `UNIQUE(goal_id, kind, subject)` with upserts. A repeated `create` ignores a changed title; a repeated `artifact` replaces the ref. `attach` to a task not listed at create adds it as required, which is a guess at what an owner wants.
+- No verb accepts a goal. Acceptance stays human-only like run acceptance; a future accept path must go through the same actor check rather than a new one.

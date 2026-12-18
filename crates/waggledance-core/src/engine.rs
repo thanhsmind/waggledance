@@ -1,8 +1,8 @@
 use crate::config::Config;
 use crate::domain::{
-    InboxMessage, LeaderHold, LeaderRuntime, PermissionRequest, Project, ReplyDelivery, ReplyEvent,
-    RouteId, Run, RunAcceptance, RunDependency, RunExpectation, RunRecord, RunResultRow,
-    TaskOrigin, UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
+    Goal, GoalArtifact, InboxMessage, LeaderHold, LeaderRuntime, PermissionRequest, Project,
+    ReplyDelivery, ReplyEvent, RouteId, Run, RunAcceptance, RunDependency, RunExpectation,
+    RunRecord, RunResultRow, TaskOrigin, UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -590,6 +590,36 @@ impl Engine {
 
     pub fn latest_run_result(&self, run_id: &str) -> Result<Option<RunResultRow>> {
         self.store.latest_run_result(run_id)
+    }
+
+    pub fn create_goal(
+        &self,
+        id: &str,
+        title: &str,
+        tasks: &[(String, String)],
+        required_artifacts: &[String],
+    ) -> Result<()> {
+        self.store
+            .create_goal(id, title, &now_rfc3339(), tasks, required_artifacts)
+    }
+
+    pub fn attach_goal_task(
+        &self,
+        goal_id: &str,
+        project_id: &str,
+        task_id: &str,
+        run_id: &str,
+    ) -> Result<()> {
+        self.store
+            .attach_goal_task(goal_id, project_id, task_id, run_id)
+    }
+
+    pub fn record_goal_artifact(&self, goal_id: &str, artifact: &GoalArtifact) -> Result<()> {
+        self.store.record_goal_artifact(goal_id, artifact)
+    }
+
+    pub fn get_goal(&self, id: &str) -> Result<Option<Goal>> {
+        self.store.get_goal(id)
     }
 
     pub fn set_run_acceptance(&self, row: &RunAcceptance) -> Result<()> {

@@ -1,0 +1,439 @@
+use std::collections::BTreeSet;
+
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use waggledance_core::domain::{Goal, GoalArtifact};
+use waggledance_core::engine::now_rfc3339;
+use waggledance_core::Engine;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GoalVerdict {
+    Verified,
+    Unverified(Vec<String>),
+}
+
+impl GoalVerdict {
+    pub fn name(&self) -> &'static str {
+        match self {
+            GoalVerdict::Verified => "verified",
+            GoalVerdict::Unverified(_) => "unverified",
+        }
+    }
+
+    pub fn reasons(&self) -> &[String] {
+        match self {
+            GoalVerdict::Verified => &[],
+            GoalVerdict::Unverified(reasons) => reasons,
+        }
+    }
+}
+
+pub fn evaluate(goal: &Goal, run_verification: impl Fn(&str) -> String) -> GoalVerdict {
+    let mut reasons = Vec::new();
+    for task in goal.tasks.iter().filter(|t| t.required) {
+        let label = format!("{}:{}", task.project_id, task.task_id);
+        match &task.run_id {
+            None => reasons.push(format!("task {label} has no run attached")),
+            Some(run) => {
+                let state = run_verification(run);
+                if state != "verified" {
+                    reasons.push(format!("task {label} run {run} is {state}"));
+                }
+            }
+        }
+    }
+    if !goal.required_artifacts.is_empty() {
+        let subjects: BTreeSet<&str> = goal.artifacts.iter().map(|a| a.subject.as_str()).collect();
+        let missing_for = |subject: &str| -> Vec<&str> {
+            goal.required_artifacts
+                .iter()
+                .map(String::as_str)
+                .filter(|kind| {
+                    !goal
+                        .artifacts
+                        .iter()
+                        .any(|a| a.subject == subject && a.kind == *kind)
+                })
+                .collect()
+        };
+        let complete = subjects.iter().any(|s| missing_for(s).is_empty());
+        if !complete {
+            if subjects.is_empty() {
+                for kind in &goal.required_artifacts {
+                    reasons.push(format!("no artifact {kind} recorded for any subject"));
+                }
+            }
+            for subject in &subjects {
+                reasons.push(format!(
+                    "subject {subject} is missing {}",
+                    missing_for(subject).join(", ")
+                ));
+            }
+        }
+    }
+    if reasons.is_empty() {
+        GoalVerdict::Verified
+    } else {
+        GoalVerdict::Unverified(reasons)
+    }
+}
+
+fn load(engine: &Engine, id: &str) -> Result<Goal> {
+    engine
+        .get_goal(id)?
+        .ok_or_else(|| anyhow!("no such goal: {id}"))
+}
+
+pub fn show(engine: &Engine, id: &str) -> Result<Value> {
+    let goal = load(engine, id)?;
+    let verdict = evaluate(&goal, |run| {
+        crate::verification::facts(engine, run)
+            .map(|f| f.verification)
+            .unwrap_or_else(|_| "unverified".to_string())
+    });
+    Ok(json!({
+        "goal_id": goal.id,
+        "title": goal.title,
+        "created_at": goal.created_at,
+        "verification": verdict.name(),
+        "reasons": verdict.reasons(),
+        "tasks": goal.tasks,
+        "required_artifacts": goal.required_artifacts,
+        "artifacts": goal.artifacts,
+    }))
+}
+
+pub fn parse_task(spec: &str) -> Result<(String, String)> {
+    match spec.split_once(':') {
+        Some((project, task)) if !project.is_empty() && !task.is_empty() => {
+            Ok((project.to_string(), task.to_string()))
+        }
+        _ => Err(anyhow!("task {spec:?} must be project:task_id")),
+    }
+}
+
+pub fn create(
+    engine: &Engine,
+    id: &str,
+    title: &str,
+    tasks: &[String],
+    required_artifacts: &[String],
+) -> Result<Value> {
+    let parsed = tasks
+        .iter()
+        .map(|t| parse_task(t))
+        .collect::<Result<Vec<_>>>()?;
+    engine.create_goal(id, title, &parsed, required_artifacts)?;
+    show(engine, id)
+}
+
+pub fn attach(engine: &Engine, id: &str, project: &str, task: &str, run: &str) -> Result<Value> {
+    let run = crate::verification::resolve_run(engine, run)?;
+    engine.attach_goal_task(id, project, task, &run.id)?;
+    show(engine, id)
+}
+
+pub fn artifact(
+    engine: &Engine,
+    id: &str,
+    kind: &str,
+    subject: &str,
+    reference: &str,
+    project: Option<&str>,
+) -> Result<Value> {
+    engine.record_goal_artifact(
+        id,
+        &GoalArtifact {
+            kind: kind.to_string(),
+            subject: subject.to_string(),
+            project_id: project.map(str::to_string),
+            reference: reference.to_string(),
+            recorded_at: now_rfc3339(),
+        },
+    )?;
+    show(engine, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use waggledance_core::domain::{GoalTask, Project, Run, RunResultRow};
+    use waggledance_core::SqliteStore;
+
+    const PROJECTS: [&str; 3] = ["recorder", "transcriber", "summarizer"];
+
+    fn engine_with_runs(verified: &[bool; 3]) -> Engine {
+        let engine = Engine::new(
+            SqliteStore::open_in_memory().unwrap(),
+            waggledance_core::Config::default(),
+        );
+        for (i, project) in PROJECTS.iter().enumerate() {
+            engine
+                .store
+                .upsert_project(&Project {
+                    id: (*project).into(),
+                    name: (*project).into(),
+                    root_path: format!("/{project}").into(),
+                    created_at: "2026-12-18T00:00:00Z".into(),
+                    last_seen_at: "2026-12-18T00:00:00Z".into(),
+                    orchestration_enabled: false,
+                })
+                .unwrap();
+            let run_id = format!("run-{project}");
+            engine
+                .insert_run_with_request(
+                    &Run {
+                        id: run_id.clone(),
+                        project_id: (*project).into(),
+                        pane_id: "paseo:a".into(),
+                        preset_label: None,
+                        task: "t".into(),
+                        baseline: String::new(),
+                        marker: "m".into(),
+                        status: "done".into(),
+                        created_at: "2026-12-18T00:00:00Z".into(),
+                        updated_at: "2026-12-18T00:00:00Z".into(),
+                    },
+                    None,
+                    Some(&format!("req-{project}")),
+                    None,
+                )
+                .unwrap();
+            engine
+                .insert_run_result(&RunResultRow {
+                    run_id: Some(run_id),
+                    request_id: Some(format!("req-{project}")),
+                    project_id: (*project).into(),
+                    schema: Some("bee.result/v1".into()),
+                    digest: format!("digest-{project}"),
+                    raw: "{}".into(),
+                    verification: if verified[i] {
+                        "verified"
+                    } else {
+                        "unverified"
+                    }
+                    .into(),
+                    reasons: "[]".into(),
+                    bee_claim: None,
+                    received_at: "2026-12-18T01:00:00Z".into(),
+                    late: false,
+                })
+                .unwrap();
+        }
+        engine
+    }
+
+    fn create_meeting_goal(engine: &Engine) {
+        let tasks: Vec<String> = PROJECTS
+            .iter()
+            .map(|p| format!("{p}:meeting-job"))
+            .collect();
+        create(
+            engine,
+            "meeting-pipeline",
+            "Meeting pipeline",
+            &tasks,
+            &["raw_transcript".to_string(), "summary".to_string()],
+        )
+        .unwrap();
+    }
+
+    fn attach_all(engine: &Engine) {
+        for project in PROJECTS {
+            attach(
+                engine,
+                "meeting-pipeline",
+                project,
+                "meeting-job",
+                &format!("run-{project}"),
+            )
+            .unwrap();
+        }
+    }
+
+    fn record(engine: &Engine, kind: &str, subject: &str) -> Value {
+        artifact(
+            engine,
+            "meeting-pipeline",
+            kind,
+            subject,
+            &format!("/artifacts/{subject}/{kind}"),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn reasons(value: &Value) -> Vec<String> {
+        value["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn count(engine: &Engine, table: &str) -> i64 {
+        engine
+            .store
+            .count_goal_rows(table)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_missing_summary_for_meeting_m1_names_summary() {
+        let engine = engine_with_runs(&[true; 3]);
+        create_meeting_goal(&engine);
+        attach_all(&engine);
+        let out = record(&engine, "raw_transcript", "m1");
+        assert_eq!(out["verification"], "unverified");
+        assert_eq!(reasons(&out), vec!["subject m1 is missing summary"]);
+    }
+
+    #[test]
+    fn artifacts_of_different_meetings_do_not_complete_each_other() {
+        let engine = engine_with_runs(&[true; 3]);
+        create_meeting_goal(&engine);
+        attach_all(&engine);
+        record(&engine, "raw_transcript", "m1");
+        let out = record(&engine, "summary", "m2");
+        assert_eq!(out["verification"], "unverified");
+        assert_eq!(
+            reasons(&out),
+            vec![
+                "subject m1 is missing summary",
+                "subject m2 is missing raw_transcript"
+            ]
+        );
+    }
+
+    #[test]
+    fn both_artifacts_for_m1_with_three_verified_projects_verify_the_goal() {
+        let engine = engine_with_runs(&[true; 3]);
+        create_meeting_goal(&engine);
+        attach_all(&engine);
+        record(&engine, "raw_transcript", "m1");
+        let out = record(&engine, "summary", "m1");
+        assert_eq!(out["verification"], "verified");
+        assert!(reasons(&out).is_empty());
+    }
+
+    #[test]
+    fn a_complete_subject_verifies_even_beside_an_incomplete_one() {
+        let engine = engine_with_runs(&[true; 3]);
+        create_meeting_goal(&engine);
+        attach_all(&engine);
+        record(&engine, "raw_transcript", "m2");
+        record(&engine, "raw_transcript", "m1");
+        let out = record(&engine, "summary", "m1");
+        assert_eq!(out["verification"], "verified");
+    }
+
+    #[test]
+    fn an_unverified_project_run_blocks_the_goal_even_with_all_artifacts() {
+        let engine = engine_with_runs(&[true, false, true]);
+        create_meeting_goal(&engine);
+        attach_all(&engine);
+        record(&engine, "raw_transcript", "m1");
+        let out = record(&engine, "summary", "m1");
+        assert_eq!(out["verification"], "unverified");
+        assert_eq!(
+            reasons(&out),
+            vec!["task transcriber:meeting-job run run-transcriber is unverified"]
+        );
+    }
+
+    #[test]
+    fn a_task_with_no_run_and_no_artifacts_lists_everything_missing() {
+        let engine = engine_with_runs(&[true; 3]);
+        create_meeting_goal(&engine);
+        let out = show(&engine, "meeting-pipeline").unwrap();
+        assert_eq!(out["verification"], "unverified");
+        let listed = reasons(&out);
+        assert_eq!(listed.len(), 5);
+        assert!(listed.contains(&"task recorder:meeting-job has no run attached".to_string()));
+        assert!(listed.contains(&"no artifact summary recorded for any subject".to_string()));
+    }
+
+    #[test]
+    fn retrying_every_verb_with_the_same_keys_adds_no_row() {
+        let engine = engine_with_runs(&[true; 3]);
+        create_meeting_goal(&engine);
+        create_meeting_goal(&engine);
+        attach_all(&engine);
+        attach_all(&engine);
+        record(&engine, "raw_transcript", "m1");
+        record(&engine, "raw_transcript", "m1");
+        record(&engine, "summary", "m1");
+        let out = record(&engine, "summary", "m1");
+        assert_eq!(count(&engine, "goals"), 1);
+        assert_eq!(count(&engine, "goal_tasks"), 3);
+        assert_eq!(count(&engine, "goal_artifacts"), 2);
+        assert_eq!(count(&engine, "goal_requirements"), 2);
+        assert_eq!(out["verification"], "verified");
+        assert_eq!(out["tasks"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn creating_again_keeps_the_first_title_and_attached_runs() {
+        let engine = engine_with_runs(&[true; 3]);
+        create_meeting_goal(&engine);
+        attach_all(&engine);
+        let tasks: Vec<String> = PROJECTS
+            .iter()
+            .map(|p| format!("{p}:meeting-job"))
+            .collect();
+        let out = create(&engine, "meeting-pipeline", "Other title", &tasks, &[]).unwrap();
+        assert_eq!(out["title"], "Meeting pipeline");
+        let goal = engine.get_goal("meeting-pipeline").unwrap().unwrap();
+        assert!(goal.tasks.iter().all(|t: &GoalTask| t.run_id.is_some()));
+    }
+
+    #[test]
+    fn attach_and_artifact_to_an_unknown_goal_are_refused() {
+        let engine = engine_with_runs(&[true; 3]);
+        let err = attach(&engine, "nope", "recorder", "t", "run-recorder").unwrap_err();
+        assert!(err.to_string().contains("no such goal: nope"));
+        let err = artifact(&engine, "nope", "summary", "m1", "r", None).unwrap_err();
+        assert!(err.to_string().contains("no such goal: nope"));
+        assert_eq!(count(&engine, "goal_artifacts"), 0);
+    }
+
+    #[test]
+    fn a_task_spec_needs_project_and_task() {
+        assert!(parse_task("recorder").is_err());
+        assert!(parse_task(":x").is_err());
+        assert_eq!(
+            parse_task("recorder:job:1").unwrap(),
+            ("recorder".to_string(), "job:1".to_string())
+        );
+    }
+
+    #[test]
+    fn goal_verbs_round_trip_through_the_mcp_tool() {
+        let engine = engine_with_runs(&[true; 3]);
+        let call = |args: Value| {
+            let resp = crate::mcp::call_tool_on(&engine, "waggledance_goal", args);
+            assert_ne!(resp["result"]["isError"], true, "{resp}");
+            resp["result"]["structuredContent"].clone()
+        };
+        call(json!({
+            "action": "create", "goal_id": "g", "title": "t",
+            "tasks": ["recorder:job"], "require_artifacts": ["summary"]
+        }));
+        call(json!({
+            "action": "attach", "goal_id": "g", "project": "recorder",
+            "task": "job", "run_id": "run-recorder"
+        }));
+        let out = call(json!({
+            "action": "artifact", "goal_id": "g", "kind": "summary",
+            "subject": "m1", "ref": "/s"
+        }));
+        assert_eq!(out["verification"], "verified");
+        let resp = crate::mcp::call_tool_on(
+            &engine,
+            "waggledance_goal",
+            json!({ "action": "show", "goal_id": "missing" }),
+        );
+        assert_eq!(resp["result"]["isError"], true);
+    }
+}

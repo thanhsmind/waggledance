@@ -170,6 +170,7 @@ fn tool_schemas() -> Vec<Value> {
         task_schema(),
         result_schema(),
         report_schema(),
+        goal_schema(),
         upkeep_sweep_schema(),
     ]
 }
@@ -460,6 +461,98 @@ fn result_schema() -> Value {
     })
 }
 
+fn goal_schema() -> Value {
+    json!({
+        "name": "waggledance_goal",
+        "description": "Cross-project goal verification. `create` lists the required tasks (project:task_id) and \
+    required artifact kinds; `attach` binds a task to its run; `artifact` records an artifact of a kind for a subject \
+    (for example a meeting id); `show` returns the verdict. A goal is verified only when every required task's run is \
+    verified and, for one subject, every required artifact kind is present; otherwise unverified with the reasons. \
+    Repeating a call with the same keys never adds a row. Goals are never accepted by a tool: acceptance is human-only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["create", "attach", "artifact", "show"] },
+                "goal_id": { "type": "string" },
+                "title": { "type": "string", "description": "create only" },
+                "tasks": { "type": "array", "items": { "type": "string" }, "description": "project:task_id entries — create only" },
+                "require_artifacts": { "type": "array", "items": { "type": "string" }, "description": "Required artifact kinds — create only" },
+                "project": { "type": "string", "description": "Project id — attach, or the producing project for artifact" },
+                "task": { "type": "string", "description": "Task id — attach only" },
+                "run_id": { "type": "string", "description": "Run id or request id — attach only" },
+                "kind": { "type": "string", "description": "Artifact kind — artifact only" },
+                "subject": { "type": "string", "description": "Artifact subject — artifact only" },
+                "ref": { "type": "string", "description": "Where the artifact lives — artifact only" }
+            },
+            "required": ["action", "goal_id"]
+        }
+    })
+}
+
+fn handle_goal(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
+    let arg = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let list = |key: &str| -> Vec<String> {
+        args.get(key)
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let Some(goal_id) = arg("goal_id") else {
+        return tool_error(id, "\"goal_id\" is required");
+    };
+    let need = |key: &str| arg(key).ok_or_else(|| anyhow::anyhow!("\"{key}\" is required"));
+    let outcome = (|| match arg("action") {
+        Some("create") => crate::goals::create(
+            engine,
+            goal_id,
+            need("title")?,
+            &list("tasks"),
+            &list("require_artifacts"),
+        ),
+        Some("attach") => crate::goals::attach(
+            engine,
+            goal_id,
+            need("project")?,
+            need("task")?,
+            need("run_id")?,
+        ),
+        Some("artifact") => crate::goals::artifact(
+            engine,
+            goal_id,
+            need("kind")?,
+            need("subject")?,
+            need("ref")?,
+            arg("project"),
+        ),
+        Some("show") => crate::goals::show(engine, goal_id),
+        other => Err(anyhow::anyhow!(
+            "unknown action {}: use create, attach, artifact or show",
+            other.unwrap_or_default()
+        )),
+    })();
+    match outcome {
+        Ok(value) => ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": format!(
+                    "goal {} is {}", goal_id, value["verification"].as_str().unwrap_or("unknown")
+                ) }],
+                "structuredContent": value
+            }),
+        ),
+        Err(e) => tool_error(id, &e.to_string()),
+    }
+}
+
 fn handle_report(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
     let days = args
         .get("days")
@@ -546,6 +639,7 @@ fn handle_tool_call(
         "waggledance_task" => handle_task(id, engine, orchestration, &args),
         "waggledance_result" => handle_result(id, engine, &args),
         "waggledance_report" => handle_report(id, engine, &args),
+        "waggledance_goal" => handle_goal(id, engine, &args),
         "waggledance_upkeep_sweep" => handle_upkeep_sweep(id, engine, &args),
         _ => err(id, -32602, "unknown tool"),
     }
@@ -2966,6 +3060,7 @@ mod tests {
                 "waggledance_task",
                 "waggledance_result",
                 "waggledance_report",
+                "waggledance_goal",
                 "waggledance_upkeep_sweep"
             ]
         );
