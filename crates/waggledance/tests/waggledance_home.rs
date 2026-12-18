@@ -121,7 +121,11 @@ fn a_second_waggledance_home_sees_its_own_registry_only() {
     let other = s.data.with_file_name("other-data");
     let listed: Value =
         serde_json::from_str(&ok(wd(&s.home, &Home::Set(&other), &["projects"]))).unwrap();
-    assert_eq!(listed["projects"].as_array().map(Vec::len), Some(0), "{listed}");
+    assert_eq!(
+        listed["projects"].as_array().map(Vec::len),
+        Some(0),
+        "{listed}"
+    );
 }
 
 #[test]
