@@ -1,5 +1,6 @@
 use crate::cli::{
-    Cli, Command, IntakeAction, OutputArgs, ResultAction, RunsAction, TaskVerb, UpkeepAction,
+    Cli, Command, GoalAction, IntakeAction, OutputArgs, ResultAction, RunsAction, TaskVerb,
+    UpkeepAction,
 };
 use anyhow::{anyhow, Context, Result};
 use clap::{CommandFactory, ValueEnum};
@@ -9,9 +10,21 @@ use waggledance_core::config::registry_db_path;
 use waggledance_core::intake::IntakeVerdict;
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const VERBS: [&str; 11] = [
-    "projects", "state", "dispatch", "await", "runs", "task", "result", "intake", "upkeep",
-    "schema", "search",
+const VERBS: [&str; 14] = [
+    "projects",
+    "state",
+    "dispatch",
+    "await",
+    "runs",
+    "task",
+    "result",
+    "report",
+    "goal",
+    "nightly-review",
+    "intake",
+    "upkeep",
+    "schema",
+    "search",
 ];
 const DELTA_TAIL_LINES: usize = 20;
 const RECENT_DECISIONS_KEPT: usize = 3;
@@ -175,6 +188,7 @@ fn build(command: &Command) -> Result<Call> {
             task,
             task_file,
             request_id,
+            depends_on,
             follow_up_of,
             handoff,
             no_handoff,
@@ -191,6 +205,11 @@ fn build(command: &Command) -> Result<Call> {
                 &mut args,
                 "request_id",
                 request_id.as_ref().map(|v| json!(v)),
+            );
+            put(
+                &mut args,
+                "depends_on",
+                (!depends_on.is_empty()).then(|| json!(depends_on)),
             );
             put(
                 &mut args,
@@ -299,6 +318,78 @@ fn build(command: &Command) -> Result<Call> {
             };
             Call {
                 tool: "waggledance_result",
+                args,
+                shape: Shape::Plain,
+                out: out.clone(),
+            }
+        }
+        Command::Goal { action, out } => {
+            let args = match action {
+                GoalAction::Create {
+                    id,
+                    title,
+                    tasks,
+                    require_artifacts,
+                } => json!({
+                    "action": "create",
+                    "goal_id": id,
+                    "title": title,
+                    "tasks": tasks,
+                    "require_artifacts": require_artifacts,
+                }),
+                GoalAction::Attach {
+                    id,
+                    project,
+                    task,
+                    run,
+                } => json!({
+                    "action": "attach",
+                    "goal_id": id,
+                    "project": project,
+                    "task": task,
+                    "run_id": run,
+                }),
+                GoalAction::Artifact {
+                    id,
+                    kind,
+                    subject,
+                    reference,
+                    project,
+                } => {
+                    let mut args = json!({
+                        "action": "artifact",
+                        "goal_id": id,
+                        "kind": kind,
+                        "subject": subject,
+                        "ref": reference,
+                    });
+                    put(&mut args, "project", project.as_ref().map(|p| json!(p)));
+                    args
+                }
+                GoalAction::Show { id } => json!({ "action": "show", "goal_id": id }),
+            };
+            Call {
+                tool: "waggledance_goal",
+                args,
+                shape: Shape::Plain,
+                out: out.clone(),
+            }
+        }
+        Command::Report { days, out } => Call {
+            tool: "waggledance_report",
+            args: json!({ "days": days }),
+            shape: Shape::Plain,
+            out: out.clone(),
+        },
+        Command::NightlyReview {
+            event_id,
+            since,
+            out,
+        } => {
+            let mut args = json!({ "event_id": event_id });
+            put(&mut args, "since", since.as_ref().map(|s| json!(s)));
+            Call {
+                tool: "waggledance_nightly_review",
                 args,
                 shape: Shape::Plain,
                 out: out.clone(),
@@ -821,6 +912,34 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_maps_repeated_depends_on_to_a_list() {
+        let call = build(&parse(&[
+            "dispatch",
+            "--project",
+            "p",
+            "--leader",
+            "--task",
+            "go",
+            "--depends-on",
+            "run-1",
+            "--depends-on",
+            "req-2",
+        ]))
+        .unwrap();
+        assert_eq!(call.args["depends_on"], json!(["run-1", "req-2"]));
+        let none = build(&parse(&[
+            "dispatch",
+            "--project",
+            "p",
+            "--leader",
+            "--task",
+            "go",
+        ]))
+        .unwrap();
+        assert!(none.args.get("depends_on").is_none());
+    }
+
+    #[test]
     fn dispatch_maps_runtime_flags_and_requires_leader() {
         let call = build(&parse(&[
             "dispatch",
@@ -873,6 +992,114 @@ mod tests {
             call.args,
             json!({ "run_id": "run-1", "timeout_seconds": 5 })
         );
+    }
+
+    fn permit_rig() -> (Engine, tempfile::TempDir) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("paseo");
+        let log = dir.path().join("permit.log");
+        let hang = dir.path().join("hang");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  ls) echo '[]' ;;\n  permit)\n    echo \"$*\" >> '{}'\n    if [ -f '{}' ]; then exec sleep 60; fi\n    echo '{{}}' ;;\nesac\n",
+                log.display(),
+                hang.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = Config::default();
+        config.paseo.enabled = Some(true);
+        config.paseo.binary = bin.to_string_lossy().into_owned();
+        config.terminal.notify_enabled = false;
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), config);
+        let project = engine.register(dir.path(), Some("permits")).unwrap();
+        engine
+            .insert_task("t-1", &project.id, "2026-12-18T00:00:00Z")
+            .unwrap();
+        engine
+            .mark_task_delivered("t-1", "lead-1", "2026-12-18T00:01:00Z")
+            .unwrap();
+        (engine, dir)
+    }
+
+    fn ask(engine: &Engine, req_id: &str) {
+        engine
+            .insert_permission_request(&waggledance_core::domain::PermissionRequest {
+                req_id: req_id.into(),
+                corr: "t-1".into(),
+                leader_id: "lead-1".into(),
+                tool: "Bash".into(),
+                description: "rm -rf build".into(),
+                seen_at: "2026-12-18T00:02:00Z".into(),
+                answered_at: None,
+                closed_at: None,
+            })
+            .unwrap();
+    }
+
+    fn open_requests(engine: &Engine) -> Vec<String> {
+        engine
+            .unanswered_permission_requests("t-1")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.req_id)
+            .collect()
+    }
+
+    #[test]
+    fn task_allow_and_deny_from_the_cli_reach_paseo_and_answer_the_request() {
+        let (engine, dir) = permit_rig();
+        ask(&engine, "req-a");
+        ask(&engine, "req-d");
+        let allowed = exec(&engine, &["task", "t-1", "allow", "--req-id", "req-a"]).unwrap();
+        assert_eq!(allowed["answer"], "allow", "{allowed}");
+        assert_eq!(allowed["req_id"], "req-a");
+        assert_eq!(open_requests(&engine), ["req-d"]);
+        let denied = exec(&engine, &["task", "t-1", "deny"]).unwrap();
+        assert_eq!(denied["answer"], "deny", "{denied}");
+        assert_eq!(denied["req_id"], "req-d");
+        assert!(open_requests(&engine).is_empty());
+        let log = std::fs::read_to_string(dir.path().join("permit.log")).unwrap();
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            [
+                "permit allow lead-1 req-a --json",
+                "permit deny lead-1 req-d --json"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cli_permit_that_times_out_exits_with_an_error_and_grants_nothing() {
+        let (engine, dir) = permit_rig();
+        ask(&engine, "req-1");
+        std::fs::write(dir.path().join("hang"), "").unwrap();
+        let err = exec(&engine, &["task", "t-1", "allow"]).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("permit allow lead-1 req-1 failed"), "{text}");
+        assert!(text.contains("timed out"), "{text}");
+        assert_eq!(open_requests(&engine), ["req-1"]);
+        std::fs::remove_file(dir.path().join("hang")).unwrap();
+        let denied = exec(&engine, &["task", "t-1", "deny"]).unwrap();
+        assert_eq!(denied["answer"], "deny", "{denied}");
+        assert!(open_requests(&engine).is_empty());
+    }
+
+    #[test]
+    fn task_allow_and_deny_map_to_the_same_tool_with_the_request_id() {
+        for verb in ["allow", "deny"] {
+            let call = build(&parse(&["task", "c1", verb, "--req-id", "req-1"])).unwrap();
+            assert_eq!(call.tool, "waggledance_task");
+            assert_eq!(
+                call.args,
+                json!({ "corr": "c1", "action": verb, "req_id": "req-1" })
+            );
+            let bare = build(&parse(&["task", "c1", verb])).unwrap();
+            assert_eq!(bare.args, json!({ "corr": "c1", "action": verb }));
+        }
     }
 
     #[test]
@@ -1022,6 +1249,109 @@ mod tests {
         assert_eq!(row["run_state"], "done");
         assert_eq!(row["verification"], "unverified");
         assert_eq!(row["acceptance"], "pending");
+    }
+
+    #[test]
+    fn cli_report_verb_maps_to_the_report_tool_with_a_default_of_seven_days() {
+        let call = build(&parse(&["report"])).unwrap();
+        assert_eq!(call.tool, "waggledance_report");
+        assert_eq!(call.args["days"], 7);
+        let call = build(&parse(&["report", "--days", "30"])).unwrap();
+        assert_eq!(call.args["days"], 30);
+    }
+
+    #[test]
+    fn report_runs_through_the_mcp_tool_and_prints_unknown_cost() {
+        let (engine, _dirs) = engine_with_runs(1);
+        let out = exec(&engine, &["report"]).unwrap();
+        assert_eq!(out["total"]["runs"], 1);
+        assert_eq!(out["total"]["cost"], "unknown");
+        assert_eq!(out["total"]["cost_per_verified"], "undetermined");
+    }
+
+    #[test]
+    fn cli_nightly_review_verb_maps_to_its_tool() {
+        let call = build(&parse(&["nightly-review", "--event-id", "e1"])).unwrap();
+        assert_eq!(call.tool, "waggledance_nightly_review");
+        assert_eq!(call.args, json!({ "event_id": "e1" }));
+        let call = build(&parse(&[
+            "nightly-review",
+            "--event-id",
+            "e1",
+            "--since",
+            "2026-12-18T00:00:00Z",
+        ]))
+        .unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "event_id": "e1", "since": "2026-12-18T00:00:00Z" })
+        );
+    }
+
+    #[test]
+    fn cli_goal_verbs_map_to_the_goal_tool() {
+        let call = build(&parse(&[
+            "goal",
+            "create",
+            "--id",
+            "g",
+            "--title",
+            "T",
+            "--task",
+            "a:1",
+            "--task",
+            "b:2",
+            "--require-artifact",
+            "raw_transcript",
+            "--require-artifact",
+            "summary",
+        ]))
+        .unwrap();
+        assert_eq!(call.tool, "waggledance_goal");
+        assert_eq!(
+            call.args,
+            json!({
+                "action": "create", "goal_id": "g", "title": "T",
+                "tasks": ["a:1", "b:2"],
+                "require_artifacts": ["raw_transcript", "summary"]
+            })
+        );
+        let call = build(&parse(&[
+            "goal",
+            "attach",
+            "--id",
+            "g",
+            "--project",
+            "a",
+            "--task",
+            "1",
+            "--run",
+            "r1",
+        ]))
+        .unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "action": "attach", "goal_id": "g", "project": "a", "task": "1", "run_id": "r1" })
+        );
+        let call = build(&parse(&[
+            "goal",
+            "artifact",
+            "--id",
+            "g",
+            "--kind",
+            "summary",
+            "--subject",
+            "m1",
+            "--ref",
+            "/s",
+        ]))
+        .unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "action": "artifact", "goal_id": "g", "kind": "summary", "subject": "m1", "ref": "/s" })
+        );
+        let call = build(&parse(&["goal", "show", "--id", "g"])).unwrap();
+        assert_eq!(call.args, json!({ "action": "show", "goal_id": "g" }));
     }
 
     #[test]

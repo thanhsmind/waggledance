@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, Time, UtcOffset};
 use tokio::time::{interval_at, MissedTickBehavior};
-use waggledance_core::config::{fleet_tier, UpkeepConfig, WorkloadTier, WORKLOAD_TIER_ENV};
+use waggledance_core::config::{fleet_tier, Spend, UpkeepConfig, WorkloadTier, WORKLOAD_TIER_ENV};
 use waggledance_core::domain::{Project, UpkeepDispatch, UpkeepTick};
 use waggledance_core::process::{run_with_deadline, RunError, RunOutput};
 use waggledance_core::worktree_sweep::{git, git_failure, is_upkeep_path, touched_paths};
@@ -1021,13 +1021,92 @@ pub struct ProjectView {
     pub dispatches: Vec<DispatchView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Status {
     pub enabled: bool,
     pub interval_minutes: Option<u64>,
     pub daily: DailyStatus,
     pub last_tick: Option<String>,
     pub projects: Vec<ProjectView>,
+    pub limits: LimitsView,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LimitsView {
+    pub active_global: u32,
+    pub max_active_global: Option<u32>,
+    pub active_per_project: std::collections::BTreeMap<String, u32>,
+    pub max_active_per_project: Option<u32>,
+    pub active_upkeep: u32,
+    pub max_active_upkeep: Option<u32>,
+    pub daily_budget_usd: Option<f64>,
+    pub spent_today_usd: Option<f64>,
+    pub warning: Option<String>,
+}
+
+fn limits_view(engine: &Engine) -> Result<LimitsView> {
+    let limits = &engine.config.limits;
+    let load = engine.active_load()?;
+    let spend = match limits.daily_budget_usd {
+        Some(_) => engine
+            .spend_since(&crate::delivery::day_start_rfc3339())
+            .unwrap_or(Spend::Unknown),
+        None => Spend::Unknown,
+    };
+    let warning = (limits.daily_budget_usd.is_some() && spend == Spend::Unknown).then(|| {
+        "daily_budget_usd is set but run cost is unknown: budget not enforced".to_string()
+    });
+    Ok(LimitsView {
+        active_global: load.global,
+        max_active_global: limits.max_active_global,
+        active_per_project: load.projects,
+        max_active_per_project: limits.max_active_per_project,
+        active_upkeep: load.upkeep,
+        max_active_upkeep: limits.max_active_upkeep,
+        daily_budget_usd: limits.daily_budget_usd,
+        spent_today_usd: match spend {
+            Spend::Known(v) => Some(v),
+            Spend::Unknown => None,
+        },
+        warning,
+    })
+}
+
+impl LimitsView {
+    fn any_cap(&self) -> bool {
+        self.max_active_global.is_some()
+            || self.max_active_per_project.is_some()
+            || self.max_active_upkeep.is_some()
+            || self.daily_budget_usd.is_some()
+    }
+}
+
+pub fn limits_lines(view: &LimitsView) -> Vec<String> {
+    let cap = |max: Option<u32>| max.map_or("unlimited".to_string(), |m| m.to_string());
+    let mut lines = vec![format!(
+        "limits: active {}/{} global, {}/{} upkeep, {} per project",
+        view.active_global,
+        cap(view.max_active_global),
+        view.active_upkeep,
+        cap(view.max_active_upkeep),
+        cap(view.max_active_per_project),
+    )];
+    for (project, n) in &view.active_per_project {
+        lines.push(format!(
+            "  {project}: {n}/{} active",
+            cap(view.max_active_per_project)
+        ));
+    }
+    if let Some(budget) = view.daily_budget_usd {
+        lines.push(match view.spent_today_usd {
+            Some(spent) => format!("  budget: {spent} of {budget} USD today"),
+            None => format!("  budget: {budget} USD/day, spent unknown"),
+        });
+    }
+    if let Some(warning) = &view.warning {
+        lines.push(format!("  warning: {warning}"));
+    }
+    lines
 }
 
 pub fn status(engine: &Engine) -> Result<Status> {
@@ -1073,6 +1152,7 @@ pub fn status(engine: &Engine) -> Result<Status> {
         daily: daily_status(&engine.config, OffsetDateTime::now_utc()),
         last_tick: ticks.iter().map(|t| t.ticked_at.clone()).max(),
         projects,
+        limits: limits_view(engine)?,
     })
 }
 
@@ -1104,6 +1184,9 @@ pub fn status_lines(status: &Status) -> Vec<String> {
                 d.kind, d.request_id, d.run_id, d.run_status, d.dispatched_at
             ));
         }
+    }
+    if status.limits.any_cap() {
+        lines.extend(limits_lines(&status.limits));
     }
     lines
 }

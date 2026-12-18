@@ -1263,4 +1263,30 @@ JSON
             }
         );
     }
+
+    #[test]
+    fn an_approved_apply_whose_onboard_times_out_applies_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let src = source(tmp.path());
+        let slow = repo(tmp.path(), "slow");
+        fs::write(slow.root_path.join(".slow"), "").unwrap();
+        let root = slow.root_path.clone();
+        let head = git_in(&root, &["rev-parse", "HEAD"]);
+        let options = UpgradeOptions {
+            only: strings(&["slow"]),
+            timeout: Duration::from_secs(1),
+            ..opts(true)
+        };
+        let report = run(&[src.clone(), slow], &options).unwrap();
+        assert!(
+            matches!(&report.projects[0].outcome, Outcome::Failed { error } if error.contains("timed out")),
+            "{:?}",
+            report.projects[0].outcome
+        );
+        assert_eq!(git_in(&root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(fs::read_to_string(root.join("AGENTS.md")).unwrap(), "old\n");
+        assert!(!root.join(".claude").exists());
+        assert!(!root.join(".bee/expertise").exists());
+        assert!(!calls(&src).contains("--apply"), "{}", calls(&src));
+    }
 }

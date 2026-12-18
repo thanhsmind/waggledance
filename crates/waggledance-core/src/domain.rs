@@ -71,6 +71,71 @@ pub struct RunResultRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDependency {
+    pub run_id: String,
+    pub status: Option<String>,
+    pub verification: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DependencyGate {
+    Ready,
+    Waiting,
+    Blocked(String),
+}
+
+pub fn dependency_gate(deps: &[RunDependency]) -> DependencyGate {
+    for dep in deps {
+        let reason = match (dep.status.as_deref(), dep.verification.as_deref()) {
+            (None, _) => Some("no longer exists".to_string()),
+            (Some(status @ ("lost" | "dismissed" | "timeout")), _) => {
+                Some(format!("ended {status}"))
+            }
+            (_, Some("rejected")) => Some("was rejected".to_string()),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return DependencyGate::Blocked(format!("dependency {} {reason}", dep.run_id));
+        }
+    }
+    if deps
+        .iter()
+        .all(|d| d.verification.as_deref() == Some("verified"))
+    {
+        DependencyGate::Ready
+    } else {
+        DependencyGate::Waiting
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalTask {
+    pub project_id: String,
+    pub task_id: String,
+    pub run_id: Option<String>,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalArtifact {
+    pub kind: String,
+    pub subject: String,
+    pub project_id: Option<String>,
+    pub reference: String,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goal {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub tasks: Vec<GoalTask>,
+    pub required_artifacts: Vec<String>,
+    pub artifacts: Vec<GoalArtifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunAcceptance {
     pub run_id: String,
     pub state: String,

@@ -169,6 +169,9 @@ fn tool_schemas() -> Vec<Value> {
         runs_schema(),
         task_schema(),
         result_schema(),
+        report_schema(),
+        goal_schema(),
+        nightly_review_schema(),
         upkeep_sweep_schema(),
     ]
 }
@@ -343,6 +346,7 @@ fn dispatch_schema() -> Value {
                 "leader": { "type": "boolean", "description": "true sends the task to the project's Paseo leader — mutually exclusive with preset and pane_id" },
                 "task": { "type": "string", "description": "The task text sent to the agent" },
                 "request_id": { "type": "string", "description": "Caller-chosen id for this request — pass one on every call so a retry never sends twice" },
+                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "With leader: true only — run_ids or request_ids of this project's runs that must all be verified before this run is sent; the run waits queued, a dependency that ends rejected, lost, dismissed or timeout blocks it, and an unknown id or a cycle is refused" },
                 "follow_up_of": { "type": "string", "description": "With leader: true only — the run_id or request_id of a run in this project whose leader should take this task as a follow-up instead of a new leader" },
                 "handoff": { "type": "boolean", "description": "With leader: true and follow_up_of — true starts a fresh leader that takes over that run's family and retires the older leader; false opts out of the automatic handoff" },
                 "steer": { "type": "boolean", "description": "With leader: true and follow_up_of — true sends the task to that run's leader as a context-only note about nearby work, never as work to build; never with handoff: true" },
@@ -422,6 +426,22 @@ fn task_schema() -> Value {
     })
 }
 
+fn report_schema() -> Value {
+    json!({
+        "name": "waggledance_report",
+        "description": "Verification report over the last `days` days (default 7), per project and in total: \
+    verified, unverified, rejected, lost, timeout, stale (open and silent over 24h), redo count, human wait time \
+    (sum and median) and cost. Cost with no per-run data reads `unknown`; cost per verified goal reads \
+    `undetermined` when nothing is verified. The `rules` key names how each number is derived.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "days": { "type": "integer", "minimum": 1, "description": "Window in days, default 7" }
+            }
+        }
+    })
+}
+
 fn result_schema() -> Value {
     json!({
         "name": "waggledance_result",
@@ -440,6 +460,166 @@ fn result_schema() -> Value {
             "required": ["action", "run_id"]
         }
     })
+}
+
+fn nightly_review_schema() -> Value {
+    json!({
+        "name": "waggledance_nightly_review",
+        "description": "Nightly review for one external trigger event. Aggregates lost, timeout, rejected, \
+    unverified and stale runs per project since the previous review (or `since`, or 24 hours), hands each \
+    project with failures a signal through its leader with request id `nightly:<event_id>:<project>`, and \
+    returns the report with the dispatched run and a re-measure against the previous review. The same \
+    `event_id` again returns the stored report and dispatches nothing. It creates no schedule and edits no \
+    framework file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "event_id": { "type": "string", "description": "Id of the trigger event; letters, digits, . _ - only" },
+                "since": { "type": "string", "description": "RFC 3339 start of the window; default the previous review, else 24 hours" }
+            },
+            "required": ["event_id"]
+        }
+    })
+}
+
+fn handle_nightly_review(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
+    let Some(event_id) = args
+        .get("event_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return tool_error(id, "\"event_id\" is required");
+    };
+    let since = args
+        .get("since")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let dispatcher = crate::intake::McpDispatcher { engine };
+    match crate::nightly::review(
+        engine,
+        &dispatcher,
+        event_id,
+        since,
+        time::OffsetDateTime::now_utc(),
+    ) {
+        Ok(value) => ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": format!("nightly review {event_id}") }],
+                "structuredContent": value
+            }),
+        ),
+        Err(e) => tool_error(id, &e.to_string()),
+    }
+}
+
+fn goal_schema() -> Value {
+    json!({
+        "name": "waggledance_goal",
+        "description": "Cross-project goal verification. `create` lists the required tasks (project:task_id) and \
+    required artifact kinds; `attach` binds a task to its run; `artifact` records an artifact of a kind for a subject \
+    (for example a meeting id); `show` returns the verdict. A goal is verified only when every required task's run is \
+    verified and, for one subject, every required artifact kind is present; otherwise unverified with the reasons. \
+    Repeating a call with the same keys never adds a row. Goals are never accepted by a tool: acceptance is human-only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["create", "attach", "artifact", "show"] },
+                "goal_id": { "type": "string" },
+                "title": { "type": "string", "description": "create only" },
+                "tasks": { "type": "array", "items": { "type": "string" }, "description": "project:task_id entries — create only" },
+                "require_artifacts": { "type": "array", "items": { "type": "string" }, "description": "Required artifact kinds — create only" },
+                "project": { "type": "string", "description": "Project id — attach, or the producing project for artifact" },
+                "task": { "type": "string", "description": "Task id — attach only" },
+                "run_id": { "type": "string", "description": "Run id or request id — attach only" },
+                "kind": { "type": "string", "description": "Artifact kind — artifact only" },
+                "subject": { "type": "string", "description": "Artifact subject — artifact only" },
+                "ref": { "type": "string", "description": "Where the artifact lives — artifact only" }
+            },
+            "required": ["action", "goal_id"]
+        }
+    })
+}
+
+fn handle_goal(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
+    let arg = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let list = |key: &str| -> Vec<String> {
+        args.get(key)
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let Some(goal_id) = arg("goal_id") else {
+        return tool_error(id, "\"goal_id\" is required");
+    };
+    let need = |key: &str| arg(key).ok_or_else(|| anyhow::anyhow!("\"{key}\" is required"));
+    let outcome = (|| match arg("action") {
+        Some("create") => crate::goals::create(
+            engine,
+            goal_id,
+            need("title")?,
+            &list("tasks"),
+            &list("require_artifacts"),
+        ),
+        Some("attach") => crate::goals::attach(
+            engine,
+            goal_id,
+            need("project")?,
+            need("task")?,
+            need("run_id")?,
+        ),
+        Some("artifact") => crate::goals::artifact(
+            engine,
+            goal_id,
+            need("kind")?,
+            need("subject")?,
+            need("ref")?,
+            arg("project"),
+        ),
+        Some("show") => crate::goals::show(engine, goal_id),
+        other => Err(anyhow::anyhow!(
+            "unknown action {}: use create, attach, artifact or show",
+            other.unwrap_or_default()
+        )),
+    })();
+    match outcome {
+        Ok(value) => ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": format!(
+                    "goal {} is {}", goal_id, value["verification"].as_str().unwrap_or("unknown")
+                ) }],
+                "structuredContent": value
+            }),
+        ),
+        Err(e) => tool_error(id, &e.to_string()),
+    }
+}
+
+fn handle_report(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
+    let days = args
+        .get("days")
+        .and_then(Value::as_i64)
+        .unwrap_or(crate::report::DEFAULT_DAYS);
+    match crate::report::build(engine, days, time::OffsetDateTime::now_utc()) {
+        Ok(value) => ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": format!("report over {days} days") }],
+                "structuredContent": value
+            }),
+        ),
+        Err(e) => tool_error(id, &e.to_string()),
+    }
 }
 
 fn handle_result(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
@@ -510,6 +690,9 @@ fn handle_tool_call(
         "waggledance_runs" => handle_runs(id, engine, &args),
         "waggledance_task" => handle_task(id, engine, orchestration, &args),
         "waggledance_result" => handle_result(id, engine, &args),
+        "waggledance_report" => handle_report(id, engine, &args),
+        "waggledance_goal" => handle_goal(id, engine, &args),
+        "waggledance_nightly_review" => handle_nightly_review(id, engine, &args),
         "waggledance_upkeep_sweep" => handle_upkeep_sweep(id, engine, &args),
         _ => err(id, -32602, "unknown tool"),
     }
@@ -1510,6 +1693,28 @@ fn handle_dispatch(
         .get("follow_up_of")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
+    let depends_on: Vec<String> = match args.get("depends_on") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut ids = Vec::new();
+            for item in items {
+                match item.as_str().filter(|s| !s.is_empty()) {
+                    Some(dep) => ids.push(dep.to_string()),
+                    None => {
+                        return tool_error(id, "\"depends_on\" must be a list of non-empty ids")
+                    }
+                }
+            }
+            ids
+        }
+        Some(_) => return tool_error(id, "\"depends_on\" must be a list of ids"),
+    };
+    if !depends_on.is_empty() && !leader {
+        return tool_error(
+            id,
+            "\"depends_on\" goes only with \"leader\": true — only a queued leader run can wait",
+        );
+    }
     let handoff_arg = args.get("handoff").and_then(Value::as_bool);
     if handoff_arg == Some(true) && !leader {
         return tool_error(
@@ -1530,6 +1735,12 @@ fn handle_dispatch(
             id,
             "\"steer\": true goes only with \"leader\": true and \"follow_up_of\" — it names \
              the running leader that takes the note",
+        );
+    }
+    if steer && !depends_on.is_empty() {
+        return tool_error(
+            id,
+            "\"depends_on\" cannot be used with \"steer\": true — a steer note goes at once to a running leader",
         );
     }
     if steer && handoff_arg == Some(true) {
@@ -1613,6 +1824,17 @@ fn handle_dispatch(
         Ok(None) => return tool_error(id, &format!("project not found: {project_id}")),
         Err(e) => return tool_error(id, &format!("project lookup failed: {e}")),
     };
+    if leader {
+        let (settings, _) = engine.project_settings(&project);
+        let mut paseo_settings = settings.paseo.clone();
+        if let Some(mode) = runtime.mode.as_ref() {
+            paseo_settings.mode = Some(mode.clone());
+        }
+        let mode = paseo::leader_mode(&engine.config.paseo, &paseo_settings, &project.id);
+        if let Err(why) = paseo::check_mode_allowed(&mode, &settings.permissions) {
+            return tool_error(id, &why);
+        }
+    }
     if let Some(request_id) = request_id {
         match engine.run_by_request(&project.id, request_id) {
             Ok(Some(run)) => return duplicate(id, &run),
@@ -1640,6 +1862,10 @@ fn handle_dispatch(
             std::env::var("WAGGLEDANCE_ORIGIN").ok(),
         ) {
             Ok(origin) => origin,
+            Err(refusal) => return tool_error(id, &refusal),
+        };
+        let depends_on = match engine.resolve_dependencies(&project.id, request_id, &depends_on) {
+            Ok(ids) => ids,
             Err(refusal) => return tool_error(id, &refusal),
         };
         let follow = match resolve_follow_up(
@@ -1672,6 +1898,7 @@ fn handle_dispatch(
                 origin,
                 reply_route: reply_route.as_ref(),
                 runtime,
+                depends_on: &depends_on,
             },
             &resolve_data_dir(None),
         );
@@ -1860,6 +2087,7 @@ struct LeaderRequest<'a> {
     origin: Option<TaskOrigin>,
     reply_route: Option<&'a RouteId>,
     runtime: LeaderRuntime,
+    depends_on: &'a [String],
 }
 
 struct ResolvedFollowUp {
@@ -1948,6 +2176,7 @@ fn dispatch_to_leader(
         origin,
         reply_route,
         runtime,
+        depends_on,
     } = request;
     let steered;
     let task = match steer {
@@ -1985,11 +2214,18 @@ fn dispatch_to_leader(
         created_at: now.clone(),
         updated_at: now,
     };
-    let stored =
-        match engine.insert_leader_run(&run, request_id, caller, follow_up_of, handoff, &runtime) {
-            Ok(stored) => stored,
-            Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
-        };
+    let stored = match engine.insert_leader_run_after(
+        &run,
+        request_id,
+        caller,
+        follow_up_of,
+        handoff,
+        &runtime,
+        depends_on,
+    ) {
+        Ok(stored) => stored,
+        Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
+    };
     if stored != run.id {
         return match engine.get_run(&stored) {
             Ok(Some(existing)) => duplicate(id, &existing),
@@ -2159,6 +2395,7 @@ async fn task_action(
                 &project,
                 &body,
                 LeaderRequest {
+                    depends_on: &[],
                     request_id: Some(&format!("{corr}:{n}")),
                     caller: Some(paseo::WD_CALLER),
                     follow_up_of: None,
@@ -2323,6 +2560,7 @@ async fn run_family_action(
                     &project,
                     &body,
                     LeaderRequest {
+                        depends_on: &[],
                         request_id: Some(&format!("{corr}:{n}")),
                         caller: root.caller.as_deref(),
                         follow_up_of: Some(&newest.run.id),
@@ -2736,8 +2974,23 @@ fn handle_runs(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
                 "updated_at": r.updated_at
             });
             crate::verification::decorate(engine, r, &mut row);
+            let (requested, effective) = engine.run_modes(&r.id).unwrap_or_default();
+            row["mode_requested"] = json!(requested);
+            row["mode_effective"] = json!(effective);
             if run_id.is_some() {
                 row["task"] = json!(r.task);
+                let (continuation, reason) = engine.run_continuation(&r.id).ok().flatten().unzip();
+                row["continuation"] = json!(continuation);
+                row["continuation_reason"] = json!(reason);
+                let deps = engine.run_dependencies(&r.id).unwrap_or_default();
+                row["depends_on"] = json!(deps
+                    .iter()
+                    .map(|d| json!({
+                        "run_id": d.run_id,
+                        "run_state": d.status,
+                        "verification": d.verification.as_deref().unwrap_or("unverified"),
+                    }))
+                    .collect::<Vec<_>>());
             }
             row
         })
@@ -2873,6 +3126,9 @@ mod tests {
                 "waggledance_runs",
                 "waggledance_task",
                 "waggledance_result",
+                "waggledance_report",
+                "waggledance_goal",
+                "waggledance_nightly_review",
                 "waggledance_upkeep_sweep"
             ]
         );
@@ -4102,6 +4358,29 @@ mod tests {
     }
 
     #[test]
+    fn runs_show_carries_the_recorded_continuation_and_reason() {
+        let (engine, pa, pb) = two_project_engine("runs-continuation");
+        engine
+            .insert_run(&seeded_run(&pa.id, "run-a"), None)
+            .unwrap();
+        let before = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-a" }));
+        let row = &before["result"]["structuredContent"]["runs"][0];
+        assert!(row["continuation"].is_null(), "{row}");
+        engine
+            .set_run_continuation("run-a", "recover", "the session of run run-0 is gone")
+            .unwrap();
+        let after = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-a" }));
+        let row = &after["result"]["structuredContent"]["runs"][0];
+        assert_eq!(row["continuation"], "recover");
+        assert_eq!(
+            row["continuation_reason"],
+            "the session of run run-0 is gone"
+        );
+        std::fs::remove_dir_all(&pa.root_path).ok();
+        std::fs::remove_dir_all(&pb.root_path).ok();
+    }
+
+    #[test]
     fn runs_unfiltered_spans_every_project() {
         let (engine, pa, pb) = two_project_engine("runs-unfiltered");
         engine
@@ -4684,6 +4963,7 @@ mod tests {
             project,
             task,
             LeaderRequest {
+                depends_on: &[],
                 request_id,
                 caller: Some("agent-caller"),
                 follow_up_of: None,
@@ -5301,6 +5581,7 @@ mod tests {
             &project,
             "ship it",
             LeaderRequest {
+                depends_on: &[],
                 request_id: Some("corr-9"),
                 caller: Some(paseo::WD_CALLER),
                 follow_up_of: None,
@@ -5360,6 +5641,7 @@ mod tests {
                 &project,
                 "ship it",
                 LeaderRequest {
+                    depends_on: &[],
                     request_id: Some(corr),
                     caller: Some(paseo::WD_CALLER),
                     follow_up_of: None,
@@ -5388,6 +5670,7 @@ mod tests {
                 &project,
                 "ship it",
                 LeaderRequest {
+                    depends_on: &[],
                     request_id: Some(request_id),
                     caller: Some(paseo::WD_CALLER),
                     follow_up_of: None,
@@ -5425,6 +5708,7 @@ mod tests {
                 &project,
                 task,
                 LeaderRequest {
+                    depends_on: &[],
                     request_id: Some(request_id),
                     caller,
                     follow_up_of: None,
@@ -5496,6 +5780,39 @@ mod tests {
         let queued = engine.list_queued_paseo_runs(&project.id).unwrap();
         let tasks: Vec<&str> = queued.iter().map(|r| r.task.as_str()).collect();
         assert_eq!(tasks, ["one", "two"]);
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn depends_on_is_refused_without_leader_and_with_unknown_ids() {
+        let (engine, project, _) = leader_engine("deps-refuse", true, true, true);
+        let pane = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({ "project": project.id, "task": "t", "pane_id": "p-1", "depends_on": ["x"] }),
+        );
+        assert_eq!(pane["result"]["isError"], true, "{pane}");
+        assert!(text_of(&pane).contains("depends_on"));
+        let unknown = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({ "project": project.id, "task": "t", "leader": true, "depends_on": ["nope"] }),
+        );
+        assert_eq!(unknown["result"]["isError"], true, "{unknown}");
+        assert!(text_of(&unknown).contains("nope"));
+        let own = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({
+                "project": project.id, "task": "t", "leader": true,
+                "request_id": "r-1", "depends_on": ["r-1"]
+            }),
+        );
+        assert!(text_of(&own).contains("cycle"), "{own}");
+        assert!(engine
+            .list_queued_paseo_runs(&project.id)
+            .unwrap()
+            .is_empty());
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 
@@ -5804,6 +6121,186 @@ mod tests {
         assert_eq!(none_left["result"]["isError"], true);
         assert!(text_of(&none_left).contains("no unanswered permission request"));
         std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_permit_that_times_out_or_fails_grants_nothing_and_leaves_the_request_open() {
+        let (engine, project, data_dir, fake) = task_rig("task-permit-fails");
+        engine
+            .insert_permission_request(&permission("req-1", "2026-10-22T10:05:00Z"))
+            .unwrap();
+        fake.state.lock().unwrap().permit_fails = true;
+        for action in ["allow", "deny"] {
+            let resp = task_call(
+                &engine,
+                &fake,
+                &data_dir,
+                json!({ "corr": "t-1", "action": action }),
+            )
+            .await;
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            assert!(text_of(&resp).contains("failed"), "{}", text_of(&resp));
+        }
+        assert_eq!(
+            engine.unanswered_permission_requests("t-1").unwrap().len(),
+            1
+        );
+        assert!(fake
+            .calls()
+            .iter()
+            .all(|c| matches!(c, paseo::fake::Call::Permit(_, _, _))));
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn mcp_task_approve_deny_and_timeout_each_settle_the_request_their_own_way() {
+        let (engine, project, data_dir, fake) = task_rig("task-permit-matrix");
+        for (req, at) in [
+            ("req-a", "2026-10-22T10:05:00Z"),
+            ("req-d", "2026-10-22T10:06:00Z"),
+            ("req-t", "2026-10-22T10:07:00Z"),
+        ] {
+            engine
+                .insert_permission_request(&permission(req, at))
+                .unwrap();
+        }
+        let open = || -> Vec<String> {
+            let mut ids: Vec<String> = engine
+                .unanswered_permission_requests("t-1")
+                .unwrap()
+                .into_iter()
+                .map(|r| r.req_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let call = |action: &str, req: &str| {
+            task_call(
+                &engine,
+                &fake,
+                &data_dir,
+                json!({ "corr": "t-1", "action": action, "req_id": req }),
+            )
+        };
+
+        let approve = call("allow", "req-a").await;
+        assert_ne!(approve["result"]["isError"], true, "{approve}");
+        assert_eq!(approve["result"]["structuredContent"]["answer"], "allow");
+        assert_eq!(open(), ["req-d", "req-t"]);
+
+        let deny = call("deny", "req-d").await;
+        assert_ne!(deny["result"]["isError"], true, "{deny}");
+        assert_eq!(deny["result"]["structuredContent"]["answer"], "deny");
+        assert_eq!(open(), ["req-t"]);
+
+        fake.state.lock().unwrap().permit_fails = true;
+        let timeout = call("allow", "req-t").await;
+        assert_eq!(timeout["result"]["isError"], true, "{timeout}");
+        assert!(
+            timeout["result"]["structuredContent"].is_null(),
+            "{timeout}"
+        );
+        assert!(text_of(&timeout).contains("timed out"), "{timeout}");
+        assert_eq!(open(), ["req-t"]);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                paseo::fake::Call::Permit("lead-1".into(), "req-a".into(), true),
+                paseo::fake::Call::Permit("lead-1".into(), "req-d".into(), false),
+                paseo::fake::Call::Permit("lead-1".into(), "req-t".into(), true),
+            ]
+        );
+        assert_ne!(engine.get_task("t-1").unwrap().unwrap().state, "closed");
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_permit_lookup_that_fails_grants_nothing() {
+        let (engine, project, data_dir, fake) = task_rig("task-permit-lookup");
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "t-1", "action": "allow" }),
+        )
+        .await;
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        assert!(fake
+            .calls()
+            .iter()
+            .all(|c| !matches!(c, paseo::fake::Call::Permit(_, _, _))));
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn dispatch_to_a_leader_refuses_a_mode_outside_allowed_modes_naming_the_list() {
+        let (engine, project, data_dir) = leader_engine("allowed-modes", true, true, true);
+        write(
+            &project.root_path,
+            ".waggledance.toml",
+            "[permissions]\nallowed_modes = [\"default\"]\n",
+        );
+        let _ = data_dir;
+        for args in [
+            json!({ "project": project.id, "task": "go", "leader": true, "mode": "bypassPermissions" }),
+            json!({ "project": project.id, "task": "go", "leader": true }),
+        ] {
+            let resp = call_tool(&engine, "waggledance_dispatch", args);
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            let text = text_of(&resp);
+            assert!(text.contains("allowed_modes [default]"), "{text}");
+        }
+        assert!(engine.list_runs(&project.id, 10).unwrap().is_empty());
+        let ok = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({ "project": project.id, "task": "go", "leader": true, "mode": "default" }),
+        );
+        assert_ne!(ok["result"]["isError"], true, "{ok}");
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn runs_show_exposes_the_requested_and_effective_leader_mode() {
+        let engine = empty_engine();
+        let project = engine
+            .ensure_project(&std::env::temp_dir(), Some("pm"))
+            .unwrap();
+        let run = Run {
+            id: "run-m".into(),
+            project_id: project.id.clone(),
+            pane_id: "paseo:a".into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: String::new(),
+            marker: "m".into(),
+            status: "done".into(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        };
+        engine.insert_run(&run, None).unwrap();
+        engine
+            .set_run_modes("run-m", "default", Some("acceptEdits"))
+            .unwrap();
+        let resp = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-m" }));
+        let row = &resp["result"]["structuredContent"]["runs"][0];
+        assert_eq!(row["mode_requested"], "default");
+        assert_eq!(row["mode_effective"], "acceptEdits");
+    }
+
+    #[test]
+    fn bee_upgrade_with_an_unusable_approval_applies_nothing() {
+        let engine = empty_engine();
+        for args in [
+            json!({ "apply": true, "projects": "x" }),
+            json!({ "apply": true, "projects": [1] }),
+            json!({ "apply": "true", "projects": ["x"] }),
+            json!({ "apply": true }),
+        ] {
+            let resp = call_tool(&engine, "waggledance_bee_upgrade", args);
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            assert!(resp["result"]["structuredContent"].is_null(), "{resp}");
+        }
     }
 
     #[tokio::test]
@@ -6390,6 +6887,7 @@ mod tests {
             &project,
             "check status",
             LeaderRequest {
+                depends_on: &[],
                 request_id: Some("req-a"),
                 caller: None,
                 follow_up_of: None,
@@ -6419,6 +6917,7 @@ mod tests {
             &project,
             "plain task",
             LeaderRequest {
+                depends_on: &[],
                 request_id: Some("req-plain"),
                 caller: None,
                 follow_up_of: None,
@@ -6446,6 +6945,7 @@ mod tests {
             &project,
             "follow up",
             LeaderRequest {
+                depends_on: &[],
                 request_id: None,
                 caller: None,
                 follow_up_of: follow.follow_up_of.as_deref(),

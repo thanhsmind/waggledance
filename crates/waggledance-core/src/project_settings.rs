@@ -4,7 +4,14 @@ use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = ".waggledance.toml";
 
-const TOP_KEYS: [&str; 4] = ["orchestration", "paseo", "upkeep", "workload_tier"];
+const TOP_KEYS: [&str; 5] = [
+    "orchestration",
+    "paseo",
+    "permissions",
+    "upkeep",
+    "workload_tier",
+];
+const PERMISSIONS_KEYS: [&str; 2] = ["allowed_modes", "env_allow"];
 const PASEO_KEYS: [&str; 5] = [
     "workspace",
     "provider",
@@ -20,6 +27,7 @@ pub struct ProjectSettings {
     pub upkeep: Option<bool>,
     pub workload_tier: Option<String>,
     pub paseo: ProjectPaseo,
+    pub permissions: ProjectPermissions,
     #[serde(skip)]
     pub unreadable: Option<String>,
 }
@@ -32,6 +40,13 @@ pub struct ProjectPaseo {
     pub mode: Option<String>,
     pub thinking: Option<String>,
     pub leader_idle_minutes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ProjectPermissions {
+    pub allowed_modes: Vec<String>,
+    pub env_allow: Vec<String>,
 }
 
 pub fn project_tier(
@@ -73,6 +88,14 @@ pub fn parse(text: &str, path: &Path) -> (ProjectSettings, Vec<String>) {
     let mut warnings = unknown_keys(&table, &TOP_KEYS, "", path);
     if let Some(toml::Value::Table(paseo)) = table.get("paseo") {
         warnings.extend(unknown_keys(paseo, &PASEO_KEYS, "paseo.", path));
+    }
+    if let Some(toml::Value::Table(permissions)) = table.get("permissions") {
+        warnings.extend(unknown_keys(
+            permissions,
+            &PERMISSIONS_KEYS,
+            "permissions.",
+            path,
+        ));
     }
     match ProjectSettings::deserialize(toml::Value::Table(table)) {
         Ok(settings) => (settings, warnings),
@@ -143,6 +166,26 @@ mod tests {
         let (s, warnings) = parse("upkeep = false", p);
         assert_eq!(s.upkeep, Some(false));
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn project_settings_reads_the_permissions_table() {
+        let p = Path::new("/r/.waggledance.toml");
+        let (s, warnings) = parse(
+            "[permissions]\nallowed_modes = [\"default\", \"acceptEdits\"]\nenv_allow = [\"WAGGLEDANCE_RUN_ID\"]\n",
+            p,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(s.permissions.allowed_modes, ["default", "acceptEdits"]);
+        assert_eq!(s.permissions.env_allow, ["WAGGLEDANCE_RUN_ID"]);
+        let (none, _) = parse("orchestration = true", p);
+        assert_eq!(none.permissions, ProjectPermissions::default());
+        let (typo, warnings) = parse("[permissions]\nallow_modes = []\n", p);
+        assert!(typo.permissions.allowed_modes.is_empty());
+        assert!(
+            warnings[0].contains("permissions.allow_modes"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

@@ -5,15 +5,20 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 use tokio::time::Instant;
-use waggledance_core::domain::{reply_event_id, ReplyEvent, ReplyKind, Run};
+use waggledance_core::config::{ActiveLoad, Cap, LimitsConfig, RoutingConfig, Spend};
+use waggledance_core::domain::{
+    dependency_gate, reply_event_id, DependencyGate, ReplyEvent, ReplyKind, Run,
+};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
 use waggledance_core::repository::{Requeue, StatusWrite};
 use waggledance_core::Engine;
 
+use crate::continuation::{self, Continuation};
 use crate::discovery::{self, Bounds};
 use crate::orchestrate::{self, PASEO_PANE_PREFIX};
 use crate::paseo::{self, ModeCheck, Paseo, PaseoError, TurnEnd};
+use crate::routing;
 
 pub const TICK: Duration = Duration::from_secs(2);
 const NOTICE_WINDOW: Duration = Duration::from_secs(3600);
@@ -51,6 +56,8 @@ struct State {
     inflight: HashSet<String>,
     not_before: HashMap<String, Instant>,
     quiet_until: HashMap<String, Instant>,
+    held: HashMap<String, Cap>,
+    budget_warned: bool,
 }
 
 struct Notice {
@@ -75,6 +82,13 @@ fn started_leader(run: &Run) -> Option<&str> {
     run.pane_id
         .strip_prefix(PASEO_PANE_PREFIX)
         .filter(|a| *a != "pending")
+}
+
+fn provider_fault(e: &PaseoError) -> bool {
+    matches!(
+        e,
+        PaseoError::Spawn { .. } | PaseoError::Failed { .. } | PaseoError::Reported { .. }
+    )
 }
 
 fn gone_note(of: &str, leader: Option<&str>) -> String {
@@ -147,6 +161,41 @@ fn notice_text(project: &str, run_id: &str, status: &str) -> String {
              no action needed; read it with waggledance_await {{\"run_id\": \"{run_id}\"}}."
         )
     }
+}
+
+struct Capacity {
+    limits: LimitsConfig,
+    load: ActiveLoad,
+    spend: Spend,
+}
+
+impl Capacity {
+    fn unlimited() -> Self {
+        Self {
+            limits: LimitsConfig::default(),
+            load: ActiveLoad::default(),
+            spend: Spend::Unknown,
+        }
+    }
+
+    fn refusal(&self, project: &str, upkeep: bool) -> Option<(Cap, String)> {
+        self.limits.refusal(&self.load, project, upkeep, self.spend)
+    }
+
+    fn admit(&mut self, project: &str, upkeep: bool) {
+        self.load.add(project, upkeep);
+    }
+}
+
+pub(crate) fn day_start_rfc3339() -> String {
+    let start = waggledance_core::usage_rows::day_start_ms(waggledance_core::usage_rows::today());
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(start) * 1_000_000)
+        .ok()
+        .and_then(|at| {
+            at.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_default()
 }
 
 fn minutes_between(from: &str, to: &str) -> i64 {
@@ -430,6 +479,73 @@ impl Delivery {
         Some((chain, family))
     }
 
+    fn continue_as(&self, run: &Run, session_alive: bool) -> Continuation {
+        let of = self.engine.run_follow_up_of(&run.id).ok().flatten();
+        let previous = of
+            .as_deref()
+            .and_then(|of| self.engine.get_run(of).ok().flatten());
+        let verification = previous.as_ref().and_then(|p| {
+            self.engine
+                .latest_run_result(&p.id)
+                .ok()
+                .flatten()
+                .map(|r| r.verification)
+        });
+        let facts = continuation::Facts {
+            follow_up_of: of.as_deref(),
+            steer: paseo::is_steer(&run.task),
+            handoff: self.engine.run_is_handoff(&run.id).unwrap_or(false),
+            profile: run.preset_label.as_deref(),
+            previous_status: previous.as_ref().map(|p| p.status.as_str()),
+            previous_verification: verification.as_deref(),
+            session_alive,
+            context_exhausted: false,
+        };
+        let choice = continuation::choose(&facts);
+        if let Err(e) =
+            self.engine
+                .set_run_continuation(&run.id, choice.continuation.as_str(), &choice.reason)
+        {
+            tracing::warn!(
+                "delivery could not record run {}'s continuation: {e}",
+                run.id
+            );
+        }
+        choice.continuation
+    }
+
+    fn carried_criteria(&self, run: &Run) -> Option<String> {
+        let kind = self.engine.run_continuation(&run.id).ok().flatten()?.0;
+        let opens = [
+            Continuation::Handoff,
+            Continuation::Recover,
+            Continuation::Fresh,
+        ]
+        .iter()
+        .any(|c| c.as_str() == kind);
+        if !opens {
+            return None;
+        }
+        let mut own = self.engine.run_expectation(&run.id).unwrap_or_default();
+        if own.criteria.is_none() {
+            let of = self.engine.run_follow_up_of(&run.id).ok().flatten()?;
+            let inherited = self.engine.run_expectation(&of).ok()?;
+            inherited.criteria.as_ref()?;
+            own.criteria = inherited.criteria;
+            own.expected_revision = own.expected_revision.or(inherited.expected_revision);
+            if let Err(e) = self.engine.set_run_expectation(&run.id, &own) {
+                tracing::warn!("delivery could not carry criteria to run {}: {e}", run.id);
+            }
+        }
+        let criteria = own.criteria?;
+        (!criteria.is_empty()).then(|| {
+            format!(
+                "[waggledance] criteria to report on: {}",
+                criteria.join(", ")
+            )
+        })
+    }
+
     fn handoff_of(&self, run: &Run, of: &str) -> (String, Vec<String>) {
         let mut olds: Vec<String> = Vec::new();
         if let Some((_, family)) = self.family(of) {
@@ -494,20 +610,76 @@ impl Delivery {
                 tracing::warn!("delivery could not list queued leader runs: {e}");
                 Vec::new()
             });
+        let mut queue: Vec<(Run, bool)> = Vec::new();
         for project_id in projects {
             for run in self.deliverable(&project_id) {
-                {
-                    let mut s = self.state.lock().unwrap();
-                    if !s.inflight.insert(run.id.clone()) {
-                        continue;
-                    }
-                }
-                let this = self.clone();
-                deliveries.spawn(async move {
-                    this.deliver(&run).await;
-                    this.state.lock().unwrap().inflight.remove(&run.id);
-                });
+                let upkeep = self.is_upkeep(&run);
+                queue.push((run, upkeep));
             }
+        }
+        queue.sort_by_key(|(_, upkeep)| *upkeep);
+        let mut capacity = self.capacity();
+        for (run, upkeep) in queue {
+            if let Some((cap, why)) = capacity.refusal(&run.project_id, upkeep) {
+                self.hold(&run, cap, &why);
+                continue;
+            }
+            {
+                let mut s = self.state.lock().unwrap();
+                if !s.inflight.insert(run.id.clone()) {
+                    continue;
+                }
+                s.held.remove(&run.id);
+            }
+            capacity.admit(&run.project_id, upkeep);
+            let this = self.clone();
+            deliveries.spawn(async move {
+                this.deliver(&run).await;
+                this.state.lock().unwrap().inflight.remove(&run.id);
+            });
+        }
+    }
+
+    fn is_upkeep(&self, run: &Run) -> bool {
+        matches!(
+            self.engine.run_request_id(&run.id),
+            Ok(Some(request)) if request.starts_with("upkeep-")
+        )
+    }
+
+    fn capacity(&self) -> Capacity {
+        let limits = self.engine.config.limits.clone();
+        if !limits.is_set() {
+            return Capacity::unlimited();
+        }
+        let load = self.engine.active_load().unwrap_or_else(|e| {
+            tracing::warn!("delivery could not count active runs: {e}");
+            ActiveLoad::default()
+        });
+        let spend = if limits.daily_budget_usd.is_some() {
+            let since = day_start_rfc3339();
+            let spend = self.engine.spend_since(&since).unwrap_or(Spend::Unknown);
+            if spend == Spend::Unknown
+                && !std::mem::replace(&mut self.state.lock().unwrap().budget_warned, true)
+            {
+                tracing::warn!("daily_budget_usd is set but run cost is unknown: not enforced");
+            }
+            spend
+        } else {
+            Spend::Unknown
+        };
+        Capacity {
+            limits,
+            load,
+            spend,
+        }
+    }
+
+    fn hold(&self, run: &Run, cap: Cap, why: &str) {
+        let fresh = self.state.lock().unwrap().held.insert(run.id.clone(), cap) != Some(cap);
+        if fresh {
+            tracing::info!("run {} stays queued: {why}", run.id);
+            self.add_header(&run.id, &format!("[waggledance] queued: {why}"));
         }
     }
 
@@ -568,6 +740,10 @@ impl Delivery {
             .list_queued_paseo_runs(project_id)
             .map_err(|e| tracing::warn!("delivery could not list queued runs: {e}"))
             .unwrap_or_default();
+        let runs: Vec<Run> = runs
+            .into_iter()
+            .filter(|run| self.dependencies_met(run))
+            .collect();
         let s = self.state.lock().unwrap();
         runs.into_iter()
             .filter(|run| {
@@ -577,6 +753,42 @@ impl Delivery {
                     && !s.inflight.contains(&run.id)
             })
             .collect()
+    }
+
+    fn dependencies_met(&self, run: &Run) -> bool {
+        let deps = match self.engine.run_dependencies(&run.id) {
+            Ok(deps) => deps,
+            Err(e) => {
+                tracing::warn!(
+                    "delivery could not read dependencies of run {}: {e}",
+                    run.id
+                );
+                return false;
+            }
+        };
+        match dependency_gate(&deps) {
+            DependencyGate::Ready => true,
+            DependencyGate::Waiting => false,
+            DependencyGate::Blocked(reason) => {
+                match self.engine.update_run_status(
+                    &run.id,
+                    "blocked",
+                    &now_rfc3339(),
+                    None,
+                    None,
+                    "delivery",
+                    Some(&reason),
+                ) {
+                    Ok(StatusWrite::Applied) => {}
+                    Ok(refused) => tracing::warn!(
+                        "delivery could not block run {} on its dependencies: {refused:?}",
+                        run.id
+                    ),
+                    Err(e) => tracing::warn!("delivery could not block run {}: {e}", run.id),
+                }
+                false
+            }
+        }
     }
 
     fn name_of(&self, run: &Run) -> String {
@@ -629,11 +841,17 @@ impl Delivery {
             paseo_settings.thinking = Some(thinking.clone());
         }
         let wd = matches!(self.engine.run_caller(&run.id), Ok(Some(c)) if c == paseo::WD_CALLER);
-        let mode = paseo::leader_mode(config, &paseo_settings);
+        let mode = paseo::leader_mode(config, &paseo_settings, &project.id);
+        if let Err(why) = paseo::check_mode_allowed(&mode, &settings.permissions) {
+            self.end(&name, run, "lost", Some(&why), None, None);
+            return;
+        }
         let handoff = self.engine.run_is_handoff(&run.id).unwrap_or(false);
         let mut note = None;
         let mut olds = Vec::new();
+        let reviewer = continuation::is_reviewer(run.preset_label.as_deref());
         let route = match self.engine.run_follow_up_of(&run.id) {
+            Ok(Some(_)) if reviewer => None,
             Ok(Some(of)) if handoff => {
                 let (line, leaders) = self.handoff_of(run, &of);
                 note = Some(line);
@@ -641,7 +859,7 @@ impl Delivery {
                 None
             }
             Ok(Some(of)) => self.follow_up_of(run, &of),
-            Ok(None) => (wd && runtime.is_empty())
+            Ok(None) => (wd && runtime.is_empty() && !reviewer)
                 .then(|| self.follow_up(run))
                 .flatten()
                 .map(Route::Follow),
@@ -650,7 +868,7 @@ impl Delivery {
                     "delivery could not read run {}'s follow-up link: {e}",
                     run.id
                 );
-                (wd && runtime.is_empty())
+                (wd && runtime.is_empty() && !reviewer)
                     .then(|| self.follow_up(run))
                     .flatten()
                     .map(Route::Follow)
@@ -674,9 +892,11 @@ impl Delivery {
                         return;
                     }
                     (Some(leader), Some(Ok(state))) if !state.archived => {
+                        self.continue_as(run, true);
                         return self.follow_on(&name, run, leader, &mode, timeout, wd).await;
                     }
                     (leader, _) if paseo::is_steer(&run.task) => {
+                        self.continue_as(run, false);
                         let of = follow.of.as_deref().unwrap_or("its family");
                         let why = format!(
                             "steer note for run {of} not delivered: its leader {} is gone, and a \
@@ -687,11 +907,19 @@ impl Delivery {
                     }
                     (leader, _) => {
                         note = follow.of.as_deref().map(|of| gone_note(of, leader));
+                        self.continue_as(run, false);
                         format!("{}\n\n{}", follow.prior, run.task)
                     }
                 }
             }
-            None => run.task.clone(),
+            None => {
+                self.continue_as(run, false);
+                run.task.clone()
+            }
+        };
+        let prompt = match self.carried_criteria(run) {
+            Some(line) => format!("{prompt}\n\n{line}"),
+            None => prompt,
         };
         let prompt = paseo::with_hold_line(&prompt);
         let start = match paseo::resolve_leader(
@@ -731,55 +959,109 @@ impl Delivery {
             tracing::warn!("delivery could not read run {}'s request id: {e}", run.id);
             None
         });
-        let spec = start.spec(&prompt, paseo::leader_env(&run.id, request_id.as_deref()));
-        let started = self.paseo.run_and_wait(&spec, timeout);
-        let retired = std::sync::atomic::AtomicBool::new(false);
-        let found: Mutex<Option<String>> = Mutex::new(None);
-        let finder = async {
-            let id = self.new_leader(&project.id, &run.id).await;
-            *found.lock().unwrap() = Some(id.clone());
-            if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                olds.iter()
-                    .for_each(|old| self.retire(old.clone(), deadline));
+        let env = paseo::filter_env(
+            paseo::leader_env(&run.id, request_id.as_deref()),
+            &settings.permissions,
+        );
+        let policy = &self.engine.config.routing;
+        let routed = policy.is_set() && paseo_settings.provider.as_deref().unwrap_or("").is_empty();
+        let mut start = start;
+        let mut excluded: Vec<String> = Vec::new();
+        let mut fallback: Option<String> = None;
+        if routed {
+            match self.route(policy, &excluded).await {
+                Some((provider, _)) => start.provider = provider,
+                None => {
+                    return self.presend_failed(
+                        &name,
+                        run,
+                        "no provider in the [routing] policy is available",
+                    )
+                }
             }
-            self.check_mode(run, &id, &mode).await;
-        };
-        tokio::pin!(started, finder);
-        let mut checked = false;
-        let result = loop {
-            tokio::select! {
-                result = &mut started => break result,
-                () = &mut finder, if !checked => checked = true,
-            }
-        };
-        let (agent, outcome) = match result {
-            Ok((id, end)) => {
-                if !checked {
-                    if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        olds.iter()
-                            .for_each(|old| self.retire(old.clone(), deadline));
+        }
+        let (agent, outcome) = loop {
+            self.record_route(run, &start.provider, fallback.as_deref());
+            let spec = start.spec(&prompt, env.clone());
+            let started = self.paseo.run_and_wait(&spec, timeout);
+            let retired = std::sync::atomic::AtomicBool::new(false);
+            let found: Mutex<Option<String>> = Mutex::new(None);
+            let finder = async {
+                let id = self.new_leader(&project.id, &run.id).await;
+                *found.lock().unwrap() = Some(id.clone());
+                if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    olds.iter()
+                        .for_each(|old| self.retire(old.clone(), deadline));
+                }
+                self.check_mode(run, &id, &mode).await;
+            };
+            tokio::pin!(started, finder);
+            let mut checked = false;
+            let result = loop {
+                tokio::select! {
+                    result = &mut started => break result,
+                    () = &mut finder, if !checked => checked = true,
+                }
+            };
+            match result {
+                Ok((id, end)) => {
+                    if !checked {
+                        if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            olds.iter()
+                                .for_each(|old| self.retire(old.clone(), deadline));
+                        }
+                        self.check_mode(run, &id, &mode).await;
                     }
-                    self.check_mode(run, &id, &mode).await;
+                    self.sent(run, &id, wd, &sent_at);
+                    break (Some(id), Ok(end));
                 }
-                self.sent(run, &id, wd, &sent_at);
-                (Some(id), Ok(end))
-            }
-            Err(e @ (PaseoError::Spawn { .. } | PaseoError::PromptFile(_))) => (None, Err(e)),
-            Err(e) => {
-                let found = found.lock().unwrap().clone();
-                let id = match found {
-                    Some(id) => Some(id),
-                    None => self
-                        .paseo
-                        .run_leaders(&project.id, &run.id)
-                        .await
-                        .ok()
-                        .and_then(|ids| ids.into_iter().next()),
-                };
-                if let Some(id) = &id {
-                    self.sent(run, id, wd, &sent_at);
+                Err(e) => {
+                    let id = if matches!(e, PaseoError::PromptFile(_) | PaseoError::Spawn { .. }) {
+                        None
+                    } else {
+                        let found = found.lock().unwrap().clone();
+                        match found {
+                            Some(id) => Some(id),
+                            None => self
+                                .paseo
+                                .run_leaders(&project.id, &run.id)
+                                .await
+                                .ok()
+                                .and_then(|ids| ids.into_iter().next()),
+                        }
+                    };
+                    if id.is_none() && routed && provider_fault(&e) {
+                        let failed = start.provider.clone();
+                        excluded.push(failed.clone());
+                        match self.route(policy, &excluded).await {
+                            Some((next, why)) => {
+                                let step = format!(
+                                    "{failed} failed to start the leader: {e}; fell back to {next} ({why})"
+                                );
+                                fallback = Some(match fallback.take() {
+                                    Some(earlier) => format!("{earlier}; {step}"),
+                                    None => step,
+                                });
+                                start.provider = next;
+                                continue;
+                            }
+                            None => {
+                                let end = format!(
+                                    "{failed} failed to start the leader: {e}; no provider left in the policy"
+                                );
+                                fallback = Some(match fallback.take() {
+                                    Some(earlier) => format!("{earlier}; {end}"),
+                                    None => end,
+                                });
+                                self.record_route(run, &failed, fallback.as_deref());
+                            }
+                        }
+                    }
+                    if let Some(id) = &id {
+                        self.sent(run, id, wd, &sent_at);
+                    }
+                    break (id, Err(e));
                 }
-                (id, Err(e))
             }
         };
         let run = Run {
@@ -1034,6 +1316,27 @@ impl Delivery {
         }
     }
 
+    async fn route(&self, policy: &RoutingConfig, excluded: &[String]) -> Option<(String, String)> {
+        let available = match self.paseo.providers().await {
+            Ok(listed) => listed,
+            Err(e) => {
+                tracing::warn!("delivery could not list Paseo providers for routing: {e}");
+                policy
+                    .providers
+                    .iter()
+                    .map(|p| p.provider.clone())
+                    .collect()
+            }
+        };
+        routing::pick(&policy.providers, &available, excluded)
+    }
+
+    fn record_route(&self, run: &Run, provider: &str, fallback: Option<&str>) {
+        if let Err(e) = self.engine.set_run_route(&run.id, provider, fallback) {
+            tracing::warn!("delivery could not record run {}'s provider: {e}", run.id);
+        }
+    }
+
     async fn check_mode(&self, run: &Run, id: &str, mode: &str) {
         let check = paseo::ensure_mode(
             self.paseo.as_ref(),
@@ -1043,6 +1346,20 @@ impl Delivery {
             self.mode_poll,
         )
         .await;
+        let effective = match &check {
+            ModeCheck::Matched | ModeCheck::Repaired => Some(mode.to_string()),
+            ModeCheck::Mismatch { runtime } => runtime.clone(),
+            ModeCheck::Skipped => None,
+        };
+        if let Err(e) = self
+            .engine
+            .set_run_modes(&run.id, mode, effective.as_deref())
+        {
+            tracing::warn!(
+                "delivery could not record run {}'s leader mode: {e}",
+                run.id
+            );
+        }
         let ModeCheck::Mismatch { runtime } = check else {
             return;
         };
@@ -1674,6 +1991,130 @@ mod tests {
             .unwrap_or_else(|| panic!("{call:?} never called"))
     }
 
+    fn write_settings(r: &Rig, project: &str, text: &str) {
+        let root = r.engine.get_project(project).unwrap().unwrap().root_path;
+        std::fs::write(root.join(".waggledance.toml"), text).unwrap();
+    }
+
+    fn started_spec(r: &Rig) -> Option<paseo::RunSpec> {
+        r.fake.calls().into_iter().find_map(|c| match c {
+            Call::Run(spec) => Some(spec),
+            _ => None,
+        })
+    }
+
+    fn pilot_config() -> Config {
+        let mut config = Config::default();
+        config.paseo.safe_mode_pilot = vec!["proj-1".into()];
+        config
+    }
+
+    #[tokio::test]
+    async fn a_pilot_project_starts_in_safe_mode_and_records_requested_and_effective() {
+        let r = rig_with(pilot_config());
+        root_workspace(&r);
+        r.fake.script_modes("agent-1", &[Some("default")], false);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(started_spec(&r).unwrap().mode, "default");
+        assert_eq!(
+            r.engine.run_modes("run-1").unwrap(),
+            (Some("default".into()), Some("default".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pilot_run_records_the_safe_mode_asked_and_the_mode_paseo_reports_apart() {
+        let mut config = pilot_config();
+        config.paseo.safe_mode = "acceptEdits".into();
+        let r = rig_with(config);
+        root_workspace(&r);
+        r.fake
+            .script_modes("agent-1", &[Some("bypassPermissions")], true);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(started_spec(&r).unwrap().mode, "acceptEdits");
+        assert_eq!(
+            r.engine.run_modes("run-1").unwrap(),
+            (Some("acceptEdits".into()), Some("bypassPermissions".into()))
+        );
+        let resp = crate::mcp::call_tool_on(
+            &r.engine,
+            "waggledance_runs",
+            serde_json::json!({ "run_id": "run-1" }),
+        );
+        let row = &resp["result"]["structuredContent"]["runs"][0];
+        assert_eq!(row["mode_requested"], "acceptEdits", "{resp}");
+        assert_eq!(row["mode_effective"], "bypassPermissions", "{resp}");
+    }
+
+    #[tokio::test]
+    async fn a_non_pilot_project_keeps_bypass_while_a_pilot_exists() {
+        let r = rig_with(pilot_config());
+        let root = r.engine.get_project("proj-2").unwrap().unwrap().root_path;
+        r.fake.add_workspace("wks", "local", &root);
+        r.fake
+            .script_modes("agent-1", &[Some("bypassPermissions")], false);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-2", "run-2", "build it", None);
+        r.tick().await;
+        assert_eq!(started_spec(&r).unwrap().mode, "bypassPermissions");
+        assert_eq!(
+            r.engine.run_modes("run-2").unwrap(),
+            (
+                Some("bypassPermissions".into()),
+                Some("bypassPermissions".into())
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_leader_that_stays_in_another_mode_records_what_paseo_reports() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.script_modes("agent-1", &[Some("default")], true);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(
+            r.engine.run_modes("run-1").unwrap(),
+            (Some("bypassPermissions".into()), Some("default".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn env_allow_filters_the_env_the_leader_is_started_with() {
+        let r = rig();
+        root_workspace(&r);
+        write_settings(
+            &r,
+            "proj-1",
+            "[permissions]\nenv_allow = [\"WAGGLEDANCE_RUN_ID\"]\n",
+        );
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(started_spec(&r).unwrap().env, ["WAGGLEDANCE_RUN_ID=run-1"]);
+    }
+
+    #[tokio::test]
+    async fn a_mode_outside_allowed_modes_never_starts_a_leader() {
+        let r = rig();
+        root_workspace(&r);
+        write_settings(
+            &r,
+            "proj-1",
+            "[permissions]\nallowed_modes = [\"default\"]\n",
+        );
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert!(started_spec(&r).is_none());
+        assert_eq!(r.status("run-1"), "lost");
+        assert!(r.transcript("run-1").contains("allowed_modes [default]"));
+    }
+
     #[tokio::test]
     async fn a_new_leader_still_in_the_wrong_mode_is_named_in_the_reply_and_the_run_ends_done() {
         let r = rig();
@@ -2034,6 +2475,398 @@ mod tests {
         assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
     }
 
+    fn routed(providers: &[(&str, f64)]) -> Config {
+        let mut config = Config::default();
+        config.routing.providers = providers
+            .iter()
+            .map(|(p, score)| waggledance_core::config::RouteProvider {
+                provider: (*p).into(),
+                score: *score,
+                ..Default::default()
+            })
+            .collect();
+        config
+    }
+
+    fn run_providers(r: &Rig) -> Vec<String> {
+        r.fake
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Run(spec) => Some(spec.provider),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_failing_first_provider_falls_back_to_the_next_in_policy_and_records_why() {
+        let r = rig_with(routed(&[("codex", 1.0), ("claude", 1.0)]));
+        root_workspace(&r);
+        r.fake
+            .state
+            .lock()
+            .unwrap()
+            .failing_providers
+            .insert("codex".into());
+        r.queue("proj-1", "run-1", "one", None);
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["codex", "claude"]);
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("claude"));
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains("codex failed") && reason.contains("fell back to claude"),
+            "{reason}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_never_leaves_the_policy_and_tries_each_provider_once() {
+        let r = rig_with(routed(&[("codex", 1.0)]));
+        root_workspace(&r);
+        r.fake
+            .state
+            .lock()
+            .unwrap()
+            .failing_providers
+            .insert("codex".into());
+        r.queue("proj-1", "run-1", "one", None);
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["codex"]);
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("codex"));
+        assert!(reason.unwrap().contains("no provider left in the policy"));
+    }
+
+    #[tokio::test]
+    async fn without_a_routing_section_the_provider_is_unchanged_and_no_fallback_is_recorded() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "one", None);
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["claude"]);
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("claude"));
+        assert_eq!(reason, None);
+    }
+
+    fn record_verdict(r: &Rig, run: &str, verdict: &str) {
+        r.engine
+            .insert_run_result(&waggledance_core::domain::RunResultRow {
+                run_id: Some(run.into()),
+                request_id: Some(run.into()),
+                project_id: "proj-1".into(),
+                schema: Some("bee.result/v1".into()),
+                digest: format!("d-{run}-{verdict}"),
+                raw: "{}".into(),
+                verification: verdict.into(),
+                reasons: "[]".into(),
+                bee_claim: None,
+                received_at: "2026-12-18T00:00:00Z".into(),
+                late: false,
+            })
+            .unwrap();
+    }
+
+    fn queue_after(r: &Rig, id: &str, deps: &[&str]) {
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "dependent".into(),
+            baseline: "2026-10-14T14:00:00Z".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-10-14T14:00:01Z".into(),
+            updated_at: "2026-10-14T14:00:01Z".into(),
+        };
+        let deps: Vec<String> = deps.iter().map(|d| d.to_string()).collect();
+        r.engine
+            .insert_leader_run_after(
+                &run,
+                None,
+                None,
+                None,
+                false,
+                &waggledance_core::domain::LeaderRuntime::default(),
+                &deps,
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dependent_run_is_never_sent_until_its_dependency_is_verified() {
+        let r = rig();
+        r.queue("proj-1", "run-dep", "first", None);
+        r.engine.claim_queued_run("run-dep").unwrap();
+        r.engine
+            .update_run_status(
+                "run-dep",
+                "done",
+                "2026-12-18T00:00:00Z",
+                None,
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        queue_after(&r, "run-next", &["run-dep"]);
+        r.tick().await;
+        assert_eq!(r.status("run-next"), "queued");
+        assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+        record_verdict(&r, "run-dep", "unverified");
+        r.tick().await;
+        assert_eq!(r.status("run-next"), "queued");
+        assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+        record_verdict(&r, "run-dep", "verified");
+        r.tick().await;
+        assert_ne!(r.status("run-next"), "queued");
+        assert!(r.fake.calls().iter().any(|c| matches!(c, Call::Run(_))));
+    }
+
+    #[tokio::test]
+    async fn a_dependency_that_ends_badly_blocks_the_dependent_and_names_it() {
+        for (end, verdict) in [
+            ("lost", None),
+            ("dismissed", None),
+            ("timeout", None),
+            ("done", Some("rejected")),
+        ] {
+            let r = rig();
+            r.queue("proj-1", "run-dep", "first", None);
+            r.engine.claim_queued_run("run-dep").unwrap();
+            r.engine
+                .update_run_status(
+                    "run-dep",
+                    end,
+                    "2026-12-18T00:00:00Z",
+                    None,
+                    None,
+                    "test",
+                    None,
+                )
+                .unwrap();
+            if let Some(v) = verdict {
+                record_verdict(&r, "run-dep", v);
+            }
+            queue_after(&r, "run-next", &["run-dep"]);
+            r.tick().await;
+            assert_eq!(r.status("run-next"), "blocked", "{end} {verdict:?}");
+            assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+            let transitions = r.engine.run_transitions("run-next").unwrap();
+            let reason = transitions.last().and_then(|t| t.reason.clone()).unwrap();
+            assert!(reason.contains("run-dep"), "{reason}");
+        }
+    }
+
+    fn dispatch_after(
+        r: &Rig,
+        id: &str,
+        request: &str,
+        task: &str,
+        deps: &[&str],
+    ) -> Result<String, String> {
+        let wanted: Vec<String> = deps.iter().map(|d| d.to_string()).collect();
+        let resolved = r
+            .engine
+            .resolve_dependencies("proj-1", Some(request), &wanted)?;
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: task.into(),
+            baseline: "2026-10-14T14:00:00Z".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-10-14T14:00:01Z".into(),
+            updated_at: "2026-10-14T14:00:01Z".into(),
+        };
+        r.engine
+            .insert_leader_run_after(
+                &run,
+                Some(request),
+                None,
+                None,
+                false,
+                &waggledance_core::domain::LeaderRuntime::default(),
+                &resolved,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    fn end_run(r: &Rig, id: &str, status: &str) {
+        r.engine
+            .update_run_status(id, status, "2026-12-18T00:00:00Z", None, None, "test", None)
+            .unwrap();
+    }
+
+    fn ever_started(r: &Rig, task: &str) -> bool {
+        r.started_tasks().iter().any(|t| t.contains(task))
+    }
+
+    fn proj_runs(r: &Rig) -> usize {
+        r.engine.list_runs("proj-1", 1000).unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_chain_holds_b_queued_while_a_runs_and_releases_b_once_a_is_verified() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        dispatch_after(&r, "run-b", "req-b", "task-of-b", &["req-a"]).unwrap();
+        r.tick().await;
+        assert!(ever_started(&r, "task-of-a"));
+        assert!(!ever_started(&r, "task-of-b"));
+        assert_eq!(r.status("run-b"), "queued");
+        end_run(&r, "run-a", "done");
+        r.tick().await;
+        assert_eq!(r.status("run-b"), "queued");
+        assert!(!ever_started(&r, "task-of-b"));
+        record_verdict(&r, "run-a", "verified");
+        r.tick().await;
+        assert!(ever_started(&r, "task-of-b"));
+        assert_ne!(r.status("run-b"), "queued");
+        r.tick().await;
+        assert_eq!(
+            r.started_tasks()
+                .iter()
+                .filter(|t| t.contains("task-of-b"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dependency_rejected_while_b_waits_blocks_b_with_a_reason_naming_a() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        dispatch_after(&r, "run-b", "req-b", "task-of-b", &["run-a"]).unwrap();
+        r.tick().await;
+        assert_eq!(r.status("run-b"), "queued");
+        end_run(&r, "run-a", "done");
+        record_verdict(&r, "run-a", "rejected");
+        r.tick().await;
+        assert_eq!(r.status("run-b"), "blocked");
+        let last = r.engine.run_transitions("run-b").unwrap().pop().unwrap();
+        assert_eq!(last.to_status, "blocked");
+        assert!(last.applied);
+        assert_eq!(last.actor, "delivery");
+        let reason = last.reason.unwrap();
+        assert!(
+            reason.contains("run-a") && reason.contains("rejected"),
+            "{reason}"
+        );
+        r.tick().await;
+        assert!(!ever_started(&r, "task-of-b"));
+        assert_eq!(r.status("run-b"), "blocked");
+    }
+
+    #[tokio::test]
+    async fn one_unverified_dependency_of_two_still_holds_the_run() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        dispatch_after(&r, "run-c", "req-c", "task-of-c", &[]).unwrap();
+        dispatch_after(&r, "run-b", "req-b", "task-of-b", &["req-a", "run-c"]).unwrap();
+        r.tick().await;
+        end_run(&r, "run-a", "done");
+        end_run(&r, "run-c", "done");
+        record_verdict(&r, "run-a", "verified");
+        record_verdict(&r, "run-c", "unverified");
+        r.tick().await;
+        assert_eq!(r.status("run-b"), "queued");
+        assert!(!ever_started(&r, "task-of-b"));
+        record_verdict(&r, "run-c", "verified");
+        r.tick().await;
+        assert!(ever_started(&r, "task-of-b"));
+    }
+
+    #[tokio::test]
+    async fn a_self_dependency_is_refused_and_writes_no_run() {
+        let r = rig();
+        let before = proj_runs(&r);
+        let refusal =
+            dispatch_after(&r, "run-self", "req-self", "task-self", &["req-self"]).unwrap_err();
+        assert!(refusal.contains("cycle"), "{refusal}");
+        assert_eq!(proj_runs(&r), before);
+        assert!(r.engine.get_run("run-self").unwrap().is_none());
+        assert!(r.engine.run_dependencies("run-self").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn closing_an_a_b_a_cycle_by_replay_writes_no_edge_and_a_still_runs() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        dispatch_after(&r, "run-b", "req-b", "task-of-b", &["req-a"]).unwrap();
+        let before = proj_runs(&r);
+        let again = dispatch_after(&r, "run-a2", "req-a", "task-of-a", &["req-b"]).unwrap();
+        assert_eq!(again, "run-a");
+        assert_eq!(proj_runs(&r), before);
+        assert!(r.engine.run_dependencies("run-a").unwrap().is_empty());
+        assert!(r.engine.run_dependencies("run-a2").unwrap().is_empty());
+        r.tick().await;
+        assert!(ever_started(&r, "task-of-a"));
+        assert!(!ever_started(&r, "task-of-b"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_foreign_dependency_is_refused_and_writes_no_run() {
+        let r = rig();
+        r.queue("proj-2", "run-foreign", "elsewhere", None);
+        let before = proj_runs(&r);
+        for dep in ["no-such-run", "run-foreign"] {
+            let refusal = dispatch_after(&r, "run-b", "req-b", "task-of-b", &[dep]).unwrap_err();
+            assert!(refusal.contains(dep), "{refusal}");
+        }
+        assert_eq!(proj_runs(&r), before);
+        assert!(r.engine.get_run("run-b").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_same_request_id_dispatched_twice_is_one_run_sent_once() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        let first = dispatch_after(&r, "run-b", "req-b", "task-of-b", &["run-a"]).unwrap();
+        let second = dispatch_after(&r, "run-b2", "req-b", "task-of-b", &[]).unwrap();
+        assert_eq!(first, "run-b");
+        assert_eq!(second, "run-b");
+        assert!(r.engine.get_run("run-b2").unwrap().is_none());
+        assert_eq!(r.engine.run_dependencies("run-b").unwrap().len(), 1);
+        r.tick().await;
+        assert!(!ever_started(&r, "task-of-b"));
+        end_run(&r, "run-a", "done");
+        record_verdict(&r, "run-a", "verified");
+        r.tick().await;
+        r.tick().await;
+        assert_eq!(
+            r.started_tasks()
+                .iter()
+                .filter(|t| t.contains("task-of-b"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn record_only_a_rejected_verdict_never_holds_or_blocks_a_run_without_dependencies() {
+        let r = rig();
+        dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
+        r.tick().await;
+        end_run(&r, "run-a", "done");
+        let transitions = r.engine.run_transitions("run-a").unwrap().len();
+        record_verdict(&r, "run-a", "rejected");
+        assert_eq!(r.status("run-a"), "done");
+        assert_eq!(
+            r.engine.run_transitions("run-a").unwrap().len(),
+            transitions
+        );
+        dispatch_after(&r, "run-free", "req-free", "task-free", &[]).unwrap();
+        r.tick().await;
+        assert!(ever_started(&r, "task-free"));
+        assert_ne!(r.status("run-free"), "blocked");
+    }
+
     #[tokio::test]
     async fn delivery_waits_out_the_backoff_before_a_retry() {
         let mut r = rig();
@@ -2349,6 +3182,251 @@ mod tests {
         assert_eq!(r.status("run-2"), "done");
         assert_eq!(leader_of(&r, "run-2"), leader);
         assert!(!r.fake.archived(&leader));
+    }
+
+    fn labelled_follow(r: &Rig, id: &str, of: &str, text: &str, label: &str) {
+        let at = "2026-10-14T14:00:05Z";
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: Some(label.into()),
+            task: text.into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_follow_up_run(&run, None, Some("caller-1"), Some(of), false)
+            .unwrap();
+    }
+
+    fn criteria(ids: &[&str]) -> waggledance_core::domain::RunExpectation {
+        waggledance_core::domain::RunExpectation {
+            expected_revision: None,
+            criteria: Some(ids.iter().map(|c| c.to_string()).collect()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_leader_follow_up_records_resume_and_an_archived_one_records_recover() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "idle");
+        queue_follow(&r, "run-2", "run-1", "add a test", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        let (kind, reason) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "resume");
+        assert!(reason.contains("run-1"), "{reason}");
+        r.fake.archive(&leader).await.unwrap();
+        queue_follow(&r, "run-3", "run-2", "more", "2026-10-14T14:00:10Z");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-3").unwrap().unwrap();
+        assert_eq!(kind, "recover");
+        assert!(r.engine.run_continuation("run-1").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_follow_up_of_a_live_leader_gets_a_fresh_session() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "idle");
+        labelled_follow(&r, "run-2", "run-1", "review it", "reviewer");
+        r.tick().await;
+        assert!(
+            send_waits(&r).is_empty(),
+            "a reviewer never joins a live session"
+        );
+        assert_eq!(r.started_tasks().len(), 2);
+        assert_ne!(leader_of(&r, "run-2"), leader);
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "fresh");
+    }
+
+    #[tokio::test]
+    async fn criteria_survive_a_recover_and_a_handoff_continuation() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.engine
+            .set_run_expectation("run-1", &criteria(&["C1", "C2"]))
+            .unwrap();
+        r.tick().await;
+        let old = leader_of(&r, "run-1");
+        r.fake.archive(&old).await.unwrap();
+        queue_follow(&r, "run-2", "run-1", "again", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        let kept = r.engine.run_expectation("run-2").unwrap();
+        assert_eq!(kept.criteria, criteria(&["C1", "C2"]).criteria);
+        let started = r.started_tasks();
+        assert!(
+            started
+                .last()
+                .unwrap()
+                .contains("criteria to report on: C1, C2"),
+            "{started:?}"
+        );
+
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.engine
+            .set_run_expectation("run-1", &criteria(&["C1", "C2"]))
+            .unwrap();
+        r.tick().await;
+        let run = Run {
+            id: "run-2".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "take over".into(),
+            baseline: "2026-10-14T14:00:05Z".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-10-14T14:00:05Z".into(),
+            updated_at: "2026-10-14T14:00:05Z".into(),
+        };
+        r.engine
+            .insert_follow_up_run(&run, None, Some("caller-1"), Some("run-1"), true)
+            .unwrap();
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "handoff");
+        assert_eq!(
+            r.engine.run_expectation("run-2").unwrap().criteria,
+            criteria(&["C1", "C2"]).criteria
+        );
+        assert!(r.started_tasks().last().unwrap().contains("C1, C2"));
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_run_whose_leader_lives_resumes_in_that_leader() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.add_leader("agent-7", "idle", false);
+        let at = "2026-10-14T14:00:00Z";
+        let interrupted = Run {
+            id: "run-1".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:agent-7".into(),
+            preset_label: None,
+            task: "build it".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "timeout".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&interrupted, None, None, Some("caller-1"))
+            .unwrap();
+        let leader = leader_of(&r, "run-1");
+        queue_follow(&r, "run-2", "run-1", "go on", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "resume");
+        assert!(r.started_tasks().is_empty(), "no new leader");
+        assert_eq!(send_waits(&r), vec![(leader.clone(), "go on".to_string())]);
+        assert_eq!(leader_of(&r, "run-2"), leader);
+    }
+
+    #[tokio::test]
+    async fn a_steer_to_a_leader_mid_task_waits_and_lands_as_a_steer() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "running");
+        let note = paseo::steer_task("new leader run-9 works nearby");
+        queue_follow(&r, "run-2", "run-1", &note, "2026-10-14T14:00:05Z");
+        r.tick().await;
+        assert_eq!(r.status("run-2"), "queued");
+        r.fake.set_status(&leader, "idle");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "steer");
+        assert_eq!(r.started_tasks().len(), 1, "a steer never opens a leader");
+        assert_eq!(leader_of(&r, "run-2"), leader);
+    }
+
+    #[tokio::test]
+    async fn a_dead_session_with_unfinished_criteria_recovers_with_the_same_criteria() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.engine
+            .set_run_expectation("run-1", &criteria(&["AC-1", "AC-2", "AC-3"]))
+            .unwrap();
+        r.tick().await;
+        let old = leader_of(&r, "run-1");
+        r.fake.archive(&old).await.unwrap();
+        queue_follow(&r, "run-2", "run-1", "finish it", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert!(kind == "recover" || kind == "handoff", "{kind}");
+        assert_eq!(
+            r.engine.run_expectation("run-2").unwrap().criteria,
+            criteria(&["AC-1", "AC-2", "AC-3"]).criteria
+        );
+        let sent = r.started_tasks().last().unwrap().clone();
+        for id in ["AC-1", "AC-2", "AC-3"] {
+            assert!(sent.contains(id), "{id} missing from {sent}");
+        }
+        assert_ne!(leader_of(&r, "run-2"), old);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_reviewer_session_carries_every_criterion_of_the_original_request() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        let ids = ["AC-1", "AC-2", "AC-3", "AC-4"];
+        r.engine
+            .set_run_expectation("run-1", &criteria(&ids))
+            .unwrap();
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "idle");
+        labelled_follow(&r, "run-2", "run-1", "review it", "reviewer");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "fresh");
+        assert_ne!(leader_of(&r, "run-2"), leader);
+        assert_eq!(
+            r.engine.run_expectation("run-2").unwrap().criteria,
+            criteria(&ids).criteria
+        );
+        let sent = r.started_tasks().last().unwrap().clone();
+        for id in ids {
+            assert!(sent.contains(id), "{id} missing from {sent}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_run_sends_every_criterion_of_its_own_request() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        let ids = ["AC-1", "AC-2", "AC-3"];
+        r.engine
+            .set_run_expectation("run-1", &criteria(&ids))
+            .unwrap();
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-1").unwrap().unwrap();
+        assert_eq!(kind, "fresh");
+        let sent = r.started_tasks().last().unwrap().clone();
+        for id in ids {
+            assert!(sent.contains(id), "{id} missing from {sent}");
+        }
     }
 
     #[tokio::test]
@@ -3834,5 +4912,245 @@ mod tests {
             wd_mail += 1;
         }
         assert_eq!(wd_mail, 2);
+    }
+
+    fn limited(limits: LimitsConfig) -> Config {
+        Config {
+            limits,
+            ..Config::default()
+        }
+    }
+
+    fn occupy(r: &Rig, project: &str, id: &str, request: &str) {
+        let run = Run {
+            id: id.into(),
+            project_id: project.into(),
+            pane_id: "paseo:busy".into(),
+            preset_label: None,
+            task: format!("occupied {id}"),
+            baseline: String::new(),
+            marker: String::new(),
+            status: "working".into(),
+            created_at: "2026-10-14T13:00:00Z".into(),
+            updated_at: "2026-10-14T13:00:00Z".into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, Some(request), None)
+            .unwrap();
+    }
+
+    fn queue_upkeep(r: &Rig, project: &str, id: &str, request: &str) {
+        r.queue(project, id, &format!("task {id}"), None);
+        r.engine.set_run_request(id, request).unwrap();
+    }
+
+    fn settled_rig(config: Config) -> Rig {
+        let r = rig_with(config);
+        r.delivery.state.lock().unwrap().recovered = true;
+        r
+    }
+
+    #[tokio::test]
+    async fn over_the_upkeep_cap_upkeep_queues_and_owner_work_still_starts() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_upkeep: Some(1),
+            ..LimitsConfig::default()
+        }));
+        occupy(&r, "proj-1", "run-busy", "upkeep-proj-1-a-1");
+        queue_upkeep(&r, "proj-1", "run-up", "upkeep-proj-1-b-1");
+        r.queue("proj-1", "run-owner", "owner task", Some("lead"));
+        r.tick().await;
+        assert_eq!(r.status("run-up"), "queued");
+        assert_ne!(r.status("run-owner"), "queued");
+        let header = r
+            .delivery
+            .state
+            .lock()
+            .unwrap()
+            .headers
+            .get("run-up")
+            .cloned();
+        assert!(header.unwrap().contains("max_active_upkeep"));
+    }
+
+    #[tokio::test]
+    async fn the_global_cap_holds_owner_work_and_owner_goes_before_upkeep() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_global: Some(1),
+            ..LimitsConfig::default()
+        }));
+        queue_upkeep(&r, "proj-1", "run-up", "upkeep-proj-1-b-1");
+        r.queue_at(
+            "proj-2",
+            "run-owner",
+            "owner task",
+            None,
+            "2026-10-14T14:05:00Z",
+        );
+        r.tick().await;
+        assert_ne!(r.status("run-owner"), "queued");
+        assert_eq!(r.status("run-up"), "queued");
+        occupy(&r, "proj-2", "run-busy", "plain");
+        r.queue("proj-2", "run-owner-2", "owner two", None);
+        r.tick().await;
+        assert_eq!(r.status("run-owner-2"), "queued");
+    }
+
+    #[tokio::test]
+    async fn the_project_cap_holds_one_project_without_stalling_another() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_per_project: Some(1),
+            ..LimitsConfig::default()
+        }));
+        occupy(&r, "proj-1", "run-busy", "plain");
+        r.queue("proj-1", "run-a", "a", None);
+        r.queue("proj-2", "run-b", "b", None);
+        r.tick().await;
+        assert_eq!(r.status("run-a"), "queued");
+        assert_ne!(r.status("run-b"), "queued");
+    }
+
+    #[tokio::test]
+    async fn without_a_limits_section_everything_is_sent() {
+        let r = settled_rig(Config::default());
+        for n in 0..4 {
+            queue_upkeep(
+                &r,
+                "proj-1",
+                &format!("run-{n}"),
+                &format!("upkeep-proj-1-k{n}-1"),
+            );
+        }
+        r.tick().await;
+        for n in 0..4 {
+            assert_ne!(r.status(&format!("run-{n}")), "queued");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_budget_with_unknown_cost_blocks_nothing() {
+        let r = settled_rig(limited(LimitsConfig {
+            daily_budget_usd: Some(0.01),
+            ..LimitsConfig::default()
+        }));
+        queue_upkeep(&r, "proj-1", "run-up", "upkeep-proj-1-b-1");
+        r.tick().await;
+        assert_ne!(r.status("run-up"), "queued");
+        assert!(r.delivery.state.lock().unwrap().budget_warned);
+        let view = crate::upkeep::status(&r.engine).unwrap().limits;
+        assert!(view.warning.unwrap().contains("unknown"));
+    }
+
+    fn held_header(r: &Rig, id: &str) -> String {
+        r.delivery
+            .state
+            .lock()
+            .unwrap()
+            .headers
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn still_queued(r: &Rig, ids: &[String]) -> usize {
+        ids.iter().filter(|id| r.status(id) == "queued").count()
+    }
+
+    #[tokio::test]
+    async fn ten_upkeep_runs_under_an_upkeep_cap_of_two_leave_eight_queued_and_owner_work_sends() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_upkeep: Some(2),
+            ..LimitsConfig::default()
+        }));
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(400);
+        let upkeep: Vec<String> = (0..10).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-k{n}-1"));
+        }
+        let mut running = JoinSet::new();
+        r.delivery.tick(&mut running).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(still_queued(&r, &upkeep), 8);
+        assert_eq!(r.engine.active_load().unwrap().upkeep, 2);
+        r.queue("proj-1", "run-owner", "owner goal", Some("lead"));
+        r.delivery.tick(&mut running).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_ne!(r.status("run-owner"), "queued");
+        assert_eq!(still_queued(&r, &upkeep), 8);
+        for id in upkeep.iter().filter(|id| r.status(id) == "queued") {
+            assert!(held_header(&r, id).contains("max_active_upkeep"), "{id}");
+        }
+        while let Some(done) = running.join_next().await {
+            done.unwrap();
+        }
+        assert!(r.started_tasks().contains(&"owner goal".to_string()));
+        assert_eq!(r.started_tasks().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_full_project_holds_its_queue_while_another_project_keeps_sending() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_per_project: Some(2),
+            ..LimitsConfig::default()
+        }));
+        occupy(&r, "proj-1", "run-busy-a", "plain-a");
+        occupy(&r, "proj-1", "run-busy-b", "plain-b");
+        let first: Vec<String> = (0..3).map(|n| format!("run-p1-{n}")).collect();
+        let second: Vec<String> = (0..3).map(|n| format!("run-p2-{n}")).collect();
+        for id in &first {
+            r.queue("proj-1", id, id, None);
+        }
+        for id in &second {
+            r.queue("proj-2", id, id, None);
+        }
+        r.tick().await;
+        assert_eq!(still_queued(&r, &first), 3);
+        assert_eq!(still_queued(&r, &second), 1);
+        for id in &first {
+            assert!(
+                held_header(&r, id).contains("max_active_per_project"),
+                "{id}"
+            );
+        }
+        r.tick().await;
+        assert_eq!(still_queued(&r, &first), 3);
+        assert_eq!(still_queued(&r, &second), 0);
+    }
+
+    #[tokio::test]
+    async fn a_config_with_no_limits_section_sends_every_queued_run() {
+        let config: Config = toml::from_str("").unwrap();
+        let r = settled_rig(config);
+        occupy(&r, "proj-1", "run-busy", "upkeep-proj-1-z-1");
+        let upkeep: Vec<String> = (0..10).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-k{n}-1"));
+        }
+        r.queue("proj-2", "run-owner", "owner goal", None);
+        r.tick().await;
+        assert_eq!(still_queued(&r, &upkeep), 0);
+        assert_ne!(r.status("run-owner"), "queued");
+        assert_eq!(r.started_tasks().len(), 11);
+        assert!(!r.delivery.state.lock().unwrap().budget_warned);
+    }
+
+    #[tokio::test]
+    async fn a_zero_budget_with_unknown_cost_sends_upkeep_and_warns() {
+        let r = settled_rig(limited(LimitsConfig {
+            daily_budget_usd: Some(0.0),
+            ..LimitsConfig::default()
+        }));
+        let upkeep: Vec<String> = (0..3).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-k{n}-1"));
+        }
+        r.tick().await;
+        assert_eq!(still_queued(&r, &upkeep), 0);
+        assert!(r.delivery.state.lock().unwrap().budget_warned);
+        let view = crate::upkeep::status(&r.engine).unwrap().limits;
+        assert_eq!(view.spent_today_usd, None);
+        let warning = view.warning.unwrap();
+        assert!(warning.contains("daily_budget_usd"), "{warning}");
+        assert!(warning.contains("unknown"), "{warning}");
     }
 }

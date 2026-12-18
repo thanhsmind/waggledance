@@ -32,8 +32,8 @@ fn bee_result_f01_and_f02_verify() {
         &expectation("req-1", Some(SHA_A), &["C1", "C2"]),
     );
     let f02 = verdict("F02-audit-pass-no-ci", &expectation("req-2", None, &["C1"]));
-    assert_eq!(f01, Verdict::Verified);
-    assert_eq!(f02, Verdict::Verified);
+    assert_eq!(f01, Verdict::Verified(vec![]));
+    assert_eq!(f02, Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn bee_result_f09_late_result_still_derives_verified() {
         "F09-late-result",
         &expectation("req-9", Some(SHA_A), &["C1", "C2"]),
     );
-    assert_eq!(got, Verdict::Verified);
+    assert_eq!(got, Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn judge(value: &serde_json::Value, criteria: &[&str]) -> Verdict {
 
 #[test]
 fn bee_result_base_document_verifies() {
-    assert_eq!(judge(&base(), &["C1"]), Verdict::Verified);
+    assert_eq!(judge(&base(), &["C1"]), Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn bee_result_optional_criterion_failing_does_not_reject() {
         .push(serde_json::json!(
             {"criterion_id": "C9", "outcome": "fail", "evidence_ref": {"source": "runner"}}
         ));
-    assert_eq!(judge(&value, &["C1"]), Verdict::Verified);
+    assert_eq!(judge(&value, &["C1"]), Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -184,7 +184,11 @@ fn bee_result_ci_not_required_ignores_ci_block() {
     for conclusion in ["failure", "cancelled", "missing"] {
         let mut value = base();
         value["ci"] = serde_json::json!({"required": false, "conclusion": conclusion});
-        assert_eq!(judge(&value, &["C1"]), Verdict::Verified, "{conclusion}");
+        assert_eq!(
+            judge(&value, &["C1"]),
+            Verdict::Verified(vec![]),
+            "{conclusion}"
+        );
     }
 }
 
@@ -198,6 +202,49 @@ fn bee_result_claimed_verified_but_derived_unverified_records_claim_mismatch() {
             Reason::SelfReported("C1".into()),
             Reason::ClaimMismatch {
                 claimed: Claim::Verified,
+                derived: Claim::Unverified,
+            },
+        ])
+    );
+}
+
+#[test]
+fn bee_result_claimed_unverified_but_derived_verified_records_claim_mismatch() {
+    let mut value = base();
+    value["verification"] = "unverified".into();
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Verified(vec![Reason::ClaimMismatch {
+            claimed: Claim::Unverified,
+            derived: Claim::Verified,
+        }])
+    );
+}
+
+#[test]
+fn bee_result_claimed_rejected_but_derived_verified_records_claim_mismatch() {
+    let mut value = base();
+    value["verification"] = "rejected".into();
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Verified(vec![Reason::ClaimMismatch {
+            claimed: Claim::Rejected,
+            derived: Claim::Verified,
+        }])
+    );
+}
+
+#[test]
+fn bee_result_claimed_rejected_but_derived_unverified_records_claim_mismatch() {
+    let mut value = base();
+    value["verification"] = "rejected".into();
+    value["ci"]["conclusion"] = "missing".into();
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Unverified(vec![
+            Reason::CiNotSuccess,
+            Reason::ClaimMismatch {
+                claimed: Claim::Rejected,
                 derived: Claim::Unverified,
             },
         ])
@@ -222,7 +269,7 @@ fn bee_result_minor_version_with_unknown_fields_still_parses() {
     value["criteria"][0]["new_hint"] = "x".into();
     value["ci"]["attempts"] = 2.into();
     assert!(parse_value(&value.to_string()).is_ok());
-    assert_eq!(judge(&value, &["C1"]), Verdict::Verified);
+    assert_eq!(judge(&value, &["C1"]), Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -247,5 +294,68 @@ fn bee_result_garbage_json_is_a_parse_error() {
             matches!(evaluate_raw(raw, &exp), Err(BeeResultError::Malformed(_))),
             "{raw:?}"
         );
+    }
+}
+
+fn with_derived(derived: Claim) -> serde_json::Value {
+    let mut value = base();
+    match derived {
+        Claim::Unverified => value["ci"]["conclusion"] = "missing".into(),
+        Claim::Rejected => value["ci"]["conclusion"] = "failure".into(),
+        _ => {}
+    }
+    value
+}
+
+fn claim_name(claim: Claim) -> &'static str {
+    match claim {
+        Claim::Verified => "verified",
+        Claim::Unverified => "unverified",
+        Claim::Rejected => "rejected",
+        Claim::Other => "other",
+    }
+}
+
+fn mismatches(verdict: &Verdict) -> Vec<Reason> {
+    verdict
+        .reasons()
+        .iter()
+        .filter(|reason| matches!(reason, Reason::ClaimMismatch { .. }))
+        .cloned()
+        .collect()
+}
+
+const CLAIMS: [Claim; 3] = [Claim::Verified, Claim::Unverified, Claim::Rejected];
+
+#[test]
+fn bee_result_every_claim_and_verdict_pair_records_mismatch_only_when_unequal() {
+    let mut unequal = 0;
+    for derived in CLAIMS {
+        for claimed in CLAIMS {
+            let mut value = with_derived(derived);
+            value["verification"] = claim_name(claimed).into();
+            let verdict = judge(&value, &["C1"]);
+            let pair = format!("claimed {claimed:?}, derived {derived:?}");
+            assert_eq!(verdict.claim(), derived, "{pair}");
+            let expected = if claimed == derived {
+                vec![]
+            } else {
+                unequal += 1;
+                vec![Reason::ClaimMismatch { claimed, derived }]
+            };
+            assert_eq!(mismatches(&verdict), expected, "{pair}");
+        }
+    }
+    assert_eq!(unequal, 6);
+}
+
+#[test]
+fn bee_result_missing_claim_records_no_mismatch() {
+    for derived in CLAIMS {
+        let mut value = with_derived(derived);
+        value.as_object_mut().unwrap().remove("verification");
+        let verdict = judge(&value, &["C1"]);
+        assert_eq!(verdict.claim(), derived, "{derived:?}");
+        assert_eq!(mismatches(&verdict), vec![], "{derived:?}");
     }
 }

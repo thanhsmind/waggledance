@@ -135,6 +135,12 @@ pub enum Command {
         #[arg(long, help = "Caller-chosen id so a retry never sends twice")]
         request_id: Option<String>,
         #[arg(
+            long = "depends-on",
+            requires = "leader",
+            help = "Run id or request id of this project that must be verified before this leader run is sent (repeatable)"
+        )]
+        depends_on: Vec<String>,
+        #[arg(
             long,
             help = "Run id or request id whose leader takes the task as a follow-up"
         )]
@@ -223,6 +229,42 @@ pub enum Command {
         out: OutputArgs,
     },
     #[command(
+        about = "Cross-project goals: `goal create` lists required tasks and artifact kinds, `goal attach` binds a task to its run, `goal artifact` records an artifact for a subject, `goal show` prints the verdict."
+    )]
+    Goal {
+        #[command(subcommand)]
+        action: GoalAction,
+        #[command(flatten)]
+        out: OutputArgs,
+    },
+    #[command(
+        about = "Print a verification report over the last N days, per project and in total: verified, unverified, rejected, lost, timeout, stale, redo, human wait time and cost."
+    )]
+    Report {
+        #[arg(long, default_value_t = 7, help = "Window in days")]
+        days: i64,
+        #[command(flatten)]
+        out: OutputArgs,
+    },
+    #[command(
+        name = "nightly-review",
+        about = "Run the nightly review for one trigger event: aggregate failed runs since the previous review, hand each project with failures a signal through its leader, and print the report. The same event id again prints the stored report and dispatches nothing. Creates no schedule."
+    )]
+    NightlyReview {
+        #[arg(
+            long,
+            help = "Id of the trigger event; one report and one dispatch per project for each id"
+        )]
+        event_id: String,
+        #[arg(
+            long,
+            help = "RFC 3339 start of the window; default the previous review, else 24 hours"
+        )]
+        since: Option<String>,
+        #[command(flatten)]
+        out: OutputArgs,
+    },
+    #[command(
         about = "Pull code work from anphabe: `intake run` makes one pass and prints the report; `intake list` prints ledger rows."
     )]
     Intake {
@@ -293,6 +335,52 @@ pub enum RunsAction {
         apply: bool,
         #[arg(long, help = "Only this project's runs")]
         project: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum GoalAction {
+    #[command(
+        about = "Create a goal; repeating the same id changes nothing and adds missing tasks and kinds."
+    )]
+    Create {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long = "task", help = "Required task as project:task_id, repeatable")]
+        tasks: Vec<String>,
+        #[arg(long = "require-artifact", help = "Required artifact kind, repeatable")]
+        require_artifacts: Vec<String>,
+    },
+    #[command(about = "Bind a goal's task to the run that did it.")]
+    Attach {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long, help = "Run id or request id")]
+        run: String,
+    },
+    #[command(about = "Record an artifact of a kind for a subject such as a meeting id.")]
+    Artifact {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        subject: String,
+        #[arg(long = "ref", help = "Where the artifact lives")]
+        reference: String,
+        #[arg(long, help = "Project that produced the artifact")]
+        project: Option<String>,
+    },
+    #[command(about = "Print a goal's verdict, reasons, tasks and artifacts.")]
+    Show {
+        #[arg(long)]
+        id: String,
     },
 }
 

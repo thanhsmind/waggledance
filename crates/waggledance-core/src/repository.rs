@@ -2,9 +2,10 @@
 //! Behind a `Mutex<Connection>` so it is Send+Sync for the async daemon.
 
 use crate::domain::{
-    DeliveryState, InboxMessage, LeaderHold, LeaderRun, LeaderRuntime, PermissionRequest, Project,
-    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, RunAcceptance, RunExpectation, RunRecord,
-    RunResultRow, TaskOrigin, UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
+    DeliveryState, Goal, GoalArtifact, GoalTask, InboxMessage, LeaderHold, LeaderRun,
+    LeaderRuntime, PermissionRequest, Project, ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run,
+    RunAcceptance, RunDependency, RunExpectation, RunRecord, RunResultRow, TaskOrigin,
+    UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -38,11 +39,42 @@ pub struct RunTransition {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportRun {
+    pub id: String,
+    pub project_id: String,
+    pub status: String,
+    pub updated_at: String,
+    pub last_signal_at: Option<String>,
+    pub attempts: i64,
+    pub follow_up_of: Option<String>,
+    pub verification: Option<String>,
+    pub provider: Option<String>,
+    pub fallback_reason: Option<String>,
+    pub cost: Option<f64>,
+    pub transitions: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NightlyReview {
+    pub event_id: String,
+    pub created_at: String,
+    pub report_json: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requeue {
     Queued,
     Capped,
     NotWorking,
+}
+
+fn nightly_review_row(r: &rusqlite::Row) -> rusqlite::Result<NightlyReview> {
+    Ok(NightlyReview {
+        event_id: r.get(0)?,
+        created_at: r.get(1)?,
+        report_json: r.get(2)?,
+    })
 }
 
 impl SqliteStore {
@@ -204,8 +236,33 @@ impl SqliteStore {
         handoff: bool,
         runtime: &LeaderRuntime,
     ) -> Result<String> {
-        let c = self.conn.lock().unwrap();
-        let inserted = c.execute(
+        self.insert_leader_run_after(
+            r,
+            feature,
+            request_id,
+            caller,
+            follow_up_of,
+            handoff,
+            runtime,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_leader_run_after(
+        &self,
+        r: &Run,
+        feature: Option<&str>,
+        request_id: Option<&str>,
+        caller: Option<&str>,
+        follow_up_of: Option<&str>,
+        handoff: bool,
+        runtime: &LeaderRuntime,
+        depends_on: &[String],
+    ) -> Result<String> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        let inserted = tx.execute(
             "INSERT INTO runs(id,project_id,pane_id,preset_label,task,baseline,marker,status,created_at,updated_at,feature,request_id,caller,follow_up_of,handoff,leader_provider,leader_mode,leader_thinking)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
              ON CONFLICT(project_id,request_id) WHERE request_id IS NOT NULL DO NOTHING",
@@ -231,13 +288,38 @@ impl SqliteStore {
             ],
         )?;
         if inserted == 1 {
+            for dep in depends_on {
+                tx.execute(
+                    "INSERT OR IGNORE INTO run_deps(run_id, depends_on) VALUES(?1,?2)",
+                    params![r.id, dep],
+                )?;
+            }
+            tx.commit()?;
             return Ok(r.id.clone());
         }
-        Ok(c.query_row(
+        Ok(tx.query_row(
             "SELECT id FROM runs WHERE project_id=?1 AND request_id=?2",
             params![r.project_id, request_id],
             |row| row.get(0),
         )?)
+    }
+
+    pub fn run_dependencies(&self, run_id: &str) -> Result<Vec<RunDependency>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT d.depends_on, r.status,
+                    (SELECT verification FROM run_results WHERE run_id=d.depends_on ORDER BY id DESC LIMIT 1)
+             FROM run_deps d LEFT JOIN runs r ON r.id=d.depends_on
+             WHERE d.run_id=?1 ORDER BY d.rowid",
+        )?;
+        let rows = stmt.query_map(params![run_id], |row| {
+            Ok(RunDependency {
+                run_id: row.get(0)?,
+                status: row.get(1)?,
+                verification: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     pub fn run_by_request(&self, project_id: &str, request_id: &str) -> Result<Option<Run>> {
@@ -284,6 +366,73 @@ impl SqliteStore {
             }),
             None => Ok(LeaderRuntime::default()),
         }
+    }
+
+    pub fn set_run_modes(&self, id: &str, requested: &str, effective: Option<&str>) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE runs SET leader_mode_requested=?2, leader_mode_effective=?3 WHERE id=?1",
+            params![id, requested, effective],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_run_route(
+        &self,
+        id: &str,
+        provider: &str,
+        fallback_reason: Option<&str>,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE runs SET provider=?2, fallback_reason=?3 WHERE id=?1",
+            params![id, provider, fallback_reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_route(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare("SELECT provider, fallback_reason FROM runs WHERE id=?1")?;
+        let mut rows = stmt.query(params![id])?;
+        match rows.next()? {
+            Some(r) => Ok((r.get(0)?, r.get(1)?)),
+            None => Ok((None, None)),
+        }
+    }
+
+    pub fn run_modes(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt =
+            c.prepare("SELECT leader_mode_requested, leader_mode_effective FROM runs WHERE id=?1")?;
+        let mut rows = stmt.query(params![id])?;
+        match rows.next()? {
+            Some(r) => Ok((r.get(0)?, r.get(1)?)),
+            None => Ok((None, None)),
+        }
+    }
+
+    pub fn set_run_continuation(&self, id: &str, continuation: &str, reason: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE runs SET continuation=?2, continuation_reason=?3 WHERE id=?1",
+            params![id, continuation, reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_continuation(&self, id: &str) -> Result<Option<(String, String)>> {
+        let c = self.conn.lock().unwrap();
+        let found = c
+            .query_row(
+                "SELECT continuation, continuation_reason FROM runs WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(found.and_then(|(kind, reason)| Some((kind?, reason.unwrap_or_default()))))
     }
 
     pub fn runs_on_pane(&self, pane_id: &str) -> Result<Vec<Run>> {
@@ -564,6 +713,146 @@ impl SqliteStore {
         .optional()?)
     }
 
+    pub fn create_goal(
+        &self,
+        id: &str,
+        title: &str,
+        created_at: &str,
+        tasks: &[(String, String)],
+        required_artifacts: &[String],
+    ) -> Result<()> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO goals(id, title, created_at) VALUES(?1,?2,?3)",
+            params![id, title, created_at],
+        )?;
+        for (project_id, task_id) in tasks {
+            tx.execute(
+                "INSERT OR IGNORE INTO goal_tasks(goal_id, project_id, task_id, required) VALUES(?1,?2,?3,1)",
+                params![id, project_id, task_id],
+            )?;
+        }
+        for kind in required_artifacts {
+            tx.execute(
+                "INSERT OR IGNORE INTO goal_requirements(goal_id, artifact_kind) VALUES(?1,?2)",
+                params![id, kind],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn require_goal(c: &Connection, id: &str) -> Result<()> {
+        let found: i64 =
+            c.query_row("SELECT count(*) FROM goals WHERE id=?1", params![id], |r| {
+                r.get(0)
+            })?;
+        if found == 0 {
+            return Err(crate::error::Error::Other(format!("no such goal: {id}")));
+        }
+        Ok(())
+    }
+
+    pub fn attach_goal_task(
+        &self,
+        goal_id: &str,
+        project_id: &str,
+        task_id: &str,
+        run_id: &str,
+    ) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        Self::require_goal(&c, goal_id)?;
+        c.execute(
+            "INSERT INTO goal_tasks(goal_id, project_id, task_id, run_id, required) VALUES(?1,?2,?3,?4,1)
+             ON CONFLICT(goal_id, project_id, task_id) DO UPDATE SET run_id=?4",
+            params![goal_id, project_id, task_id, run_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_goal_artifact(&self, goal_id: &str, artifact: &GoalArtifact) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        Self::require_goal(&c, goal_id)?;
+        c.execute(
+            "INSERT INTO goal_artifacts(goal_id, kind, subject, project_id, ref, recorded_at) VALUES(?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(goal_id, kind, subject) DO UPDATE SET project_id=?4, ref=?5",
+            params![
+                goal_id,
+                artifact.kind,
+                artifact.subject,
+                artifact.project_id,
+                artifact.reference,
+                artifact.recorded_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn count_goal_rows(&self, table: &str) -> Result<i64> {
+        let known = ["goals", "goal_tasks", "goal_artifacts", "goal_requirements"];
+        if !known.contains(&table) {
+            return Err(crate::error::Error::Other(format!(
+                "not a goal table: {table}"
+            )));
+        }
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
+    }
+
+    pub fn get_goal(&self, id: &str) -> Result<Option<Goal>> {
+        let c = self.conn.lock().unwrap();
+        let head = c
+            .query_row(
+                "SELECT title, created_at FROM goals WHERE id=?1",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((title, created_at)) = head else {
+            return Ok(None);
+        };
+        let tasks = c
+            .prepare(
+                "SELECT project_id, task_id, run_id, required FROM goal_tasks WHERE goal_id=?1 ORDER BY project_id, task_id",
+            )?
+            .query_map(params![id], |r| {
+                Ok(GoalTask {
+                    project_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    run_id: r.get(2)?,
+                    required: r.get::<_, i64>(3)? != 0,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let required_artifacts = c
+            .prepare("SELECT artifact_kind FROM goal_requirements WHERE goal_id=?1 ORDER BY artifact_kind")?
+            .query_map(params![id], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        let artifacts = c
+            .prepare(
+                "SELECT kind, subject, project_id, ref, recorded_at FROM goal_artifacts WHERE goal_id=?1 ORDER BY subject, kind",
+            )?
+            .query_map(params![id], |r| {
+                Ok(GoalArtifact {
+                    kind: r.get(0)?,
+                    subject: r.get(1)?,
+                    project_id: r.get(2)?,
+                    reference: r.get(3)?,
+                    recorded_at: r.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Some(Goal {
+            id: id.to_string(),
+            title,
+            created_at,
+            tasks,
+            required_artifacts,
+            artifacts,
+        }))
+    }
+
     pub fn set_run_acceptance(&self, row: &RunAcceptance) -> Result<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
@@ -611,6 +900,23 @@ impl SqliteStore {
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn active_run_rows(&self) -> Result<Vec<(String, bool, u32)>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT project_id, COALESCE(request_id,'') LIKE 'upkeep-%', COUNT(*) FROM runs
+             WHERE status IN ('working','blocked') AND pane_id LIKE 'paseo:%'
+             GROUP BY project_id, 2",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? == 1,
+                r.get::<_, u32>(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn claim_queued_run(&self, id: &str) -> Result<bool> {
@@ -975,6 +1281,86 @@ impl SqliteStore {
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn nightly_review(&self, event_id: &str) -> Result<Option<NightlyReview>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT event_id, created_at, report_json FROM nightly_reviews WHERE event_id=?1",
+            params![event_id],
+            nightly_review_row,
+        )
+        .optional()?)
+    }
+
+    pub fn latest_nightly_review(&self) -> Result<Option<NightlyReview>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT event_id, created_at, report_json FROM nightly_reviews
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            [],
+            nightly_review_row,
+        )
+        .optional()?)
+    }
+
+    pub fn insert_nightly_review(&self, review: &NightlyReview) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        let changed = c.execute(
+            "INSERT OR IGNORE INTO nightly_reviews (event_id, created_at, report_json)
+             VALUES (?1, ?2, ?3)",
+            params![review.event_id, review.created_at, review.report_json],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub fn report_rows(&self, since: &str) -> Result<Vec<ReportRun>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT r.id, r.project_id, r.status, r.updated_at, r.last_signal_at, r.attempts,
+                    r.follow_up_of, r.provider, r.fallback_reason,
+                    (SELECT verification FROM run_results WHERE run_id=r.id ORDER BY id DESC LIMIT 1)
+             FROM runs r
+             WHERE r.created_at >= ?1 OR r.updated_at >= ?1
+                OR r.status IN ('queued','working','blocked')
+             ORDER BY r.created_at, r.rowid",
+        )?;
+        let mut rows = stmt
+            .query_map(params![since], |r| {
+                Ok(ReportRun {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    status: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    last_signal_at: r.get(4)?,
+                    attempts: r.get(5)?,
+                    follow_up_of: r.get(6)?,
+                    provider: r.get(7)?,
+                    fallback_reason: r.get(8)?,
+                    verification: r.get(9)?,
+                    cost: None,
+                    transitions: Vec::new(),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut by_run: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let mut stmt = c.prepare(
+            "SELECT run_id, at, to_status FROM run_transitions WHERE applied=1 ORDER BY id",
+        )?;
+        let moves = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, String>(1)?, r.get::<_, String>(2)?),
+            ))
+        })?;
+        for m in moves {
+            let (run_id, step) = m?;
+            by_run.entry(run_id).or_default().push(step);
+        }
+        for row in &mut rows {
+            row.transitions = by_run.remove(&row.id).unwrap_or_default();
+        }
+        Ok(rows)
     }
 
     pub fn pending_notices(&self) -> Result<Vec<(String, String, String, String)>> {
@@ -1724,10 +2110,16 @@ const MIGRATIONS: &[MigrationStep] = &[
     (20, migration_20_inbox_answered),
     (21, migration_21_run_transitions),
     (22, migration_22_run_results),
+    (23, migration_23_run_modes),
+    (24, migration_24_run_deps),
+    (25, migration_25_run_continuation),
+    (26, migration_26_goals),
+    (27, migration_27_nightly_reviews),
+    (28, migration_28_run_routing),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1744,6 +2136,110 @@ fn migrate(conn: &Connection) -> Result<()> {
         step(conn)?;
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
+    }
+    Ok(())
+}
+
+fn migration_27_nightly_reviews(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS nightly_reviews (
+            event_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            report_json TEXT NOT NULL
+         );",
+    )?;
+    Ok(())
+}
+
+fn migration_26_goals(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS goals (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS goal_tasks (
+            goal_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            run_id TEXT,
+            required INTEGER NOT NULL DEFAULT 1,
+            UNIQUE(goal_id, project_id, task_id)
+         );
+         CREATE TABLE IF NOT EXISTS goal_artifacts (
+            goal_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            project_id TEXT,
+            ref TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            UNIQUE(goal_id, kind, subject)
+         );
+         CREATE TABLE IF NOT EXISTS goal_requirements (
+            goal_id TEXT NOT NULL,
+            artifact_kind TEXT NOT NULL,
+            UNIQUE(goal_id, artifact_kind)
+         );",
+    )?;
+    Ok(())
+}
+
+fn migration_25_run_continuation(conn: &Connection) -> Result<()> {
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs {
+        for column in ["continuation", "continuation_reason"] {
+            if !has_column(conn, "runs", column)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"), [])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn migration_24_run_deps(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS run_deps (
+            run_id TEXT NOT NULL,
+            depends_on TEXT NOT NULL,
+            PRIMARY KEY (run_id, depends_on)
+         );
+         CREATE INDEX IF NOT EXISTS idx_run_deps_depends_on ON run_deps(depends_on);",
+    )?;
+    Ok(())
+}
+
+fn migration_28_run_routing(conn: &Connection) -> Result<()> {
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs {
+        for column in ["provider", "fallback_reason"] {
+            if !has_column(conn, "runs", column)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"), [])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn migration_23_run_modes(conn: &Connection) -> Result<()> {
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs {
+        for column in ["leader_mode_requested", "leader_mode_effective"] {
+            if !has_column(conn, "runs", column)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"), [])?;
+            }
+        }
     }
     Ok(())
 }
@@ -2235,6 +2731,91 @@ mod tests {
             created_at: "2026-08-16T00:00:00Z".into(),
             updated_at: "2026-08-16T00:00:00Z".into(),
         }
+    }
+
+    fn row_count(s: &SqliteStore, sql: &str) -> i64 {
+        s.conn
+            .lock()
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn leader_after(s: &SqliteStore, id: &str, request: &str, deps: &[&str]) -> String {
+        let run = Run {
+            id: id.into(),
+            pane_id: "paseo:pending".into(),
+            status: "queued".into(),
+            ..sample_run()
+        };
+        let deps: Vec<String> = deps.iter().map(|d| d.to_string()).collect();
+        s.insert_leader_run_after(
+            &run,
+            None,
+            Some(request),
+            None,
+            None,
+            false,
+            &LeaderRuntime::default(),
+            &deps,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_replayed_request_id_writes_no_run_row_and_no_dependency_row() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        leader_after(&s, "run-c", "req-c", &[]);
+        assert_eq!(leader_after(&s, "run-b", "req-b", &["run-a"]), "run-b");
+        let runs = row_count(&s, "SELECT COUNT(*) FROM runs");
+        let deps = row_count(&s, "SELECT COUNT(*) FROM run_deps");
+        assert_eq!(deps, 1);
+        assert_eq!(
+            leader_after(&s, "run-b2", "req-b", &["run-a", "run-c"]),
+            "run-b"
+        );
+        assert_eq!(leader_after(&s, "run-a2", "req-a", &["run-b"]), "run-a");
+        assert_eq!(row_count(&s, "SELECT COUNT(*) FROM runs"), runs);
+        assert_eq!(row_count(&s, "SELECT COUNT(*) FROM run_deps"), deps);
+        let edges: Vec<String> = s
+            .run_dependencies("run-b")
+            .unwrap()
+            .into_iter()
+            .map(|d| d.run_id)
+            .collect();
+        assert_eq!(edges, vec!["run-a"]);
+        assert!(s.run_dependencies("run-a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dependency_reads_its_run_state_and_latest_verification() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        leader_after(&s, "run-b", "req-b", &["run-a"]);
+        let dep = s.run_dependencies("run-b").unwrap().remove(0);
+        assert_eq!(dep.status.as_deref(), Some("queued"));
+        assert_eq!(dep.verification, None);
+        for (n, verdict) in ["rejected", "verified"].into_iter().enumerate() {
+            s.insert_run_result(&RunResultRow {
+                run_id: Some("run-a".into()),
+                request_id: Some("req-a".into()),
+                project_id: "p1".into(),
+                schema: Some("bee.result/v1".into()),
+                digest: format!("d{n}"),
+                raw: "{}".into(),
+                verification: verdict.into(),
+                reasons: "[]".into(),
+                bee_claim: None,
+                received_at: "2026-12-18T00:00:00Z".into(),
+                late: false,
+            })
+            .unwrap();
+        }
+        let dep = s.run_dependencies("run-b").unwrap().remove(0);
+        assert_eq!(dep.verification.as_deref(), Some("verified"));
     }
 
     #[test]
