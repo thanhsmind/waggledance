@@ -61,6 +61,7 @@ pub fn run(as_json: bool, dry_run: bool, fix: bool) -> Result<()> {
     checks.push(check_supervisor_skill(dry_run, fix));
     checks.push(check_leader_idle_close());
     checks.push(check_reply_outbox());
+    checks.push(check_stale_runs());
 
     if as_json {
         let arr: Vec<Value> = checks
@@ -89,6 +90,29 @@ pub fn run(as_json: bool, dry_run: bool, fix: bool) -> Result<()> {
 
 fn check_leader_idle_close() -> Check {
     leader_idle_close(&Config::load())
+}
+
+fn check_stale_runs() -> Check {
+    let name = "stale runs".to_string();
+    let counted = runtime::build_engine()
+        .and_then(|engine| crate::reconcile::stale_count(&engine, time::OffsetDateTime::now_utc()));
+    match counted {
+        Ok(0) => Check {
+            name,
+            status: Status::Ok,
+            detail: "no open run silent >24h".into(),
+        },
+        Ok(n) => Check {
+            name,
+            status: Status::Warn,
+            detail: format!("{n} open run(s) silent >24h; `waggledance runs reconcile` lists them"),
+        },
+        Err(e) => Check {
+            name,
+            status: Status::Warn,
+            detail: format!("could not count stale runs: {e}"),
+        },
+    }
 }
 
 fn check_reply_outbox() -> Check {
@@ -2015,7 +2039,10 @@ mod drift_and_hooks_independent_tests {
         );
         assert_eq!(c.status, Status::Ok, "{}", c.detail);
         assert!(c.detail.contains("1.2.3"), "{}", c.detail);
-        assert_eq!(daemon_version_verdict("daemon", Some("1.2.3"), "1.2.3").0, Status::Ok);
+        assert_eq!(
+            daemon_version_verdict("daemon", Some("1.2.3"), "1.2.3").0,
+            Status::Ok
+        );
     }
 
     #[test]
@@ -2031,9 +2058,16 @@ mod drift_and_hooks_independent_tests {
         let current = bin("/a/waggledance", Some("1.2.3"), 4096, 100);
         let c = binary_drift_verdict(Some((&daemon("1.2.0"), None)), None, &current);
         assert_eq!(c.status, Status::Warn);
-        assert!(c.detail.contains("1.2.0") && c.detail.contains("1.2.3"), "{}", c.detail);
+        assert!(
+            c.detail.contains("1.2.0") && c.detail.contains("1.2.3"),
+            "{}",
+            c.detail
+        );
         assert!(c.detail.contains("waggledance restart"), "{}", c.detail);
-        assert_eq!(daemon_version_verdict("daemon", Some("1.2.0"), "1.2.3").0, Status::Manual);
+        assert_eq!(
+            daemon_version_verdict("daemon", Some("1.2.0"), "1.2.3").0,
+            Status::Manual
+        );
     }
 
     #[test]
@@ -2042,7 +2076,11 @@ mod drift_and_hooks_independent_tests {
         let stale = bin("/b/waggledance", Some("1.1.0"), 2048, 50);
         let c = binary_drift_verdict(None, Some(&stale), &current);
         assert_eq!(c.status, Status::Warn);
-        assert!(c.detail.contains("/b/waggledance") && c.detail.contains("1.1.0"), "{}", c.detail);
+        assert!(
+            c.detail.contains("/b/waggledance") && c.detail.contains("1.1.0"),
+            "{}",
+            c.detail
+        );
     }
 
     #[test]
@@ -2069,7 +2107,11 @@ mod drift_and_hooks_independent_tests {
         }];
         let c = bee_hooks_verdict(&facts);
         assert_eq!(c.status, Status::Warn);
-        assert!(c.detail.contains("alpha: .bee/bin/bee is missing"), "{}", c.detail);
+        assert!(
+            c.detail.contains("alpha: .bee/bin/bee is missing"),
+            "{}",
+            c.detail
+        );
         assert!(!c.detail.contains("lacks"), "{}", c.detail);
     }
 
@@ -2096,8 +2138,16 @@ mod drift_and_hooks_independent_tests {
         ];
         let c = bee_hooks_verdict(&facts);
         assert_eq!(c.status, Status::Warn);
-        assert!(c.detail.contains("bare: .claude/settings.json lacks"), "{}", c.detail);
-        assert!(c.detail.contains("nofile: .claude/settings.json lacks"), "{}", c.detail);
+        assert!(
+            c.detail.contains("bare: .claude/settings.json lacks"),
+            "{}",
+            c.detail
+        );
+        assert!(
+            c.detail.contains("nofile: .claude/settings.json lacks"),
+            "{}",
+            c.detail
+        );
         assert!(!c.detail.contains("good:"), "{}", c.detail);
     }
 }
