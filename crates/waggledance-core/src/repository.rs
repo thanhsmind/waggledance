@@ -559,6 +559,15 @@ impl SqliteStore {
         )
     }
 
+    pub fn result_mail_since(&self, corr: &str, since: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE corr=?1 AND kind='result' AND created_at>=?2)",
+            params![corr, since],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn unanswered_questions(&self) -> Result<Vec<UnansweredQuestion>> {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(

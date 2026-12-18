@@ -407,6 +407,10 @@ impl Engine {
         self.store.runs_for_corr(corr)
     }
 
+    pub fn result_mail_since(&self, corr: &str, since: &str) -> Result<bool> {
+        self.store.result_mail_since(corr, since)
+    }
+
     pub fn unanswered_questions(&self) -> Result<Vec<UnansweredQuestion>> {
         self.store.unanswered_questions()
     }
