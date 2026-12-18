@@ -437,3 +437,220 @@ mod tests {
         assert_eq!(resp["result"]["isError"], true);
     }
 }
+
+#[cfg(test)]
+mod behaviour {
+    use super::*;
+    use waggledance_core::domain::{Project, Run, RunResultRow};
+    use waggledance_core::SqliteStore;
+
+    const GOAL: &str = "meeting";
+    const STAGES: [&str; 3] = ["capture", "transcribe", "summarize"];
+
+    fn engine(states: [&str; 3]) -> Engine {
+        let engine = Engine::new(
+            SqliteStore::open_in_memory().unwrap(),
+            waggledance_core::Config::default(),
+        );
+        for (stage, state) in STAGES.iter().zip(states) {
+            engine
+                .store
+                .upsert_project(&Project {
+                    id: (*stage).into(),
+                    name: (*stage).into(),
+                    root_path: format!("/p/{stage}").into(),
+                    created_at: "2026-12-18T00:00:00Z".into(),
+                    last_seen_at: "2026-12-18T00:00:00Z".into(),
+                    orchestration_enabled: false,
+                })
+                .unwrap();
+            let run_id = format!("r-{stage}");
+            engine
+                .insert_run_with_request(
+                    &Run {
+                        id: run_id.clone(),
+                        project_id: (*stage).into(),
+                        pane_id: "paseo:x".into(),
+                        preset_label: None,
+                        task: "job".into(),
+                        baseline: String::new(),
+                        marker: "mk".into(),
+                        status: "done".into(),
+                        created_at: "2026-12-18T00:00:00Z".into(),
+                        updated_at: "2026-12-18T00:00:00Z".into(),
+                    },
+                    None,
+                    Some(&format!("q-{stage}")),
+                    None,
+                )
+                .unwrap();
+            engine
+                .insert_run_result(&RunResultRow {
+                    run_id: Some(run_id),
+                    request_id: Some(format!("q-{stage}")),
+                    project_id: (*stage).into(),
+                    schema: Some("bee.result/v1".into()),
+                    digest: format!("d-{stage}"),
+                    raw: "{}".into(),
+                    verification: state.into(),
+                    reasons: "[]".into(),
+                    bee_claim: None,
+                    received_at: "2026-12-18T02:00:00Z".into(),
+                    late: false,
+                })
+                .unwrap();
+        }
+        engine
+    }
+
+    fn task_specs() -> Vec<String> {
+        STAGES.iter().map(|s| format!("{s}:step")).collect()
+    }
+
+    fn kinds() -> Vec<String> {
+        vec!["raw_transcript".into(), "summary".into()]
+    }
+
+    fn setup(states: [&str; 3], attach_runs: bool) -> Engine {
+        let engine = engine(states);
+        create(&engine, GOAL, "Meeting pipeline", &task_specs(), &kinds()).unwrap();
+        if attach_runs {
+            for stage in STAGES {
+                attach(&engine, GOAL, stage, "step", &format!("r-{stage}")).unwrap();
+            }
+        }
+        engine
+    }
+
+    fn put(engine: &Engine, kind: &str, subject: &str) -> Value {
+        artifact(
+            engine,
+            GOAL,
+            kind,
+            subject,
+            &format!("s3://{subject}/{kind}"),
+            Some("summarize"),
+        )
+        .unwrap()
+    }
+
+    fn reasons_of(out: &Value) -> Vec<String> {
+        out["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn three_verified_runs_with_only_a_transcript_stay_unverified() {
+        let engine = setup(["verified"; 3], true);
+        put(&engine, "raw_transcript", "mtg-7");
+        let out = show(&engine, GOAL).unwrap();
+        assert_eq!(out["verification"], "unverified");
+        let reasons = reasons_of(&out);
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("mtg-7") && reasons[0].contains("summary"));
+        assert!(!reasons[0].contains("raw_transcript"));
+    }
+
+    #[test]
+    fn a_transcript_and_a_summary_of_different_meetings_do_not_combine() {
+        let engine = setup(["verified"; 3], true);
+        put(&engine, "raw_transcript", "mtg-a");
+        put(&engine, "summary", "mtg-b");
+        let out = show(&engine, GOAL).unwrap();
+        assert_eq!(out["verification"], "unverified");
+        let reasons = reasons_of(&out);
+        assert!(reasons
+            .iter()
+            .any(|r| r.contains("mtg-a") && r.contains("summary")));
+        assert!(reasons
+            .iter()
+            .any(|r| r.contains("mtg-b") && r.contains("raw_transcript")));
+        let out = put(&engine, "summary", "mtg-a");
+        assert_eq!(out["verification"], "verified");
+    }
+
+    #[test]
+    fn one_rejected_task_run_keeps_the_goal_unverified() {
+        let engine = setup(["verified", "verified", "rejected"], true);
+        put(&engine, "raw_transcript", "mtg-1");
+        let out = put(&engine, "summary", "mtg-1");
+        assert_eq!(out["verification"], "unverified");
+        let reasons = reasons_of(&out);
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("summarize:step") && reasons[0].contains("rejected"));
+    }
+
+    #[test]
+    fn creating_the_same_goal_twice_changes_nothing() {
+        let engine = setup(["verified"; 3], true);
+        put(&engine, "raw_transcript", "mtg-1");
+        let before = show(&engine, GOAL).unwrap();
+        let again = create(&engine, GOAL, "Meeting pipeline", &task_specs(), &kinds()).unwrap();
+        assert_eq!(before, again);
+        assert_eq!(engine.store.count_goal_rows("goals").unwrap(), 1);
+        assert_eq!(engine.store.count_goal_rows("goal_tasks").unwrap(), 3);
+        assert_eq!(
+            engine.store.count_goal_rows("goal_requirements").unwrap(),
+            2
+        );
+        assert_eq!(engine.store.count_goal_rows("goal_artifacts").unwrap(), 1);
+    }
+
+    #[test]
+    fn show_names_every_missing_task_and_artifact() {
+        let engine = setup(["verified"; 3], false);
+        let out = show(&engine, GOAL).unwrap();
+        assert_eq!(out["verification"], "unverified");
+        let reasons = reasons_of(&out);
+        for stage in STAGES {
+            let label = format!("{stage}:step");
+            assert!(
+                reasons.iter().any(|r| r.contains(&label)),
+                "{label} not in {reasons:?}"
+            );
+        }
+        for kind in kinds() {
+            assert!(
+                reasons.iter().any(|r| r.contains(&kind)),
+                "{kind} not in {reasons:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn evaluate_alone_rejects_a_rejected_run_and_a_split_subject() {
+        let goal = Goal {
+            id: "g".into(),
+            title: "t".into(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            tasks: vec![waggledance_core::domain::GoalTask {
+                project_id: "p".into(),
+                task_id: "k".into(),
+                run_id: Some("r".into()),
+                required: true,
+            }],
+            required_artifacts: kinds(),
+            artifacts: [("raw_transcript", "a"), ("summary", "b")]
+                .iter()
+                .map(|(kind, subject)| GoalArtifact {
+                    kind: (*kind).into(),
+                    subject: (*subject).into(),
+                    project_id: None,
+                    reference: "x".into(),
+                    recorded_at: "2026-12-18T00:00:00Z".into(),
+                })
+                .collect(),
+        };
+        let verdict = evaluate(&goal, |_| "rejected".to_string());
+        assert_eq!(verdict.name(), "unverified");
+        assert_eq!(verdict.reasons().len(), 3, "{:?}", verdict.reasons());
+        assert_eq!(
+            evaluate(&goal, |_| "verified".to_string()).reasons().len(),
+            2
+        );
+    }
+}
