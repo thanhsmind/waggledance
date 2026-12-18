@@ -37,7 +37,7 @@ pub fn resolve_run(engine: &Engine, id: &str) -> Result<Run> {
 
 fn verdict_name(verdict: &Verdict) -> &'static str {
     match verdict {
-        Verdict::Verified => "verified",
+        Verdict::Verified(_) => "verified",
         Verdict::Unverified(_) => "unverified",
         Verdict::Rejected(_) => "rejected",
     }
