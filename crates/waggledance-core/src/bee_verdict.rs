@@ -741,6 +741,11 @@ pub fn rederive(verdict: &Verdict, request: &Request, resolver: &dyn EvidenceRes
 
     if request.ci.required {
         ci_reasons(verdict, request, resolver, &mut own);
+    } else if !request.criteria.iter().any(|c| c.required) {
+        own.push(Reason::wd(
+            ReasonCode::EvidenceMissing,
+            Some("no required criterion"),
+        ));
     }
 
     for required in request.criteria.iter().filter(|c| c.required) {
@@ -820,10 +825,29 @@ impl AcceptanceState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HumanDecision {
+    Accepted,
+    Declined,
+}
+
+pub trait HumanDecisions {
+    fn decision(&self, scope: &AcceptanceScope) -> Option<HumanDecision>;
+}
+
+pub struct NoTrustedSource;
+
+impl HumanDecisions for NoTrustedSource {
+    fn decision(&self, _: &AcceptanceScope) -> Option<HumanDecision> {
+        None
+    }
+}
+
 pub fn acceptance_state(
     verdict: &Verdict,
     request: &Request,
     resolver: &dyn EvidenceResolver,
+    trusted: &dyn HumanDecisions,
 ) -> AcceptanceState {
     let Some(acceptance) = &verdict.acceptance else {
         return AcceptanceState::Pending;
@@ -835,12 +859,19 @@ pub fn acceptance_state(
             let exact = scope.goal_id == request.goal_id
                 && scope.task_id == request.task_id
                 && scope.revision == request.expected_revision;
+            if !exact {
+                return AcceptanceState::Pending;
+            }
+            let decision = trusted.decision(scope);
+            if decision == Some(HumanDecision::Declined) {
+                return AcceptanceState::Declined;
+            }
             let confirmed = acceptance
                 .confirmation_ref
                 .as_deref()
                 .filter(|r| !r.is_empty())
                 .is_some_and(|r| resolver.confirmation(r, scope).is_ok());
-            if human && exact && confirmed {
+            if human && confirmed && decision == Some(HumanDecision::Accepted) {
                 AcceptanceState::Accepted
             } else {
                 AcceptanceState::Pending
@@ -1401,7 +1432,23 @@ mod tests {
     fn state(verdict: &Value) -> AcceptanceState {
         let verdict = parse_verdict(&verdict.to_string()).unwrap();
         let request = Request::from_json(&request_json().to_string()).unwrap();
-        acceptance_state(&verdict, &request, &AcceptAll)
+        acceptance_state(
+            &verdict,
+            &request,
+            &AcceptAll,
+            &TrustedFor(Some(HumanDecision::Accepted)),
+        )
+    }
+
+    struct TrustedFor(Option<HumanDecision>);
+
+    impl HumanDecisions for TrustedFor {
+        fn decision(&self, scope: &AcceptanceScope) -> Option<HumanDecision> {
+            let exact = scope.goal_id == "g-1"
+                && scope.task_id == "t-1"
+                && scope.revision.as_deref() == Some(SHA);
+            exact.then_some(self.0).flatten()
+        }
     }
 
     #[test]
@@ -1646,6 +1693,7 @@ mod tests {
         resolver: &ProjectResolver,
         by: &str,
         confirmation_ref: &str,
+        trusted: &dyn HumanDecisions,
     ) -> AcceptanceState {
         let mut verdict = verdict_json();
         accepted(&mut verdict);
@@ -1653,7 +1701,7 @@ mod tests {
         verdict["acceptance"]["confirmation_ref"] = json!(confirmation_ref);
         let verdict = parse_verdict(&verdict.to_string()).unwrap();
         let request = Request::from_json(&request_json().to_string()).unwrap();
-        acceptance_state(&verdict, &request, resolver)
+        acceptance_state(&verdict, &request, resolver, trusted)
     }
 
     fn confirmation_body(task: &str) -> String {
@@ -1664,19 +1712,20 @@ mod tests {
     #[test]
     fn accepted_needs_a_human_and_a_confirmation_that_resolves_for_this_scope() {
         let (dir, resolver, _) = project(Ok(()));
+        let trusted = TrustedFor(Some(HumanDecision::Accepted));
         let good = confirmation_body("t-1");
         write(dir.path(), "c/ok.json", &good);
         let reference = format!("confirmation:c/ok.json@{}", digest(good.as_bytes()));
         assert_eq!(
-            confirmation_state(&resolver, "human", &reference),
+            confirmation_state(&resolver, "human", &reference, &trusted),
             AcceptanceState::Accepted
         );
         assert_eq!(
-            confirmation_state(&resolver, "agent", &reference),
+            confirmation_state(&resolver, "agent", &reference, &trusted),
             AcceptanceState::Pending
         );
         assert_eq!(
-            confirmation_state(&resolver, "human", "made-up"),
+            confirmation_state(&resolver, "human", "made-up", &trusted),
             AcceptanceState::Pending
         );
 
@@ -1684,13 +1733,13 @@ mod tests {
         write(dir.path(), "c/wrong.json", &wrong);
         let reference = format!("confirmation:c/wrong.json@{}", digest(wrong.as_bytes()));
         assert_eq!(
-            confirmation_state(&resolver, "human", &reference),
+            confirmation_state(&resolver, "human", &reference, &trusted),
             AcceptanceState::Pending
         );
 
         let reference = format!("confirmation:c/ok.json@{}", digest(b"tampered"));
         assert_eq!(
-            confirmation_state(&resolver, "human", &reference),
+            confirmation_state(&resolver, "human", &reference, &trusted),
             AcceptanceState::Pending
         );
 
@@ -1698,8 +1747,67 @@ mod tests {
         write(dir.path(), "c/agent.json", &by_agent);
         let reference = format!("confirmation:c/agent.json@{}", digest(by_agent.as_bytes()));
         assert_eq!(
-            confirmation_state(&resolver, "human", &reference),
+            confirmation_state(&resolver, "human", &reference, &trusted),
             AcceptanceState::Pending
         );
+    }
+
+    #[test]
+    fn a_self_written_confirmation_without_a_trusted_source_stays_pending() {
+        let (dir, resolver, _) = project(Ok(()));
+        let good = confirmation_body("t-1");
+        write(dir.path(), "c/ok.json", &good);
+        let reference = format!("confirmation:c/ok.json@{}", digest(good.as_bytes()));
+        assert_eq!(
+            confirmation_state(&resolver, "human", &reference, &NoTrustedSource),
+            AcceptanceState::Pending
+        );
+        assert_eq!(
+            confirmation_state(&resolver, "human", &reference, &TrustedFor(None)),
+            AcceptanceState::Pending
+        );
+    }
+
+    #[test]
+    fn a_trusted_declined_decision_reads_declined_even_when_the_verdict_says_accepted() {
+        let (dir, resolver, _) = project(Ok(()));
+        let good = confirmation_body("t-1");
+        write(dir.path(), "c/ok.json", &good);
+        let reference = format!("confirmation:c/ok.json@{}", digest(good.as_bytes()));
+        assert_eq!(
+            confirmation_state(
+                &resolver,
+                "human",
+                &reference,
+                &TrustedFor(Some(HumanDecision::Declined))
+            ),
+            AcceptanceState::Declined
+        );
+    }
+
+    #[test]
+    fn a_request_with_no_required_criterion_and_no_required_ci_is_never_verified() {
+        let resolver = AcceptAll;
+        let request_for = |criteria: Value| {
+            let mut request = request_json();
+            request["criteria"] = criteria;
+            Request::from_json(&request.to_string()).unwrap()
+        };
+        let mut claimed = verdict_json();
+        claimed["verification"] = json!("verified");
+        let verdict = parse_verdict(&claimed.to_string()).unwrap();
+        let optional = |id: &str| json!({"criterion_id": id, "text": "x", "required": false, "scope": [], "evidence_kind": "test"});
+        for criteria in [
+            json!([optional("C2")]),
+            json!([optional("C1"), optional("C2")]),
+            json!([]),
+        ] {
+            let derived = rederive(&verdict, &request_for(criteria), &resolver);
+            assert_eq!(derived.verification, Verification::Unverified);
+            assert!(derived
+                .reasons
+                .iter()
+                .any(|r| r.code() == Some(ReasonCode::EvidenceMissing)));
+        }
     }
 }

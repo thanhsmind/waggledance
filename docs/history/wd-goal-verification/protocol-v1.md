@@ -54,7 +54,9 @@ Reason codes (shared list): `unknown_schema_version`, `dangling_evidence`, `evid
 
 ## 5. Acceptance
 
-Acceptance counts as `accepted` only when `acceptance.state` is `accepted`, `by` is `human`, `confirmation_ref` is non-empty and resolves, and `scope` equals the stored request's `goal_id`, `task_id` and `expected_revision`. `declined` counts only with `by` = `human`. Anything else reads `pending`. A confirmation resolves only as `confirmation:<path>@<sha256>` (WD-side rule, awaiting Bee agreement): same path rules and digest check as `artifact:`, and the file is JSON with `state` `accepted`, `by` `human`, and `goal_id`, `task_id`, `revision` equal to the scope. A gate approval by `auto` is never acceptance, and a local `waggledance task accept` stays a human-only row.
+A confirmation file is a scope record, never a decision: a hash proves content and scope, not that a human with authority decided. `accepted` needs a trusted human decision source, independent of the payload and of project files, that returns accepted for exactly the stored request's scope. With none configured WD reads `pending`. A request with no required criterion and no required CI never reads `verified`: it reads `unverified` with `evidence_missing` (subject `no required criterion`).
+
+Acceptance counts as `accepted` only when the trusted source agrees and `acceptance.state` is `accepted`, `by` is `human`, `confirmation_ref` is non-empty and resolves, and `scope` equals the stored request's `goal_id`, `task_id` and `expected_revision`. `declined` counts only with `by` = `human`. Anything else reads `pending`. A confirmation resolves only as `confirmation:<path>@<sha256>` (WD-side rule, awaiting Bee agreement): same path rules and digest check as `artifact:`, and the file is JSON with `state` `accepted`, `by` `human`, and `goal_id`, `task_id`, `revision` equal to the scope. A gate approval by `auto` is never acceptance, and a local `waggledance task accept` stays a human-only row.
 
 ## 6. Storage and ordering
 
