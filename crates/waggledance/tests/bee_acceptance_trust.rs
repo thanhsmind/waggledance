@@ -141,6 +141,7 @@ impl Wd {
         let out = Command::new(env!("CARGO_BIN_EXE_waggledance"))
             .args(args)
             .env("HOME", self.home.path())
+            .env("WAGGLEDANCE_HOME", self.home.path().join(".waggledance"))
             .env("WAGGLEDANCE_BEE_BIN", "/nonexistent/bee")
             .env_remove("XDG_CONFIG_HOME")
             .current_dir(self.project.path())

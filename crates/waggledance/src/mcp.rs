@@ -6934,6 +6934,7 @@ mod tests {
         }
         let out = cmd
             .env("HOME", home.path())
+            .env("WAGGLEDANCE_HOME", home.path().join(".waggledance"))
             .env(ROUTE_CHILD_MARKER, "1")
             .args([
                 "--exact",

@@ -1265,13 +1265,10 @@ pub fn check_mode_allowed(
 
 pub fn filter_env(env: Vec<String>, permissions: &ProjectPermissions) -> Vec<String> {
     let allow = &permissions.env_allow;
-    if allow.is_empty() {
-        return env;
-    }
     env.into_iter()
         .filter(|entry| {
             let key = entry.split('=').next().unwrap_or(entry);
-            allow.iter().any(|a| a == key)
+            key != "WAGGLEDANCE_HOME" && (allow.is_empty() || allow.iter().any(|a| a == key))
         })
         .collect()
 }
@@ -3047,6 +3044,21 @@ mod tests {
             env_allow: vec!["WAGGLEDANCE_RUN_ID".into()],
         };
         assert_eq!(filter_env(env, &tight), ["WAGGLEDANCE_RUN_ID=run-1"]);
+    }
+
+    #[test]
+    fn filter_env_always_drops_waggledance_home_even_when_env_allow_lists_it() {
+        let mut env = leader_env("run-1", None);
+        env.push("WAGGLEDANCE_HOME=/elsewhere".into());
+        let open = ProjectPermissions::default();
+        assert!(!filter_env(env.clone(), &open)
+            .iter()
+            .any(|e| e.starts_with("WAGGLEDANCE_HOME=")));
+        let listed = ProjectPermissions {
+            allowed_modes: Vec::new(),
+            env_allow: vec!["WAGGLEDANCE_HOME".into(), "WAGGLEDANCE_RUN_ID".into()],
+        };
+        assert_eq!(filter_env(env, &listed), ["WAGGLEDANCE_RUN_ID=run-1"]);
     }
 
     fn set_modes(fake: &FakePaseo) -> Vec<(String, String)> {
