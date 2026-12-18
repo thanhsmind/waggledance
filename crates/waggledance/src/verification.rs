@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use waggledance_core::bee_result::{content_digest, evaluate_raw, Expectation, Verdict};
 use waggledance_core::bee_verdict::{
     acceptance_state, is_verdict_schema, parse_verdict, rederive, rederive_without_request,
-    unknown_schema_derived, AcceptanceState, Request, RequestCi, RequestCriterion, VerdictError,
-    REQUEST_SCHEMA,
+    unknown_schema_derived, AcceptanceState, CiCheck, EvidenceResolver, ProjectResolver, RefuseAll,
+    Request, RequestCi, RequestCriterion, VerdictError, REQUEST_SCHEMA,
 };
 use waggledance_core::domain::{Run, RunAcceptance, RunExpectation, RunResultRow};
 use waggledance_core::engine::now_rfc3339;
@@ -280,6 +280,38 @@ fn ingest_legacy(engine: &Engine, run: &Run, raw_json: &str, parsed: &Value) -> 
     }))
 }
 
+fn gh_run_check(root: PathBuf) -> CiCheck {
+    Box::new(move |run_id, sha| {
+        let mut cmd = std::process::Command::new("gh");
+        cmd.args(["run", "view", run_id, "--json", "headSha,status,conclusion"])
+            .current_dir(&root);
+        let out = run_with_deadline(&mut cmd, None, FETCH_TIMEOUT, FETCH_CAP)
+            .map_err(|e| format!("gh run view failed: {e:?}"))?;
+        if out.truncated || out.code != Some(0) {
+            return Err(format!("gh run view exited {:?}", out.code));
+        }
+        let run: Value =
+            serde_json::from_slice(&out.stdout).map_err(|e| format!("gh run view output: {e}"))?;
+        let accepted = run["headSha"].as_str() == Some(sha)
+            && run["status"].as_str() == Some("completed")
+            && run["conclusion"].as_str() == Some("success");
+        if accepted {
+            Ok(())
+        } else {
+            Err(format!(
+                "ci run {run_id} is not a completed success at {sha}"
+            ))
+        }
+    })
+}
+
+fn resolver_for(engine: &Engine, run: &Run) -> Box<dyn EvidenceResolver> {
+    match project_root_of(engine, run) {
+        Ok(root) => Box::new(ProjectResolver::new(root.clone(), gh_run_check(root))),
+        Err(_) => Box::new(RefuseAll),
+    }
+}
+
 fn ingest_verdict(engine: &Engine, run: &Run, raw_json: &str) -> Result<Value> {
     let late = TERMINAL.contains(&run.status.as_str());
     let request_id = run_request_id(engine, run)?;
@@ -314,10 +346,13 @@ fn ingest_verdict(engine: &Engine, run: &Run, raw_json: &str) -> Result<Value> {
     };
     let request = stored_request(engine, run)?;
     let (derived, acceptance) = match &request {
-        Some(request) => (
-            rederive(&verdict, request),
-            acceptance_state(&verdict, request),
-        ),
+        Some(request) => {
+            let resolver = resolver_for(engine, run);
+            (
+                rederive(&verdict, request, resolver.as_ref()),
+                acceptance_state(&verdict, request, resolver.as_ref()),
+            )
+        }
         None => (rederive_without_request(&verdict), AcceptanceState::Pending),
     };
     let reasons = serde_json::to_value(&derived.reasons)?;
@@ -486,7 +521,9 @@ fn verdict_acceptance(engine: &Engine, run_id: &str, raw: &str) -> AcceptanceSta
         return AcceptanceState::Pending;
     };
     match stored_request(engine, &run) {
-        Ok(Some(request)) => acceptance_state(&verdict, &request),
+        Ok(Some(request)) => {
+            acceptance_state(&verdict, &request, resolver_for(engine, &run).as_ref())
+        }
         _ => AcceptanceState::Pending,
     }
 }
@@ -596,6 +633,36 @@ mod tests {
 
     const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+    fn confirmation_body() -> String {
+        json!({"state": "accepted", "by": "human", "goal_id": "g-1", "task_id": "t-1", "revision": SHA_A})
+            .to_string()
+    }
+
+    fn confirmation_digest() -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(confirmation_body().as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    fn project_root() -> &'static Path {
+        static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        ROOT.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join(".bee/tests")).unwrap();
+            let record = json!({"head": SHA_A, "green": true, "commands": [{"exit": 0}]});
+            std::fs::write(dir.path().join(".bee/tests/c1.json"), record.to_string()).unwrap();
+            std::fs::write(dir.path().join(".bee/confirm.json"), confirmation_body()).unwrap();
+            dir
+        })
+        .path()
+    }
+
+    fn confirmation_ref() -> String {
+        format!("confirmation:.bee/confirm.json@{}", confirmation_digest())
+    }
+
     fn legacy_fixture(name: &str) -> String {
         let path = format!(
             "{}/../waggledance-core/tests/fixtures/bee-result-v1/{name}.json",
@@ -642,7 +709,7 @@ mod tests {
                 "confirmation_ref": null},
             "criteria": [{
                 "criterion_id": "C1", "required": true, "outcome": "pass",
-                "evidence_ref": "bee-test-record:.bee/tests/c1.json#abc",
+                "evidence_ref": format!("bee-test-record:.bee/tests/c1.json#{SHA_A}"),
                 "executor": "bee-test", "observed_at": "2026-12-18T00:00:01Z",
                 "tests": {"ran": 2, "passed": 2, "failed": 0, "skipped": 0, "exit_code": 0},
                 "reason": null
@@ -665,7 +732,7 @@ mod tests {
             .upsert_project(&Project {
                 id: "waggledance".into(),
                 name: "waggledance".into(),
-                root_path: "/proj".into(),
+                root_path: project_root().to_path_buf(),
                 created_at: "2026-12-18T00:00:00Z".into(),
                 last_seen_at: "2026-12-18T00:00:00Z".into(),
                 orchestration_enabled: false,
@@ -807,7 +874,7 @@ mod tests {
         verdict["acceptance"] = json!({
             "state": "accepted", "by": "human", "at": "2026-12-18T01:00:00Z",
             "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
-            "confirmation_ref": "mailbox:ok-1"
+            "confirmation_ref": confirmation_ref()
         });
         assert_eq!(ingest_value(&engine, &verdict)["acceptance"], "pending");
         assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "pending");
@@ -1012,7 +1079,7 @@ mod tests {
         verdict["acceptance"] = json!({
             "state": "accepted", "by": "human", "at": "2026-12-18T01:00:00Z",
             "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
-            "confirmation_ref": "mailbox:ok-1"
+            "confirmation_ref": confirmation_ref()
         });
         let out = ingest_value(&engine, &verdict);
         assert_eq!(out["acceptance"], "accepted");
@@ -1022,6 +1089,48 @@ mod tests {
         verdict["acceptance"]["scope"]["task_id"] = json!("t-other");
         assert_eq!(ingest_value(&engine, &verdict)["acceptance"], "pending");
         assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "pending");
+    }
+
+    #[test]
+    fn a_made_up_confirmation_or_an_agent_never_accepts_and_facts_agree() {
+        for (by, reference) in [
+            ("human", "made-up".to_string()),
+            ("agent", confirmation_ref()),
+        ] {
+            let engine = engine_with_request("done");
+            let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+            verdict["acceptance"] = json!({
+                "state": "accepted", "by": by, "at": "2026-12-18T01:00:00Z",
+                "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
+                "confirmation_ref": reference
+            });
+            assert_eq!(
+                ingest_value(&engine, &verdict)["acceptance"],
+                "pending",
+                "{by}"
+            );
+            assert_eq!(
+                facts(&engine, "run-1").unwrap().acceptance,
+                "pending",
+                "{by}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_verdict_whose_evidence_record_does_not_exist_is_unverified() {
+        let engine = engine_with_request("done");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["criteria"][0]["evidence_ref"] =
+            json!(format!("bee-test-record:.bee/does-not-exist.json#{SHA_A}"));
+        let out = ingest_value(&engine, &verdict);
+        assert_eq!(out["verification"], "unverified");
+        let codes = reason_codes(&out);
+        assert!(
+            codes.contains(&"dangling_evidence".to_string()),
+            "{codes:?}"
+        );
+        assert!(codes.contains(&"claim_mismatch".to_string()), "{codes:?}");
     }
 
     #[test]
