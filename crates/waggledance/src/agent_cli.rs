@@ -1224,6 +1224,14 @@ mod tests {
         assert!(help.contains("waggledance search"), "{help}");
     }
 
+    fn plain_canonical(path: &std::path::Path) -> std::path::PathBuf {
+        let canonical = std::fs::canonicalize(path).unwrap();
+        match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(plain) if cfg!(windows) => std::path::PathBuf::from(plain),
+            _ => canonical,
+        }
+    }
+
     fn git_in(dir: &std::path::Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -1238,7 +1246,7 @@ mod tests {
     #[test]
     fn one_project_state_lists_worktree_rows_and_the_rollup_counts_them() {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap().join("main");
+        let root = plain_canonical(dir.path()).join("main");
         std::fs::create_dir(&root).unwrap();
         git_in(&root, &["init", "-q", "-b", "main"]);
         git_in(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);

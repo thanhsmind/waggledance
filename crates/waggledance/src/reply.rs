@@ -527,6 +527,22 @@ mod tests {
         assert_eq!(p1["route_id"], "dot-b");
     }
 
+    fn test_sh() -> String {
+        if cfg!(windows) {
+            std::env::var_os("PATH")
+                .and_then(|p| {
+                    std::env::split_paths(&p)
+                        .map(|d| d.join("sh.exe"))
+                        .find(|c| c.is_file())
+                })
+                .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files\Git\bin\sh.exe"))
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            "/bin/sh".to_string()
+        }
+    }
+
     #[tokio::test]
     async fn command_runner_delivers_stdin_and_refuses_relative_argv0() {
         let runner = CommandRunner;
@@ -539,7 +555,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out_file = dir.path().join("captured.json");
         let argv = vec![
-            "/bin/sh".into(),
+            test_sh(),
             "-c".into(),
             "cat > \"$1\"".into(),
             "sh".into(),
@@ -557,7 +573,7 @@ mod tests {
     async fn command_runner_caps_stderr_at_300_chars() {
         let runner = CommandRunner;
         let argv = vec![
-            "/bin/sh".into(),
+            test_sh(),
             "-c".into(),
             "python3 -c 'import sys; sys.stderr.write(\"x\" * 500)' 2>&1 || { printf '%0.s x' $(seq 1 400) >&2; }; exit 2".into(),
         ];
@@ -674,8 +690,9 @@ mod tests {
     async fn timeout_counts_as_a_failure_and_kills_the_command() {
         let dir = tempfile::tempdir().unwrap();
         let late = dir.path().join("late");
+        let sh = test_sh();
         let script = format!("sleep 1; touch '{}'", late.display());
-        let routes = vec![route_cfg("dot-a", vec!["/bin/sh", "-c", &script])];
+        let routes = vec![route_cfg("dot-a", vec![sh.as_str(), "-c", &script])];
         let (engine, _edir, pid) = setup_engine(routes.clone());
         engine
             .accept_reply_event(
@@ -712,7 +729,7 @@ mod tests {
             id: String::new(),
             token_sha256: "0".repeat(64),
             command: vec![
-                "/bin/sh".into(),
+                test_sh(),
                 "-c".into(),
                 "cat >> \"$1\"; echo >> \"$1\"".into(),
                 "sh".into(),
