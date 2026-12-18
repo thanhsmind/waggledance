@@ -296,3 +296,66 @@ fn bee_result_garbage_json_is_a_parse_error() {
         );
     }
 }
+
+fn with_derived(derived: Claim) -> serde_json::Value {
+    let mut value = base();
+    match derived {
+        Claim::Unverified => value["ci"]["conclusion"] = "missing".into(),
+        Claim::Rejected => value["ci"]["conclusion"] = "failure".into(),
+        _ => {}
+    }
+    value
+}
+
+fn claim_name(claim: Claim) -> &'static str {
+    match claim {
+        Claim::Verified => "verified",
+        Claim::Unverified => "unverified",
+        Claim::Rejected => "rejected",
+        Claim::Other => "other",
+    }
+}
+
+fn mismatches(verdict: &Verdict) -> Vec<Reason> {
+    verdict
+        .reasons()
+        .iter()
+        .filter(|reason| matches!(reason, Reason::ClaimMismatch { .. }))
+        .cloned()
+        .collect()
+}
+
+const CLAIMS: [Claim; 3] = [Claim::Verified, Claim::Unverified, Claim::Rejected];
+
+#[test]
+fn bee_result_every_claim_and_verdict_pair_records_mismatch_only_when_unequal() {
+    let mut unequal = 0;
+    for derived in CLAIMS {
+        for claimed in CLAIMS {
+            let mut value = with_derived(derived);
+            value["verification"] = claim_name(claimed).into();
+            let verdict = judge(&value, &["C1"]);
+            let pair = format!("claimed {claimed:?}, derived {derived:?}");
+            assert_eq!(verdict.claim(), derived, "{pair}");
+            let expected = if claimed == derived {
+                vec![]
+            } else {
+                unequal += 1;
+                vec![Reason::ClaimMismatch { claimed, derived }]
+            };
+            assert_eq!(mismatches(&verdict), expected, "{pair}");
+        }
+    }
+    assert_eq!(unequal, 6);
+}
+
+#[test]
+fn bee_result_missing_claim_records_no_mismatch() {
+    for derived in CLAIMS {
+        let mut value = with_derived(derived);
+        value.as_object_mut().unwrap().remove("verification");
+        let verdict = judge(&value, &["C1"]);
+        assert_eq!(verdict.claim(), derived, "{derived:?}");
+        assert_eq!(mismatches(&verdict), vec![], "{derived:?}");
+    }
+}
