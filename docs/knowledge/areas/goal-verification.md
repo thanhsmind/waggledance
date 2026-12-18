@@ -8,7 +8,7 @@ bee:
   id: goal-verification
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance/src/goals.rs, crates/waggledance/src/nightly.rs, crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
+  anchors: [crates/waggledance/src/goals.rs, crates/waggledance/src/routing.rs, crates/waggledance/src/delivery.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/nightly.rs, crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
   sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/wd-goal-verification/protocol-v1.md]
 ---
 
@@ -79,3 +79,13 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - WD never schedules this: the assistant's own 23:30 trigger calls the verb. No timer, cron or upkeep entry was added, and none should be to make it self-run.
 - The window starts at the previous review's `created_at` (else 24 hours, or `--since`). A `done` run counts as a failure when its latest result is not verified; an open run when it is stale. The stale rule duplicates `report.rs`; share it if either changes.
 - The re-measure compares failure counts per project with the previous stored report, so a project with no failures now still shows `current: 0`.
+
+## Provider routing (D11)
+
+- Read when: a leader started on an unexpected provider, a run shows a fallback reason, or `[routing]` seems ignored.
+- No `[routing]` providers means today's path: `[paseo] provider` or the first listed one. A provider pinned per project or per run (`provider` in settings or the run's runtime override) also bypasses the policy; that is a guess at the owner's intent, since D11 names no pin.
+- `pick` ranks by an optional `order` (default: list position), then score descending, then cost ascending. With no `order` set the list position is unique, so score and cost only matter between entries that share an explicit `order`; that is the one reading of "policy order, then score, then cost" that keeps the last two keys meaningful.
+- Fallback fires only when no leader agent exists yet and the error is a Paseo spawn, failed or reported error. Anything after an agent exists goes the old settle path: a retry there would start a second leader.
+- Each provider is tried once per delivery attempt; the exclusion list is not stored, so a requeued run starts the policy over. The run keeps the last provider tried and the joined reasons.
+- The route is recorded on every spawned run, routed or not (provider column, fallback reason null), so the report's per-provider counts have no gap; runs from before the migration count as `unrouted`.
+

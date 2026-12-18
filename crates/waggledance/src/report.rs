@@ -24,6 +24,8 @@ struct Tally {
     redo: u64,
     waits: Vec<i64>,
     cost: Option<f64>,
+    providers: BTreeMap<String, u64>,
+    fallbacks: u64,
 }
 
 impl Tally {
@@ -47,6 +49,13 @@ impl Tally {
         }
         if let Some(wait) = blocked_seconds(run, now) {
             self.waits.push(wait);
+        }
+        *self
+            .providers
+            .entry(run.provider.clone().unwrap_or_else(|| "unrouted".into()))
+            .or_default() += 1;
+        if run.fallback_reason.is_some() {
+            self.fallbacks += 1;
         }
         if let Some(cost) = run.cost {
             self.cost = Some(self.cost.unwrap_or(0.0) + cost);
@@ -89,7 +98,9 @@ impl Tally {
             "redo": self.redo,
             "human_wait": human_wait,
             "cost": cost,
-            "cost_per_verified": cost_per_verified
+            "cost_per_verified": cost_per_verified,
+            "providers": self.providers,
+            "fallbacks": self.fallbacks
         })
     }
 }
@@ -160,7 +171,9 @@ pub fn aggregate(rows: &[ReportRun], now: OffsetDateTime, days: i64) -> Value {
             "stale": "open run (queued, working, blocked) whose latest of last_signal_at and updated_at is older than 24h",
             "redo": "run with follow_up_of set, or attempts greater than 1",
             "human_wait": "time between an applied transition into blocked and the next applied transition out, an open block counts to now; median is over runs that were ever blocked, rounded down",
-            "cost": "sum of per-run cost that joins by run id; unknown when no run has one"
+            "cost": "sum of per-run cost that joins by run id; unknown when no run has one",
+            "providers": "runs per provider that started the leader; a run that never started one counts as unrouted",
+            "fallbacks": "runs whose leader started on a later provider of the [routing] policy, or exhausted it; the baseline is zero"
         },
         "projects": projects,
         "total": total.json()
@@ -566,6 +579,27 @@ mod tests {
     }
 
     #[test]
+    fn runs_per_provider_and_fallbacks_are_counted_against_a_zero_baseline() {
+        let engine = fixture();
+        let before = report(&engine);
+        assert_eq!(before["total"]["fallbacks"], 0);
+        assert_eq!(before["total"]["providers"], json!({ "unrouted": 8 }));
+        engine.set_run_route("a1", "claude", None).unwrap();
+        engine
+            .set_run_route("a2", "codex", Some("claude failed; fell back to codex"))
+            .unwrap();
+        engine.set_run_route("b1", "claude", None).unwrap();
+        let after = report(&engine);
+        assert_eq!(after["total"]["fallbacks"], 1);
+        assert_eq!(
+            after["total"]["providers"],
+            json!({ "claude": 2, "codex": 1, "unrouted": 5 })
+        );
+        assert_eq!(project(&after, "alpha")["fallbacks"], 1);
+        assert_eq!(project(&after, "beta")["fallbacks"], 0);
+    }
+
+    #[test]
     fn json_output_keys_are_stable() {
         let engine = fixture();
         let report = report(&engine);
@@ -573,8 +607,10 @@ mod tests {
         let tally = [
             "cost",
             "cost_per_verified",
+            "fallbacks",
             "human_wait",
             "lost",
+            "providers",
             "redo",
             "rejected",
             "runs",
@@ -592,7 +628,16 @@ mod tests {
         }
         assert_eq!(
             keys(&report["rules"]),
-            ["cost", "human_wait", "redo", "stale", "verified", "window"]
+            [
+                "cost",
+                "fallbacks",
+                "human_wait",
+                "providers",
+                "redo",
+                "stale",
+                "verified",
+                "window"
+            ]
         );
         assert_eq!(
             keys(&report["total"]["human_wait"]),

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 use tokio::time::Instant;
-use waggledance_core::config::{ActiveLoad, Cap, LimitsConfig, Spend};
+use waggledance_core::config::{ActiveLoad, Cap, LimitsConfig, RoutingConfig, Spend};
 use waggledance_core::domain::{
     dependency_gate, reply_event_id, DependencyGate, ReplyEvent, ReplyKind, Run,
 };
@@ -18,6 +18,7 @@ use crate::continuation::{self, Continuation};
 use crate::discovery::{self, Bounds};
 use crate::orchestrate::{self, PASEO_PANE_PREFIX};
 use crate::paseo::{self, ModeCheck, Paseo, PaseoError, TurnEnd};
+use crate::routing;
 
 pub const TICK: Duration = Duration::from_secs(2);
 const NOTICE_WINDOW: Duration = Duration::from_secs(3600);
@@ -81,6 +82,13 @@ fn started_leader(run: &Run) -> Option<&str> {
     run.pane_id
         .strip_prefix(PASEO_PANE_PREFIX)
         .filter(|a| *a != "pending")
+}
+
+fn provider_fault(e: &PaseoError) -> bool {
+    matches!(
+        e,
+        PaseoError::Spawn { .. } | PaseoError::Failed { .. } | PaseoError::Reported { .. }
+    )
 }
 
 fn gone_note(of: &str, leader: Option<&str>) -> String {
@@ -955,55 +963,105 @@ impl Delivery {
             paseo::leader_env(&run.id, request_id.as_deref()),
             &settings.permissions,
         );
-        let spec = start.spec(&prompt, env);
-        let started = self.paseo.run_and_wait(&spec, timeout);
-        let retired = std::sync::atomic::AtomicBool::new(false);
-        let found: Mutex<Option<String>> = Mutex::new(None);
-        let finder = async {
-            let id = self.new_leader(&project.id, &run.id).await;
-            *found.lock().unwrap() = Some(id.clone());
-            if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                olds.iter()
-                    .for_each(|old| self.retire(old.clone(), deadline));
+        let policy = &self.engine.config.routing;
+        let routed = policy.is_set() && paseo_settings.provider.as_deref().unwrap_or("").is_empty();
+        let mut start = start;
+        let mut excluded: Vec<String> = Vec::new();
+        let mut fallback: Option<String> = None;
+        if routed {
+            match self.route(policy, &excluded).await {
+                Some((provider, _)) => start.provider = provider,
+                None => {
+                    return self.presend_failed(
+                        &name,
+                        run,
+                        "no provider in the [routing] policy is available",
+                    )
+                }
             }
-            self.check_mode(run, &id, &mode).await;
-        };
-        tokio::pin!(started, finder);
-        let mut checked = false;
-        let result = loop {
-            tokio::select! {
-                result = &mut started => break result,
-                () = &mut finder, if !checked => checked = true,
-            }
-        };
-        let (agent, outcome) = match result {
-            Ok((id, end)) => {
-                if !checked {
-                    if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        olds.iter()
-                            .for_each(|old| self.retire(old.clone(), deadline));
+        }
+        let (agent, outcome) = loop {
+            self.record_route(run, &start.provider, fallback.as_deref());
+            let spec = start.spec(&prompt, env.clone());
+            let started = self.paseo.run_and_wait(&spec, timeout);
+            let retired = std::sync::atomic::AtomicBool::new(false);
+            let found: Mutex<Option<String>> = Mutex::new(None);
+            let finder = async {
+                let id = self.new_leader(&project.id, &run.id).await;
+                *found.lock().unwrap() = Some(id.clone());
+                if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    olds.iter()
+                        .for_each(|old| self.retire(old.clone(), deadline));
+                }
+                self.check_mode(run, &id, &mode).await;
+            };
+            tokio::pin!(started, finder);
+            let mut checked = false;
+            let result = loop {
+                tokio::select! {
+                    result = &mut started => break result,
+                    () = &mut finder, if !checked => checked = true,
+                }
+            };
+            match result {
+                Ok((id, end)) => {
+                    if !checked {
+                        if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            olds.iter()
+                                .for_each(|old| self.retire(old.clone(), deadline));
+                        }
+                        self.check_mode(run, &id, &mode).await;
                     }
-                    self.check_mode(run, &id, &mode).await;
+                    self.sent(run, &id, wd, &sent_at);
+                    break (Some(id), Ok(end));
                 }
-                self.sent(run, &id, wd, &sent_at);
-                (Some(id), Ok(end))
-            }
-            Err(e @ (PaseoError::Spawn { .. } | PaseoError::PromptFile(_))) => (None, Err(e)),
-            Err(e) => {
-                let found = found.lock().unwrap().clone();
-                let id = match found {
-                    Some(id) => Some(id),
-                    None => self
-                        .paseo
-                        .run_leaders(&project.id, &run.id)
-                        .await
-                        .ok()
-                        .and_then(|ids| ids.into_iter().next()),
-                };
-                if let Some(id) = &id {
-                    self.sent(run, id, wd, &sent_at);
+                Err(e) => {
+                    let id = if matches!(e, PaseoError::PromptFile(_) | PaseoError::Spawn { .. }) {
+                        None
+                    } else {
+                        let found = found.lock().unwrap().clone();
+                        match found {
+                            Some(id) => Some(id),
+                            None => self
+                                .paseo
+                                .run_leaders(&project.id, &run.id)
+                                .await
+                                .ok()
+                                .and_then(|ids| ids.into_iter().next()),
+                        }
+                    };
+                    if id.is_none() && routed && provider_fault(&e) {
+                        let failed = start.provider.clone();
+                        excluded.push(failed.clone());
+                        match self.route(policy, &excluded).await {
+                            Some((next, why)) => {
+                                let step = format!(
+                                    "{failed} failed to start the leader: {e}; fell back to {next} ({why})"
+                                );
+                                fallback = Some(match fallback.take() {
+                                    Some(earlier) => format!("{earlier}; {step}"),
+                                    None => step,
+                                });
+                                start.provider = next;
+                                continue;
+                            }
+                            None => {
+                                let end = format!(
+                                    "{failed} failed to start the leader: {e}; no provider left in the policy"
+                                );
+                                fallback = Some(match fallback.take() {
+                                    Some(earlier) => format!("{earlier}; {end}"),
+                                    None => end,
+                                });
+                                self.record_route(run, &failed, fallback.as_deref());
+                            }
+                        }
+                    }
+                    if let Some(id) = &id {
+                        self.sent(run, id, wd, &sent_at);
+                    }
+                    break (id, Err(e));
                 }
-                (id, Err(e))
             }
         };
         let run = Run {
@@ -1255,6 +1313,27 @@ impl Delivery {
                 }
             }
             tokio::time::sleep(self.mode_poll).await;
+        }
+    }
+
+    async fn route(&self, policy: &RoutingConfig, excluded: &[String]) -> Option<(String, String)> {
+        let available = match self.paseo.providers().await {
+            Ok(listed) => listed,
+            Err(e) => {
+                tracing::warn!("delivery could not list Paseo providers for routing: {e}");
+                policy
+                    .providers
+                    .iter()
+                    .map(|p| p.provider.clone())
+                    .collect()
+            }
+        };
+        routing::pick(&policy.providers, &available, excluded)
+    }
+
+    fn record_route(&self, run: &Run, provider: &str, fallback: Option<&str>) {
+        if let Err(e) = self.engine.set_run_route(&run.id, provider, fallback) {
+            tracing::warn!("delivery could not record run {}'s provider: {e}", run.id);
         }
     }
 
@@ -2394,6 +2473,82 @@ mod tests {
         assert_eq!(r.status("run-1"), "queued");
         assert_eq!(r.engine.run_attempts("run-1").unwrap(), Some(1));
         assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+    }
+
+    fn routed(providers: &[(&str, f64)]) -> Config {
+        let mut config = Config::default();
+        config.routing.providers = providers
+            .iter()
+            .map(|(p, score)| waggledance_core::config::RouteProvider {
+                provider: (*p).into(),
+                score: *score,
+                ..Default::default()
+            })
+            .collect();
+        config
+    }
+
+    fn run_providers(r: &Rig) -> Vec<String> {
+        r.fake
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Run(spec) => Some(spec.provider),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_failing_first_provider_falls_back_to_the_next_in_policy_and_records_why() {
+        let r = rig_with(routed(&[("codex", 1.0), ("claude", 1.0)]));
+        root_workspace(&r);
+        r.fake
+            .state
+            .lock()
+            .unwrap()
+            .failing_providers
+            .insert("codex".into());
+        r.queue("proj-1", "run-1", "one", None);
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["codex", "claude"]);
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("claude"));
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains("codex failed") && reason.contains("fell back to claude"),
+            "{reason}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_never_leaves_the_policy_and_tries_each_provider_once() {
+        let r = rig_with(routed(&[("codex", 1.0)]));
+        root_workspace(&r);
+        r.fake
+            .state
+            .lock()
+            .unwrap()
+            .failing_providers
+            .insert("codex".into());
+        r.queue("proj-1", "run-1", "one", None);
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["codex"]);
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("codex"));
+        assert!(reason.unwrap().contains("no provider left in the policy"));
+    }
+
+    #[tokio::test]
+    async fn without_a_routing_section_the_provider_is_unchanged_and_no_fallback_is_recorded() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "one", None);
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["claude"]);
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("claude"));
+        assert_eq!(reason, None);
     }
 
     fn record_verdict(r: &Rig, run: &str, verdict: &str) {

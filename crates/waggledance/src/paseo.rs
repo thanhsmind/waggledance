@@ -1208,7 +1208,7 @@ pub struct Start {
     pub title: String,
     pub labels: Vec<String>,
     pub reason: &'static str,
-    provider: String,
+    pub provider: String,
     mode: String,
     thinking: String,
 }
@@ -1386,6 +1386,7 @@ pub mod fake {
         pub workspaces: Vec<Workspace>,
         pub workspaces_fail: bool,
         pub no_providers: bool,
+        pub failing_providers: std::collections::HashSet<String>,
         pub store: Vec<StoredWorkspace>,
         pub logs: HashMap<String, String>,
         pub turn_ends: VecDeque<Option<TurnEnd>>,
@@ -1623,6 +1624,20 @@ pub mod fake {
             _timeout: Duration,
         ) -> Result<(String, TurnEnd)> {
             self.record(Call::Run(spec.clone()));
+            if self
+                .state
+                .lock()
+                .unwrap()
+                .failing_providers
+                .contains(&spec.provider)
+            {
+                return Err(PaseoError::Reported {
+                    binary: "fake".into(),
+                    command: "run".into(),
+                    code: "provider_error".into(),
+                    message: format!("{} is down", spec.provider),
+                });
+            }
             tokio::task::yield_now().await;
             let (appear_after, run_after) = {
                 let s = self.state.lock().unwrap();
