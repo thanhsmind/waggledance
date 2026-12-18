@@ -4885,4 +4885,117 @@ mod tests {
         let view = crate::upkeep::status(&r.engine).unwrap().limits;
         assert!(view.warning.unwrap().contains("unknown"));
     }
+
+    fn held_header(r: &Rig, id: &str) -> String {
+        r.delivery
+            .state
+            .lock()
+            .unwrap()
+            .headers
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn still_queued(r: &Rig, ids: &[String]) -> usize {
+        ids.iter().filter(|id| r.status(id) == "queued").count()
+    }
+
+    #[tokio::test]
+    async fn ten_upkeep_runs_under_an_upkeep_cap_of_two_leave_eight_queued_and_owner_work_sends() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_upkeep: Some(2),
+            ..LimitsConfig::default()
+        }));
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(400);
+        let upkeep: Vec<String> = (0..10).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-k{n}-1"));
+        }
+        let mut running = JoinSet::new();
+        r.delivery.tick(&mut running).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(still_queued(&r, &upkeep), 8);
+        assert_eq!(r.engine.active_load().unwrap().upkeep, 2);
+        r.queue("proj-1", "run-owner", "owner goal", Some("lead"));
+        r.delivery.tick(&mut running).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_ne!(r.status("run-owner"), "queued");
+        assert_eq!(still_queued(&r, &upkeep), 8);
+        for id in upkeep.iter().filter(|id| r.status(id) == "queued") {
+            assert!(held_header(&r, id).contains("max_active_upkeep"), "{id}");
+        }
+        while let Some(done) = running.join_next().await {
+            done.unwrap();
+        }
+        assert!(r.started_tasks().contains(&"owner goal".to_string()));
+        assert_eq!(r.started_tasks().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_full_project_holds_its_queue_while_another_project_keeps_sending() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_per_project: Some(2),
+            ..LimitsConfig::default()
+        }));
+        occupy(&r, "proj-1", "run-busy-a", "plain-a");
+        occupy(&r, "proj-1", "run-busy-b", "plain-b");
+        let first: Vec<String> = (0..3).map(|n| format!("run-p1-{n}")).collect();
+        let second: Vec<String> = (0..3).map(|n| format!("run-p2-{n}")).collect();
+        for id in &first {
+            r.queue("proj-1", id, id, None);
+        }
+        for id in &second {
+            r.queue("proj-2", id, id, None);
+        }
+        r.tick().await;
+        assert_eq!(still_queued(&r, &first), 3);
+        assert_eq!(still_queued(&r, &second), 1);
+        for id in &first {
+            assert!(
+                held_header(&r, id).contains("max_active_per_project"),
+                "{id}"
+            );
+        }
+        r.tick().await;
+        assert_eq!(still_queued(&r, &first), 3);
+        assert_eq!(still_queued(&r, &second), 0);
+    }
+
+    #[tokio::test]
+    async fn a_config_with_no_limits_section_sends_every_queued_run() {
+        let config: Config = toml::from_str("").unwrap();
+        let r = settled_rig(config);
+        occupy(&r, "proj-1", "run-busy", "upkeep-proj-1-z-1");
+        let upkeep: Vec<String> = (0..10).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-k{n}-1"));
+        }
+        r.queue("proj-2", "run-owner", "owner goal", None);
+        r.tick().await;
+        assert_eq!(still_queued(&r, &upkeep), 0);
+        assert_ne!(r.status("run-owner"), "queued");
+        assert_eq!(r.started_tasks().len(), 11);
+        assert!(!r.delivery.state.lock().unwrap().budget_warned);
+    }
+
+    #[tokio::test]
+    async fn a_zero_budget_with_unknown_cost_sends_upkeep_and_warns() {
+        let r = settled_rig(limited(LimitsConfig {
+            daily_budget_usd: Some(0.0),
+            ..LimitsConfig::default()
+        }));
+        let upkeep: Vec<String> = (0..3).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-k{n}-1"));
+        }
+        r.tick().await;
+        assert_eq!(still_queued(&r, &upkeep), 0);
+        assert!(r.delivery.state.lock().unwrap().budget_warned);
+        let view = crate::upkeep::status(&r.engine).unwrap().limits;
+        assert_eq!(view.spent_today_usd, None);
+        let warning = view.warning.unwrap();
+        assert!(warning.contains("daily_budget_usd"), "{warning}");
+        assert!(warning.contains("unknown"), "{warning}");
+    }
 }
