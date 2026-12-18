@@ -7500,4 +7500,169 @@ mod tests {
         assert_eq!(o.r.status("run-p"), "working");
         o.set.shutdown().await;
     }
+
+    const ASK_CORR: &str = "corr-ask";
+
+    struct Asking {
+        r: Rig,
+        home: tempfile::TempDir,
+        set: JoinSet<()>,
+        leader: String,
+    }
+
+    async fn blocked_on_a_permission() -> Asking {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(100);
+        r.fake.push_turn_end(TurnEnd::Permission);
+        r.fake.push_turn_end(TurnEnd::Other {
+            status: "idle".into(),
+            message: "Agent is idle.".into(),
+        });
+        r.engine
+            .insert_task(ASK_CORR, "proj-1", &now_rfc3339())
+            .unwrap();
+        let at = "2026-10-14T14:00:00Z";
+        let run = Run {
+            id: "run-ask".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: format!("Task waggledance#{ASK_CORR} from wd.\n\nchoose the database"),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, Some(ASK_CORR), None)
+            .unwrap();
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        for _ in 0..500 {
+            if r.fake.state.lock().unwrap().agents.contains_key("agent-1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        r.fake.set_permissions("agent-1", &["Write"]);
+        for _ in 0..500 {
+            if r.status("run-ask") == "blocked" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        stays(&r, "run-ask", "blocked").await;
+        let leader = leader_of(&r, "run-ask");
+        assert_eq!(leader, "agent-1");
+        Asking {
+            r,
+            home,
+            set,
+            leader,
+        }
+    }
+
+    fn ask(a: &Asking) {
+        let out = mail_as(&a.home, ASK_CORR, "question", "which database?");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        queue_after(&a.r, "run-next", &["run-ask"]);
+    }
+
+    fn open_question_corrs(r: &Rig) -> Vec<String> {
+        r.engine
+            .unanswered_questions()
+            .unwrap()
+            .into_iter()
+            .map(|q| q.corr)
+            .collect()
+    }
+
+    async fn a_result_mail_decides_nothing(a: &mut Asking, allowed: &[&str]) {
+        let sends = sends_to(&a.r, &a.leader);
+        let started = a.r.started_tasks();
+        mail_result(&a.home, ASK_CORR);
+        for _ in 0..5 {
+            a.r.delivery.tick(&mut a.set).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let r = &a.r;
+        let status = r.status("run-ask");
+        assert!(allowed.contains(&status.as_str()), "run-ask is {status}");
+        assert_eq!(open_question_corrs(r), vec![ASK_CORR.to_string()]);
+        assert_eq!(r.engine.run_acceptance("run-ask").unwrap(), None);
+        assert_ne!(
+            r.engine.get_task(ASK_CORR).unwrap().unwrap().state,
+            "closed"
+        );
+        assert!(r.engine.latest_run_result("run-ask").unwrap().is_none());
+        let gate = dependency_gate(&r.engine.run_dependencies("run-next").unwrap());
+        assert_ne!(gate, DependencyGate::Ready);
+        let next = r.status("run-next");
+        assert!(matches!(next.as_str(), "queued" | "blocked"), "{next}");
+        assert_eq!(sends_to(r, &a.leader), sends);
+        assert_eq!(r.started_tasks(), started);
+    }
+
+    #[tokio::test]
+    async fn a_result_mail_on_a_blocked_run_with_an_open_question_stands_in_for_no_human_decision()
+    {
+        let mut a = blocked_on_a_permission().await;
+        ask(&a);
+        a_result_mail_decides_nothing(&mut a, &["blocked", "done"]).await;
+        a.set.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_result_mail_on_a_done_run_with_an_open_question_stands_in_for_no_human_decision() {
+        let mut a = blocked_on_a_permission().await;
+        a.r.set_logs(&a.leader, "[User] choose the database\nasking first\n");
+        a.r.fake.set_permissions(&a.leader, &[]);
+        finish(&mut a.set).await;
+        assert_eq!(a.r.status("run-ask"), "done");
+        ask(&a);
+        a_result_mail_decides_nothing(&mut a, &["done"]).await;
+        a.set.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_dependent_of_a_done_run_with_no_verified_result_stays_queued_after_its_mail() {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        let at = "2026-10-14T14:00:00Z";
+        let run = Run {
+            id: "run-dep".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "first".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, Some("corr-dep"), None)
+            .unwrap();
+        r.tick().await;
+        assert_eq!(r.status("run-dep"), "done");
+        queue_after(&r, "run-next", &["run-dep"]);
+        mail_result(&home, "corr-dep");
+        ticks(&r, 5).await;
+        assert_eq!(r.status("run-next"), "queued");
+        assert!(r.engine.latest_run_result("run-dep").unwrap().is_none());
+        assert_eq!(
+            dependency_gate(&r.engine.run_dependencies("run-next").unwrap()),
+            DependencyGate::Waiting
+        );
+        assert_eq!(r.started_tasks(), vec!["first".to_string()]);
+    }
 }
