@@ -192,6 +192,10 @@ impl Engine {
         self.store.get_run(id)
     }
 
+    pub fn run_last_signal(&self, id: &str) -> Result<Option<String>> {
+        self.store.run_last_signal(id)
+    }
+
     pub fn list_runs(&self, project_id: &str, limit: usize) -> Result<Vec<Run>> {
         self.store.list_runs(project_id, limit)
     }

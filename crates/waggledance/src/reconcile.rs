@@ -1,0 +1,390 @@
+use anyhow::Result;
+use async_trait::async_trait;
+use serde::Serialize;
+use serde_json::{json, Value};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+use waggledance_core::domain::{Run, RunRecord};
+use waggledance_core::engine::now_rfc3339;
+use waggledance_core::repository::StatusWrite;
+use waggledance_core::Engine;
+
+use crate::herdr::wire::Snapshot;
+use crate::herdr::Herdr;
+use crate::paseo::{Paseo, PaseoError};
+
+pub const SILENT_AFTER: time::Duration = time::Duration::hours(24);
+pub const ACTOR: &str = "reconcile";
+pub const REASON: &str = "reconcile: no signal >24h";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Fresh,
+    AliveSilent,
+    CloseLost,
+    Unknown,
+}
+
+fn parse(stamp: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(stamp, &Rfc3339).ok()
+}
+
+pub fn last_signal(run: &Run, last_signal_at: Option<&str>) -> Option<OffsetDateTime> {
+    let updated = parse(&run.updated_at)?;
+    match last_signal_at.map(parse) {
+        Some(Some(signal)) => Some(signal.max(updated)),
+        Some(None) => None,
+        None => Some(updated),
+    }
+}
+
+pub fn is_silent(run: &Run, last_signal_at: Option<&str>, now: OffsetDateTime) -> bool {
+    match last_signal(run, last_signal_at) {
+        Some(at) => now - at > SILENT_AFTER,
+        None => false,
+    }
+}
+
+pub fn classify(
+    run: &Run,
+    last_signal_at: Option<&str>,
+    now: OffsetDateTime,
+    agent_alive: Option<bool>,
+) -> Verdict {
+    let Some(at) = last_signal(run, last_signal_at) else {
+        return Verdict::Unknown;
+    };
+    if now - at <= SILENT_AFTER {
+        return Verdict::Fresh;
+    }
+    match agent_alive {
+        Some(true) => Verdict::AliveSilent,
+        Some(false) => Verdict::CloseLost,
+        None => Verdict::Unknown,
+    }
+}
+
+#[async_trait]
+pub trait Liveness: Send + Sync {
+    async fn agent_alive(&self, pane_id: &str) -> Option<bool>;
+}
+
+pub struct LiveAgents<'a> {
+    paseo: &'a dyn Paseo,
+    herdr: &'a dyn Herdr,
+    snapshot: tokio::sync::OnceCell<Option<Snapshot>>,
+}
+
+impl<'a> LiveAgents<'a> {
+    pub fn new(paseo: &'a dyn Paseo, herdr: &'a dyn Herdr) -> Self {
+        Self {
+            paseo,
+            herdr,
+            snapshot: tokio::sync::OnceCell::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl Liveness for LiveAgents<'_> {
+    async fn agent_alive(&self, pane_id: &str) -> Option<bool> {
+        if let Some(agent) = pane_id.strip_prefix("paseo:") {
+            return match self.paseo.inspect(agent).await {
+                Ok(state) => Some(!state.archived),
+                Err(PaseoError::Reported { code, .. }) if code == "AGENT_NOT_FOUND" => Some(false),
+                Err(_) => None,
+            };
+        }
+        let snapshot = self
+            .snapshot
+            .get_or_init(|| async { self.herdr.snapshot().await.ok() })
+            .await
+            .as_ref()?;
+        Some(
+            snapshot.panes.iter().any(|p| p.pane_id == pane_id)
+                || snapshot.agents.iter().any(|a| a.pane_id == pane_id),
+        )
+    }
+}
+
+pub struct Silent {
+    pub record: RunRecord,
+    pub last_signal_at: Option<String>,
+}
+
+pub fn silent_open_runs(
+    engine: &Engine,
+    project: Option<&str>,
+    now: OffsetDateTime,
+) -> Result<Vec<Silent>> {
+    let mut silent = Vec::new();
+    for record in engine.list_open_runs()? {
+        if project.is_some_and(|p| p != record.run.project_id) {
+            continue;
+        }
+        let last_signal_at = engine.run_last_signal(&record.run.id)?;
+        if is_silent(&record.run, last_signal_at.as_deref(), now) {
+            silent.push(Silent {
+                record,
+                last_signal_at,
+            });
+        }
+    }
+    Ok(silent)
+}
+
+pub fn stale_count(engine: &Engine, now: OffsetDateTime) -> Result<usize> {
+    Ok(silent_open_runs(engine, None, now)?.len())
+}
+
+pub fn stale_line(count: usize) -> String {
+    format!("stale runs: {count} open run(s) silent >24h")
+}
+
+pub async fn reconcile(
+    engine: &Engine,
+    liveness: &dyn Liveness,
+    project: Option<&str>,
+    apply: bool,
+    now: OffsetDateTime,
+) -> Result<Value> {
+    let mut rows = Vec::new();
+    let mut closed = 0usize;
+    for silent in silent_open_runs(engine, project, now)? {
+        let run = &silent.record.run;
+        let alive = liveness.agent_alive(&run.pane_id).await;
+        let verdict = classify(run, silent.last_signal_at.as_deref(), now, alive);
+        let mut row = json!({
+            "run_id": run.id,
+            "project_id": run.project_id,
+            "status": run.status,
+            "pane_id": run.pane_id,
+            "updated_at": run.updated_at,
+            "last_signal_at": silent.last_signal_at,
+            "verdict": verdict,
+        });
+        if apply && verdict == Verdict::CloseLost {
+            let outcome = match engine.update_run_status(
+                &run.id,
+                "lost",
+                &now_rfc3339(),
+                None,
+                None,
+                ACTOR,
+                Some(REASON),
+            ) {
+                Ok(StatusWrite::Applied) => {
+                    closed += 1;
+                    "closed".to_string()
+                }
+                Ok(StatusWrite::Refused { current }) => format!("refused: already {current}"),
+                Ok(StatusWrite::Missing) => "refused: run missing".to_string(),
+                Err(e) => format!("error: {e}"),
+            };
+            row["result"] = json!(outcome);
+        }
+        rows.push(row);
+    }
+    Ok(json!({
+        "applied": apply,
+        "silent_after_hours": 24,
+        "closed": closed,
+        "runs": rows,
+    }))
+}
+
+pub fn run_cli(project: Option<&str>, apply: bool) -> Result<Value> {
+    let engine = crate::runtime::build_engine()?;
+    let paseo = crate::paseo::PaseoCli::new(&engine.config.paseo);
+    let socket = crate::herdr::socket::default_socket_path()
+        .unwrap_or_else(|_| std::path::PathBuf::from("/nonexistent/herdr.sock"));
+    let herdr = crate::herdr::socket::SocketHerdr::new(socket);
+    let liveness = LiveAgents::new(&paseo, &herdr);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(reconcile(
+        &engine,
+        &liveness,
+        project,
+        apply,
+        OffsetDateTime::now_utc(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use waggledance_core::SqliteStore;
+
+    fn at(hours_ago: i64, now: OffsetDateTime) -> String {
+        (now - time::Duration::hours(hours_ago))
+            .format(&Rfc3339)
+            .unwrap()
+    }
+
+    fn run(id: &str, pane: &str, status: &str, updated_at: &str) -> Run {
+        Run {
+            id: id.into(),
+            project_id: "p1".into(),
+            pane_id: pane.into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: String::new(),
+            marker: "m".into(),
+            status: status.into(),
+            created_at: updated_at.into(),
+            updated_at: updated_at.into(),
+        }
+    }
+
+    struct Fake(HashMap<String, Option<bool>>);
+
+    #[async_trait]
+    impl Liveness for Fake {
+        async fn agent_alive(&self, pane_id: &str) -> Option<bool> {
+            self.0.get(pane_id).copied().flatten()
+        }
+    }
+
+    fn engine_with(rows: &[(&str, &str, &str, i64)], now: OffsetDateTime) -> Engine {
+        let engine = Engine::new(
+            SqliteStore::open_in_memory().unwrap(),
+            waggledance_core::Config::default(),
+        );
+        for (id, pane, status, hours) in rows {
+            let stamp = at(*hours, now);
+            engine
+                .insert_run(&run(id, pane, status, &stamp), None)
+                .unwrap();
+        }
+        engine
+    }
+
+    #[test]
+    fn classify_a_recent_run_is_fresh_whatever_the_agent_says() {
+        let now = OffsetDateTime::now_utc();
+        let r = run("r", "paseo:a", "working", &at(23, now));
+        assert_eq!(classify(&r, None, now, Some(false)), Verdict::Fresh);
+        assert_eq!(classify(&r, None, now, None), Verdict::Fresh);
+    }
+
+    #[test]
+    fn classify_uses_the_later_of_last_signal_and_updated_at() {
+        let now = OffsetDateTime::now_utc();
+        let r = run("r", "paseo:a", "working", &at(48, now));
+        let fresh_signal = at(1, now);
+        assert_eq!(
+            classify(&r, Some(&fresh_signal), now, Some(false)),
+            Verdict::Fresh
+        );
+        let old_signal = at(72, now);
+        assert_eq!(
+            classify(&r, Some(&old_signal), now, Some(false)),
+            Verdict::CloseLost
+        );
+    }
+
+    #[test]
+    fn classify_a_silent_run_follows_its_agents_liveness() {
+        let now = OffsetDateTime::now_utc();
+        let r = run("r", "paseo:a", "working", &at(30, now));
+        assert_eq!(classify(&r, None, now, Some(true)), Verdict::AliveSilent);
+        assert_eq!(classify(&r, None, now, Some(false)), Verdict::CloseLost);
+        assert_eq!(classify(&r, None, now, None), Verdict::Unknown);
+    }
+
+    #[test]
+    fn classify_an_unparsable_stamp_is_unknown() {
+        let now = OffsetDateTime::now_utc();
+        let r = run("r", "paseo:a", "working", "garbage");
+        assert_eq!(classify(&r, None, now, Some(false)), Verdict::Unknown);
+        let good = run("r", "paseo:a", "working", &at(30, now));
+        assert_eq!(
+            classify(&good, Some("garbage"), now, Some(false)),
+            Verdict::Unknown
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_lists_verdicts_and_writes_nothing() {
+        let now = OffsetDateTime::now_utc();
+        let engine = engine_with(&[("old", "paseo:gone", "working", 30)], now);
+        let live = Fake(HashMap::from([("paseo:gone".to_string(), Some(false))]));
+        let out = reconcile(&engine, &live, None, false, now).await.unwrap();
+        assert_eq!(out["runs"][0]["verdict"], "close_lost");
+        assert!(out["runs"][0].get("result").is_none());
+        assert_eq!(engine.get_run("old").unwrap().unwrap().status, "working");
+        assert!(engine
+            .run_transitions("old")
+            .unwrap()
+            .iter()
+            .all(|t| t.actor != ACTOR));
+    }
+
+    #[tokio::test]
+    async fn apply_closes_only_close_lost_rows_through_the_guarded_path() {
+        let now = OffsetDateTime::now_utc();
+        let engine = engine_with(
+            &[
+                ("gone", "paseo:gone", "working", 30),
+                ("alive", "paseo:alive", "queued", 30),
+                ("unknown", "paseo:unknown", "blocked", 30),
+                ("fresh", "paseo:fresh", "working", 2),
+                ("done", "paseo:done", "done", 30),
+            ],
+            now,
+        );
+        let live = Fake(HashMap::from([
+            ("paseo:gone".to_string(), Some(false)),
+            ("paseo:alive".to_string(), Some(true)),
+            ("paseo:unknown".to_string(), None),
+            ("paseo:fresh".to_string(), Some(false)),
+            ("paseo:done".to_string(), Some(false)),
+        ]));
+        let out = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(out["closed"], 1);
+        assert_eq!(out["runs"].as_array().unwrap().len(), 3);
+        let status = |id: &str| engine.get_run(id).unwrap().unwrap().status;
+        assert_eq!(status("gone"), "lost");
+        assert_eq!(status("alive"), "queued");
+        assert_eq!(status("unknown"), "blocked");
+        assert_eq!(status("fresh"), "working");
+        assert_eq!(status("done"), "done");
+        let transitions = engine.run_transitions("gone").unwrap();
+        let last = transitions.last().unwrap();
+        assert_eq!(last.actor, ACTOR);
+        assert_eq!(last.reason.as_deref(), Some(REASON));
+        assert!(last.applied);
+    }
+
+    #[tokio::test]
+    async fn the_project_filter_leaves_other_projects_alone() {
+        let now = OffsetDateTime::now_utc();
+        let engine = engine_with(&[("a", "paseo:a", "working", 30)], now);
+        let live = Fake(HashMap::from([("paseo:a".to_string(), Some(false))]));
+        let out = reconcile(&engine, &live, Some("other"), true, now)
+            .await
+            .unwrap();
+        assert_eq!(out["runs"].as_array().unwrap().len(), 0);
+        assert_eq!(engine.get_run("a").unwrap().unwrap().status, "working");
+    }
+
+    #[test]
+    fn stale_count_counts_open_runs_silent_over_a_day() {
+        let now = OffsetDateTime::now_utc();
+        let engine = engine_with(
+            &[
+                ("a", "p:a", "working", 30),
+                ("b", "p:b", "queued", 25),
+                ("c", "p:c", "working", 1),
+                ("d", "p:d", "done", 99),
+            ],
+            now,
+        );
+        assert_eq!(stale_count(&engine, now).unwrap(), 2);
+        assert_eq!(stale_line(2), "stale runs: 2 open run(s) silent >24h");
+    }
+}

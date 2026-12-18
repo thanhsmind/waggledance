@@ -18,6 +18,7 @@ mod orchestrate;
 mod panes;
 mod paseo;
 mod reaper;
+mod reconcile;
 mod reply;
 mod runtime;
 mod service;

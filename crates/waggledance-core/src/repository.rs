@@ -656,6 +656,16 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn run_last_signal(&self, id: &str) -> Result<Option<String>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare("SELECT last_signal_at FROM runs WHERE id=?1")?;
+        let mut rows = stmt.query(params![id])?;
+        Ok(match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => None,
+        })
+    }
+
     pub fn get_run(&self, id: &str) -> Result<Option<Run>> {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(

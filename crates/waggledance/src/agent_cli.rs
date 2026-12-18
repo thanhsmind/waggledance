@@ -40,6 +40,18 @@ pub fn run(command: Command) -> Result<()> {
         Command::Search { text } => search(&text.join(" ")),
         Command::Intake { action } => intake(action)?,
         Command::Upkeep { action } => upkeep(action)?,
+        Command::Runs {
+            project,
+            action:
+                Some(RunsAction::Reconcile {
+                    apply,
+                    project: own,
+                }),
+            ..
+        } => crate::reconcile::run_cli(
+            own.as_ref().or(project.as_ref()).map(String::as_str),
+            *apply,
+        )?,
         other => {
             let call = build(other)?;
             let response = crate::mcp::call_tool(call.tool, call.args.clone())?;
@@ -233,6 +245,9 @@ fn build(command: &Command) -> Result<Call> {
                 Some(RunsAction::Show { run_id }) => {
                     args["run_id"] = json!(run_id);
                     Shape::Plain
+                }
+                Some(RunsAction::Reconcile { .. }) => {
+                    return Err(anyhow!("reconcile runs locally, not through the daemon"))
                 }
                 None => Shape::Runs,
             };
