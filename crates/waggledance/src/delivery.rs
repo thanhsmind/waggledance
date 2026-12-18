@@ -2542,6 +2542,47 @@ mod tests {
         assert!(transcript.contains("codex is down"), "{transcript}");
     }
 
+    #[tokio::test]
+    async fn three_providers_each_reporting_failure_end_the_run_lost_naming_the_last() {
+        let mut r = rig_with(routed(&[("codex", 3.0), ("claude", 2.0), ("gemini", 1.0)]));
+        root_workspace(&r);
+        r.delivery.paseo = Arc::new(ThreeOffered {
+            inner: r.fake.clone(),
+        });
+        {
+            let mut state = r.fake.state.lock().unwrap();
+            for provider in ["codex", "claude", "gemini"] {
+                state.failing_providers.insert(provider.into());
+            }
+        }
+        r.queue("proj-1", "run-1", "one", None);
+        r.tick().await;
+        let tried = run_providers(&r);
+        assert_eq!(tried, ["codex", "claude", "gemini"]);
+        assert_eq!(r.status("run-1"), "lost");
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("gemini"));
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains("gemini failed to start the leader")
+                && reason.ends_with("no provider left in the policy"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("fell back to claude") && reason.contains("fell back to gemini"),
+            "{reason}"
+        );
+        let last = r.engine.run_transitions("run-1").unwrap().pop().unwrap();
+        assert_eq!(last.to_status, "lost");
+        assert!(last.applied);
+        r.tick().await;
+        r.tick().await;
+        assert_eq!(r.status("run-1"), "lost");
+        assert_eq!(run_providers(&r), ["codex", "claude", "gemini"]);
+        let transcript = r.transcript("run-1");
+        assert!(transcript.contains("gemini is down"), "{transcript}");
+    }
+
     struct SpawnDown {
         inner: Arc<FakePaseo>,
         attempts: std::sync::atomic::AtomicUsize,
@@ -2584,6 +2625,79 @@ mod tests {
                 binary: "fake".into(),
                 message: "provider binary missing".into(),
             })
+        }
+        async fn send_and_wait(
+            &self,
+            id: &str,
+            text: &str,
+            timeout: Duration,
+        ) -> paseo::Result<TurnEnd> {
+            self.inner.send_and_wait(id, text, timeout).await
+        }
+        async fn send(&self, id: &str, text: &str) -> paseo::Result<()> {
+            self.inner.send(id, text).await
+        }
+        async fn wait(&self, id: &str, timeout: Duration) -> paseo::Result<TurnEnd> {
+            self.inner.wait(id, timeout).await
+        }
+        async fn logs_since(&self, id: &str, since: &str) -> paseo::Result<String> {
+            self.inner.logs_since(id, since).await
+        }
+        async fn archive(&self, id: &str) -> paseo::Result<()> {
+            self.inner.archive(id).await
+        }
+        async fn permit(&self, id: &str, req_id: &str, allow: bool) -> paseo::Result<()> {
+            self.inner.permit(id, req_id, allow).await
+        }
+        async fn permits(&self) -> paseo::Result<Vec<paseo::Permit>> {
+            self.inner.permits().await
+        }
+        async fn runtime_mode(&self, id: &str) -> paseo::Result<Option<String>> {
+            self.inner.runtime_mode(id).await
+        }
+        async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
+            self.inner.set_mode(id, mode).await
+        }
+    }
+
+    struct ThreeOffered {
+        inner: Arc<FakePaseo>,
+    }
+
+    #[async_trait::async_trait]
+    impl Paseo for ThreeOffered {
+        async fn run_leaders(&self, project_id: &str, run_id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.run_leaders(project_id, run_id).await
+        }
+        async fn all_leaders(&self) -> paseo::Result<Vec<String>> {
+            self.inner.all_leaders().await
+        }
+        async fn inspect(&self, id: &str) -> paseo::Result<paseo::AgentState> {
+            self.inner.inspect(id).await
+        }
+        async fn children(&self, id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.children(id).await
+        }
+        async fn workspaces(&self) -> paseo::Result<Vec<paseo::Workspace>> {
+            self.inner.workspaces().await
+        }
+        async fn providers(&self) -> paseo::Result<Vec<String>> {
+            let mut offered = self.inner.providers().await?;
+            offered.push("gemini".into());
+            Ok(offered)
+        }
+        fn stored_workspaces(&self) -> Vec<paseo::StoredWorkspace> {
+            self.inner.stored_workspaces()
+        }
+        async fn create_workspace(&self, path: &std::path::Path) -> paseo::Result<String> {
+            self.inner.create_workspace(path).await
+        }
+        async fn run_and_wait(
+            &self,
+            spec: &paseo::RunSpec,
+            timeout: Duration,
+        ) -> paseo::Result<(String, TurnEnd)> {
+            self.inner.run_and_wait(spec, timeout).await
         }
         async fn send_and_wait(
             &self,
