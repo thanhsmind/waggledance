@@ -2991,6 +2991,35 @@ mod tests {
         assert_eq!(leader_mode(&custom, &none, "pilot"), "acceptEdits");
     }
 
+    #[tokio::test]
+    async fn a_config_without_safe_mode_pilot_keeps_every_project_on_bypass() {
+        let config: waggledance_core::Config =
+            toml::from_str("[paseo]\nenabled = true\nsafe_mode = \"acceptEdits\"\n").unwrap();
+        assert!(config.paseo.safe_mode_pilot.is_empty());
+        let none = ProjectPaseo::default();
+        for id in ["proj-1", "proj-2", "default", "acceptEdits", ""] {
+            assert_eq!(
+                leader_mode(&config.paseo, &none, id),
+                "bypassPermissions",
+                "{id}"
+            );
+        }
+        let fake = FakePaseo::default();
+        let dir = tempfile::tempdir().unwrap();
+        fake.add_workspace("wks_root", "local", dir.path());
+        let spec = resolve_leader(
+            &fake,
+            &config.paseo,
+            &none,
+            &project(dir.path()),
+            "run-1",
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(spec.mode, "bypassPermissions");
+    }
+
     #[test]
     fn a_mode_outside_allowed_modes_is_refused_naming_the_list_and_never_upgraded() {
         let open = ProjectPermissions::default();

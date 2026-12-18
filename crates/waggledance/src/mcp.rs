@@ -5850,6 +5850,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mcp_task_approve_deny_and_timeout_each_settle_the_request_their_own_way() {
+        let (engine, project, data_dir, fake) = task_rig("task-permit-matrix");
+        for (req, at) in [
+            ("req-a", "2026-10-22T10:05:00Z"),
+            ("req-d", "2026-10-22T10:06:00Z"),
+            ("req-t", "2026-10-22T10:07:00Z"),
+        ] {
+            engine
+                .insert_permission_request(&permission(req, at))
+                .unwrap();
+        }
+        let open = || -> Vec<String> {
+            let mut ids: Vec<String> = engine
+                .unanswered_permission_requests("t-1")
+                .unwrap()
+                .into_iter()
+                .map(|r| r.req_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let call = |action: &str, req: &str| {
+            task_call(
+                &engine,
+                &fake,
+                &data_dir,
+                json!({ "corr": "t-1", "action": action, "req_id": req }),
+            )
+        };
+
+        let approve = call("allow", "req-a").await;
+        assert_ne!(approve["result"]["isError"], true, "{approve}");
+        assert_eq!(approve["result"]["structuredContent"]["answer"], "allow");
+        assert_eq!(open(), ["req-d", "req-t"]);
+
+        let deny = call("deny", "req-d").await;
+        assert_ne!(deny["result"]["isError"], true, "{deny}");
+        assert_eq!(deny["result"]["structuredContent"]["answer"], "deny");
+        assert_eq!(open(), ["req-t"]);
+
+        fake.state.lock().unwrap().permit_fails = true;
+        let timeout = call("allow", "req-t").await;
+        assert_eq!(timeout["result"]["isError"], true, "{timeout}");
+        assert!(
+            timeout["result"]["structuredContent"].is_null(),
+            "{timeout}"
+        );
+        assert!(text_of(&timeout).contains("timed out"), "{timeout}");
+        assert_eq!(open(), ["req-t"]);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                paseo::fake::Call::Permit("lead-1".into(), "req-a".into(), true),
+                paseo::fake::Call::Permit("lead-1".into(), "req-d".into(), false),
+                paseo::fake::Call::Permit("lead-1".into(), "req-t".into(), true),
+            ]
+        );
+        assert_ne!(engine.get_task("t-1").unwrap().unwrap().state, "closed");
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[tokio::test]
     async fn a_permit_lookup_that_fails_grants_nothing() {
         let (engine, project, data_dir, fake) = task_rig("task-permit-lookup");
         let resp = task_call(

@@ -1730,6 +1730,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pilot_run_records_the_safe_mode_asked_and_the_mode_paseo_reports_apart() {
+        let mut config = pilot_config();
+        config.paseo.safe_mode = "acceptEdits".into();
+        let r = rig_with(config);
+        root_workspace(&r);
+        r.fake
+            .script_modes("agent-1", &[Some("bypassPermissions")], true);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(started_spec(&r).unwrap().mode, "acceptEdits");
+        assert_eq!(
+            r.engine.run_modes("run-1").unwrap(),
+            (Some("acceptEdits".into()), Some("bypassPermissions".into()))
+        );
+        let resp = crate::mcp::call_tool_on(
+            &r.engine,
+            "waggledance_runs",
+            serde_json::json!({ "run_id": "run-1" }),
+        );
+        let row = &resp["result"]["structuredContent"]["runs"][0];
+        assert_eq!(row["mode_requested"], "acceptEdits", "{resp}");
+        assert_eq!(row["mode_effective"], "bypassPermissions", "{resp}");
+    }
+
+    #[tokio::test]
     async fn a_non_pilot_project_keeps_bypass_while_a_pilot_exists() {
         let r = rig_with(pilot_config());
         let root = r.engine.get_project("proj-2").unwrap().unwrap().root_path;

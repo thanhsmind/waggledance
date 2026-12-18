@@ -875,6 +875,100 @@ mod tests {
         );
     }
 
+    fn permit_rig() -> (Engine, tempfile::TempDir) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("paseo");
+        let log = dir.path().join("permit.log");
+        let hang = dir.path().join("hang");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  ls) echo '[]' ;;\n  permit)\n    echo \"$*\" >> '{}'\n    if [ -f '{}' ]; then exec sleep 60; fi\n    echo '{{}}' ;;\nesac\n",
+                log.display(),
+                hang.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = Config::default();
+        config.paseo.enabled = Some(true);
+        config.paseo.binary = bin.to_string_lossy().into_owned();
+        config.terminal.notify_enabled = false;
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), config);
+        let project = engine.register(dir.path(), Some("permits")).unwrap();
+        engine
+            .insert_task("t-1", &project.id, "2026-12-18T00:00:00Z")
+            .unwrap();
+        engine
+            .mark_task_delivered("t-1", "lead-1", "2026-12-18T00:01:00Z")
+            .unwrap();
+        (engine, dir)
+    }
+
+    fn ask(engine: &Engine, req_id: &str) {
+        engine
+            .insert_permission_request(&waggledance_core::domain::PermissionRequest {
+                req_id: req_id.into(),
+                corr: "t-1".into(),
+                leader_id: "lead-1".into(),
+                tool: "Bash".into(),
+                description: "rm -rf build".into(),
+                seen_at: "2026-12-18T00:02:00Z".into(),
+                answered_at: None,
+                closed_at: None,
+            })
+            .unwrap();
+    }
+
+    fn open_requests(engine: &Engine) -> Vec<String> {
+        engine
+            .unanswered_permission_requests("t-1")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.req_id)
+            .collect()
+    }
+
+    #[test]
+    fn task_allow_and_deny_from_the_cli_reach_paseo_and_answer_the_request() {
+        let (engine, dir) = permit_rig();
+        ask(&engine, "req-a");
+        ask(&engine, "req-d");
+        let allowed = exec(&engine, &["task", "t-1", "allow", "--req-id", "req-a"]).unwrap();
+        assert_eq!(allowed["answer"], "allow", "{allowed}");
+        assert_eq!(allowed["req_id"], "req-a");
+        assert_eq!(open_requests(&engine), ["req-d"]);
+        let denied = exec(&engine, &["task", "t-1", "deny"]).unwrap();
+        assert_eq!(denied["answer"], "deny", "{denied}");
+        assert_eq!(denied["req_id"], "req-d");
+        assert!(open_requests(&engine).is_empty());
+        let log = std::fs::read_to_string(dir.path().join("permit.log")).unwrap();
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            [
+                "permit allow lead-1 req-a --json",
+                "permit deny lead-1 req-d --json"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cli_permit_that_times_out_exits_with_an_error_and_grants_nothing() {
+        let (engine, dir) = permit_rig();
+        ask(&engine, "req-1");
+        std::fs::write(dir.path().join("hang"), "").unwrap();
+        let err = exec(&engine, &["task", "t-1", "allow"]).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("permit allow lead-1 req-1 failed"), "{text}");
+        assert!(text.contains("timed out"), "{text}");
+        assert_eq!(open_requests(&engine), ["req-1"]);
+        std::fs::remove_file(dir.path().join("hang")).unwrap();
+        let denied = exec(&engine, &["task", "t-1", "deny"]).unwrap();
+        assert_eq!(denied["answer"], "deny", "{denied}");
+        assert!(open_requests(&engine).is_empty());
+    }
+
     #[test]
     fn task_allow_and_deny_map_to_the_same_tool_with_the_request_id() {
         for verb in ["allow", "deny"] {
