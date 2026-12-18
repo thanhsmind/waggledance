@@ -26,6 +26,7 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 ## Storage and display (record-only, D14)
 
 - `verification.rs` ingests a result and never writes run status: a result for a terminal run is stored with `late=1` and the run stays terminal. Run state, verification and acceptance are three separate reads; `done` is not verified.
+- A Bee acceptance state `not_required` reads pending on every surface (ingest, show, runs), per CONTEXT D3 and protocol-v1 section 5; `AcceptanceState` has no `NotRequired` value, so no surface can print it.
 - The expectation comes from the run row (`expected_revision`, `criteria`). When a run has no stored criteria, ingest requires every criterion id the result itself lists. Guess: a result listing none then verifies on project and request match alone; dispatch should store criteria (wd.request/v1) so this fallback stops mattering.
 - `run_acceptance.actor` has a CHECK of `human`, so no auto path can write acceptance. `task accept` refuses unverified runs unless `--override-unverified`; the override is kept in the note. Adding any acceptance caller means passing through `verification::accept`.
 - Fetching runs one fixed argv built from `BEE_RESULT_ARGV` plus the request id, validated to `[A-Za-z0-9._:-]{1,128}`. The verb name is unconfirmed by Beehive; change it only in that const.
