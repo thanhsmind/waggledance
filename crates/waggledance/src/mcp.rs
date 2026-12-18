@@ -343,6 +343,7 @@ fn dispatch_schema() -> Value {
                 "leader": { "type": "boolean", "description": "true sends the task to the project's Paseo leader — mutually exclusive with preset and pane_id" },
                 "task": { "type": "string", "description": "The task text sent to the agent" },
                 "request_id": { "type": "string", "description": "Caller-chosen id for this request — pass one on every call so a retry never sends twice" },
+                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "With leader: true only — run_ids or request_ids of this project's runs that must all be verified before this run is sent; the run waits queued, a dependency that ends rejected, lost, dismissed or timeout blocks it, and an unknown id or a cycle is refused" },
                 "follow_up_of": { "type": "string", "description": "With leader: true only — the run_id or request_id of a run in this project whose leader should take this task as a follow-up instead of a new leader" },
                 "handoff": { "type": "boolean", "description": "With leader: true and follow_up_of — true starts a fresh leader that takes over that run's family and retires the older leader; false opts out of the automatic handoff" },
                 "steer": { "type": "boolean", "description": "With leader: true and follow_up_of — true sends the task to that run's leader as a context-only note about nearby work, never as work to build; never with handoff: true" },
@@ -1510,6 +1511,28 @@ fn handle_dispatch(
         .get("follow_up_of")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
+    let depends_on: Vec<String> = match args.get("depends_on") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut ids = Vec::new();
+            for item in items {
+                match item.as_str().filter(|s| !s.is_empty()) {
+                    Some(dep) => ids.push(dep.to_string()),
+                    None => {
+                        return tool_error(id, "\"depends_on\" must be a list of non-empty ids")
+                    }
+                }
+            }
+            ids
+        }
+        Some(_) => return tool_error(id, "\"depends_on\" must be a list of ids"),
+    };
+    if !depends_on.is_empty() && !leader {
+        return tool_error(
+            id,
+            "\"depends_on\" goes only with \"leader\": true — only a queued leader run can wait",
+        );
+    }
     let handoff_arg = args.get("handoff").and_then(Value::as_bool);
     if handoff_arg == Some(true) && !leader {
         return tool_error(
@@ -1530,6 +1553,12 @@ fn handle_dispatch(
             id,
             "\"steer\": true goes only with \"leader\": true and \"follow_up_of\" — it names \
              the running leader that takes the note",
+        );
+    }
+    if steer && !depends_on.is_empty() {
+        return tool_error(
+            id,
+            "\"depends_on\" cannot be used with \"steer\": true — a steer note goes at once to a running leader",
         );
     }
     if steer && handoff_arg == Some(true) {
@@ -1653,6 +1682,10 @@ fn handle_dispatch(
             Ok(origin) => origin,
             Err(refusal) => return tool_error(id, &refusal),
         };
+        let depends_on = match engine.resolve_dependencies(&project.id, request_id, &depends_on) {
+            Ok(ids) => ids,
+            Err(refusal) => return tool_error(id, &refusal),
+        };
         let follow = match resolve_follow_up(
             engine,
             &project,
@@ -1683,6 +1716,7 @@ fn handle_dispatch(
                 origin,
                 reply_route: reply_route.as_ref(),
                 runtime,
+                depends_on: &depends_on,
             },
             &resolve_data_dir(None),
         );
@@ -1871,6 +1905,7 @@ struct LeaderRequest<'a> {
     origin: Option<TaskOrigin>,
     reply_route: Option<&'a RouteId>,
     runtime: LeaderRuntime,
+    depends_on: &'a [String],
 }
 
 struct ResolvedFollowUp {
@@ -1959,6 +1994,7 @@ fn dispatch_to_leader(
         origin,
         reply_route,
         runtime,
+        depends_on,
     } = request;
     let steered;
     let task = match steer {
@@ -1996,11 +2032,18 @@ fn dispatch_to_leader(
         created_at: now.clone(),
         updated_at: now,
     };
-    let stored =
-        match engine.insert_leader_run(&run, request_id, caller, follow_up_of, handoff, &runtime) {
-            Ok(stored) => stored,
-            Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
-        };
+    let stored = match engine.insert_leader_run_after(
+        &run,
+        request_id,
+        caller,
+        follow_up_of,
+        handoff,
+        &runtime,
+        depends_on,
+    ) {
+        Ok(stored) => stored,
+        Err(e) => return tool_error(id, &format!("run persistence failed: {e}")),
+    };
     if stored != run.id {
         return match engine.get_run(&stored) {
             Ok(Some(existing)) => duplicate(id, &existing),
@@ -2170,6 +2213,7 @@ async fn task_action(
                 &project,
                 &body,
                 LeaderRequest {
+                    depends_on: &[],
                     request_id: Some(&format!("{corr}:{n}")),
                     caller: Some(paseo::WD_CALLER),
                     follow_up_of: None,
@@ -2334,6 +2378,7 @@ async fn run_family_action(
                     &project,
                     &body,
                     LeaderRequest {
+                        depends_on: &[],
                         request_id: Some(&format!("{corr}:{n}")),
                         caller: root.caller.as_deref(),
                         follow_up_of: Some(&newest.run.id),
@@ -2752,6 +2797,15 @@ fn handle_runs(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
             row["mode_effective"] = json!(effective);
             if run_id.is_some() {
                 row["task"] = json!(r.task);
+                let deps = engine.run_dependencies(&r.id).unwrap_or_default();
+                row["depends_on"] = json!(deps
+                    .iter()
+                    .map(|d| json!({
+                        "run_id": d.run_id,
+                        "run_state": d.status,
+                        "verification": d.verification.as_deref().unwrap_or("unverified"),
+                    }))
+                    .collect::<Vec<_>>());
             }
             row
         })
@@ -4698,6 +4752,7 @@ mod tests {
             project,
             task,
             LeaderRequest {
+                depends_on: &[],
                 request_id,
                 caller: Some("agent-caller"),
                 follow_up_of: None,
@@ -5315,6 +5370,7 @@ mod tests {
             &project,
             "ship it",
             LeaderRequest {
+                depends_on: &[],
                 request_id: Some("corr-9"),
                 caller: Some(paseo::WD_CALLER),
                 follow_up_of: None,
@@ -5374,6 +5430,7 @@ mod tests {
                 &project,
                 "ship it",
                 LeaderRequest {
+                    depends_on: &[],
                     request_id: Some(corr),
                     caller: Some(paseo::WD_CALLER),
                     follow_up_of: None,
@@ -5402,6 +5459,7 @@ mod tests {
                 &project,
                 "ship it",
                 LeaderRequest {
+                    depends_on: &[],
                     request_id: Some(request_id),
                     caller: Some(paseo::WD_CALLER),
                     follow_up_of: None,
@@ -5439,6 +5497,7 @@ mod tests {
                 &project,
                 task,
                 LeaderRequest {
+                    depends_on: &[],
                     request_id: Some(request_id),
                     caller,
                     follow_up_of: None,
@@ -5510,6 +5569,39 @@ mod tests {
         let queued = engine.list_queued_paseo_runs(&project.id).unwrap();
         let tasks: Vec<&str> = queued.iter().map(|r| r.task.as_str()).collect();
         assert_eq!(tasks, ["one", "two"]);
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn depends_on_is_refused_without_leader_and_with_unknown_ids() {
+        let (engine, project, _) = leader_engine("deps-refuse", true, true, true);
+        let pane = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({ "project": project.id, "task": "t", "pane_id": "p-1", "depends_on": ["x"] }),
+        );
+        assert_eq!(pane["result"]["isError"], true, "{pane}");
+        assert!(text_of(&pane).contains("depends_on"));
+        let unknown = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({ "project": project.id, "task": "t", "leader": true, "depends_on": ["nope"] }),
+        );
+        assert_eq!(unknown["result"]["isError"], true, "{unknown}");
+        assert!(text_of(&unknown).contains("nope"));
+        let own = call_tool(
+            &engine,
+            "waggledance_dispatch",
+            json!({
+                "project": project.id, "task": "t", "leader": true,
+                "request_id": "r-1", "depends_on": ["r-1"]
+            }),
+        );
+        assert!(text_of(&own).contains("cycle"), "{own}");
+        assert!(engine
+            .list_queued_paseo_runs(&project.id)
+            .unwrap()
+            .is_empty());
         std::fs::remove_dir_all(&project.root_path).ok();
     }
 
@@ -6584,6 +6676,7 @@ mod tests {
             &project,
             "check status",
             LeaderRequest {
+                depends_on: &[],
                 request_id: Some("req-a"),
                 caller: None,
                 follow_up_of: None,
@@ -6613,6 +6706,7 @@ mod tests {
             &project,
             "plain task",
             LeaderRequest {
+                depends_on: &[],
                 request_id: Some("req-plain"),
                 caller: None,
                 follow_up_of: None,
@@ -6640,6 +6734,7 @@ mod tests {
             &project,
             "follow up",
             LeaderRequest {
+                depends_on: &[],
                 request_id: None,
                 caller: None,
                 follow_up_of: follow.follow_up_of.as_deref(),

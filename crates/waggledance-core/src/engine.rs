@@ -1,8 +1,8 @@
 use crate::config::Config;
 use crate::domain::{
     InboxMessage, LeaderHold, LeaderRuntime, PermissionRequest, Project, ReplyDelivery, ReplyEvent,
-    RouteId, Run, RunAcceptance, RunExpectation, RunRecord, RunResultRow, TaskOrigin,
-    UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
+    RouteId, Run, RunAcceptance, RunDependency, RunExpectation, RunRecord, RunResultRow,
+    TaskOrigin, UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -484,6 +484,66 @@ impl Engine {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_leader_run_after(
+        &self,
+        run: &Run,
+        request_id: Option<&str>,
+        caller: Option<&str>,
+        follow_up_of: Option<&str>,
+        handoff: bool,
+        runtime: &LeaderRuntime,
+        depends_on: &[String],
+    ) -> Result<String> {
+        self.store.insert_leader_run_after(
+            run,
+            None,
+            request_id,
+            caller,
+            follow_up_of,
+            handoff,
+            runtime,
+            depends_on,
+        )
+    }
+
+    pub fn run_dependencies(&self, run_id: &str) -> Result<Vec<RunDependency>> {
+        self.store.run_dependencies(run_id)
+    }
+
+    pub fn resolve_dependencies(
+        &self,
+        project_id: &str,
+        own_request_id: Option<&str>,
+        wanted: &[String],
+    ) -> std::result::Result<Vec<String>, String> {
+        let mut resolved: Vec<String> = Vec::new();
+        for want in wanted {
+            if own_request_id == Some(want.as_str()) {
+                return Err(format!(
+                    "depends_on {want:?} is this run's own request_id: a run cannot depend on itself (cycle)"
+                ));
+            }
+            let found = match self.get_run(want) {
+                Ok(Some(run)) if run.project_id == project_id => Some(run.id),
+                Ok(_) => match self.run_by_request(project_id, want) {
+                    Ok(run) => run.map(|r| r.id),
+                    Err(e) => return Err(format!("depends_on lookup failed: {e}")),
+                },
+                Err(e) => return Err(format!("depends_on lookup failed: {e}")),
+            };
+            let Some(dep) = found else {
+                return Err(format!(
+                    "depends_on {want:?} names no run in project {project_id}: pass a run_id or request_id of this project"
+                ));
+            };
+            if !resolved.contains(&dep) {
+                resolved.push(dep);
+            }
+        }
+        Ok(resolved)
+    }
+
     pub fn run_is_handoff(&self, id: &str) -> Result<bool> {
         self.store.run_is_handoff(id)
     }
@@ -674,6 +734,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{dependency_gate, DependencyGate};
 
     #[test]
     fn registering_a_project_records_only_its_project_row() {
@@ -864,5 +925,104 @@ mod tests {
         assert_eq!(warnings, vec![unreadable]);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+    fn leader_run(id: &str, project: &str) -> Run {
+        Run {
+            id: id.into(),
+            project_id: project.into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: "b".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        }
+    }
+
+    fn insert_after(engine: &Engine, id: &str, request: &str, deps: &[String]) -> String {
+        engine
+            .insert_leader_run_after(
+                &leader_run(id, "p1"),
+                Some(request),
+                None,
+                None,
+                false,
+                &LeaderRuntime::default(),
+                deps,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn dependencies_resolve_run_and_request_ids_of_the_same_project() {
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        insert_after(&engine, "run-a", "req-a", &[]);
+        engine
+            .insert_leader_run(
+                &leader_run("run-x", "other"),
+                Some("req-x"),
+                None,
+                None,
+                false,
+                &LeaderRuntime::default(),
+            )
+            .unwrap();
+        let wanted = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            engine
+                .resolve_dependencies("p1", Some("req-b"), &wanted(&["req-a", "run-a"]))
+                .unwrap(),
+            vec!["run-a"]
+        );
+        let unknown = engine
+            .resolve_dependencies("p1", None, &wanted(&["nope"]))
+            .unwrap_err();
+        assert!(unknown.contains("nope"), "{unknown}");
+        assert!(engine
+            .resolve_dependencies("p1", None, &wanted(&["run-x"]))
+            .is_err());
+        assert!(engine
+            .resolve_dependencies("p1", None, &wanted(&["req-x"]))
+            .is_err());
+        let cycle = engine
+            .resolve_dependencies("p1", Some("req-b"), &wanted(&["req-b"]))
+            .unwrap_err();
+        assert!(cycle.contains("cycle"), "{cycle}");
+    }
+
+    #[test]
+    fn replaying_a_request_id_inserts_no_second_run_and_no_second_dependency() {
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
+        insert_after(&engine, "run-a", "req-a", &[]);
+        insert_after(&engine, "run-b", "req-b", &["run-a".to_string()]);
+        let again = insert_after(&engine, "run-c", "req-b", &["run-a".to_string()]);
+        assert_eq!(again, "run-b");
+        assert!(engine.get_run("run-c").unwrap().is_none());
+        assert_eq!(engine.run_dependencies("run-b").unwrap().len(), 1);
+        assert!(engine.run_dependencies("run-c").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_gate_waits_until_every_dependency_is_verified() {
+        let dep = |verification: Option<&str>| RunDependency {
+            run_id: "d".into(),
+            status: Some("done".into()),
+            verification: verification.map(str::to_string),
+        };
+        assert_eq!(dependency_gate(&[]), DependencyGate::Ready);
+        assert_eq!(
+            dependency_gate(&[dep(Some("verified")), dep(None)]),
+            DependencyGate::Waiting
+        );
+        assert_eq!(
+            dependency_gate(&[dep(Some("verified"))]),
+            DependencyGate::Ready
+        );
+        assert!(matches!(
+            dependency_gate(&[dep(Some("rejected")), dep(None)]),
+            DependencyGate::Blocked(_)
+        ));
     }
 }

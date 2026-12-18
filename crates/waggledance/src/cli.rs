@@ -135,6 +135,12 @@ pub enum Command {
         #[arg(long, help = "Caller-chosen id so a retry never sends twice")]
         request_id: Option<String>,
         #[arg(
+            long = "depends-on",
+            requires = "leader",
+            help = "Run id or request id of this project that must be verified before this leader run is sent (repeatable)"
+        )]
+        depends_on: Vec<String>,
+        #[arg(
             long,
             help = "Run id or request id whose leader takes the task as a follow-up"
         )]
