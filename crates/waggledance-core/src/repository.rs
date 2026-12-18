@@ -562,7 +562,7 @@ impl SqliteStore {
     pub fn result_mail_since(&self, corr: &str, since: &str) -> Result<bool> {
         let c = self.conn.lock().unwrap();
         Ok(c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM inbox WHERE corr=?1 AND kind='result' AND created_at>=?2)",
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE corr=?1 AND kind='result' AND julianday(created_at)>=julianday(?2))",
             params![corr, since],
             |r| r.get(0),
         )?)
@@ -2956,6 +2956,23 @@ mod tests {
             .unwrap()
             .query_row("SELECT cost_usd FROM runs WHERE id=?1", [id], |r| r.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn result_mail_since_compares_times_as_instants_whatever_the_fraction_length() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.insert_inbox_message("wd", "c1", "p1", "result", "b", "2026-10-14T14:00:05Z")
+            .unwrap();
+        s.insert_inbox_message("wd", "c2", "p1", "result", "b", "2026-10-14T14:00:05.3Z")
+            .unwrap();
+        assert!(!s.result_mail_since("c1", "2026-10-14T14:00:05.3Z").unwrap());
+        assert!(s.result_mail_since("c2", "2026-10-14T14:00:05Z").unwrap());
+        assert!(s.result_mail_since("c1", "2026-10-14T14:00:05Z").unwrap());
+        assert!(s.result_mail_since("c2", "2026-10-14T14:00:05.3Z").unwrap());
+        assert!(s.result_mail_since("c1", "2026-10-14T14:00:04.9Z").unwrap());
+        assert!(!s
+            .result_mail_since("c2", "2026-10-14T14:00:05.31Z")
+            .unwrap());
     }
 
     #[test]
