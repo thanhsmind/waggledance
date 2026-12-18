@@ -236,8 +236,8 @@ impl Read {
 }
 
 fn request_value(name: &str, project: &Project) -> Value {
-    let raw =
-        read(&format!("fixtures/{name}")).replace(MARKER, &project.root().display().to_string());
+    let root = serde_json::to_string(&project.root().display().to_string()).unwrap();
+    let raw = read(&format!("fixtures/{name}")).replace(MARKER, &root[1..root.len() - 1]);
     serde_json::from_str(&raw).unwrap()
 }
 

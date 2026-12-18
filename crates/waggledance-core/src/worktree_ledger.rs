@@ -297,6 +297,14 @@ mod tests {
         );
     }
 
+    fn plain_canonical(path: &Path) -> PathBuf {
+        let canonical = std::fs::canonicalize(path).unwrap();
+        match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(plain) if cfg!(windows) => PathBuf::from(plain),
+            _ => canonical,
+        }
+    }
+
     fn git_ok(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -352,7 +360,7 @@ mod tests {
 
     fn fleet() -> Fleet {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap().join("main");
+        let root = plain_canonical(dir.path()).join("main");
         std::fs::create_dir(&root).unwrap();
         git_ok(&root, &["init", "-q", "-b", "main"]);
         std::fs::write(root.join("f.txt"), "base\n").unwrap();
@@ -447,7 +455,7 @@ mod tests {
     #[test]
     fn a_repo_without_linked_worktrees_has_an_empty_ledger() {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = plain_canonical(dir.path());
         git_ok(&root, &["init", "-q", "-b", "main"]);
         git_ok(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
         assert_eq!(probe(&root).unwrap(), Vec::new());

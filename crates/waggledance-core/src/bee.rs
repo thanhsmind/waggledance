@@ -11674,11 +11674,13 @@ mod tests {
         let root = fresh_root("state-waiting-on-scrub");
         let file = root.join("docs").join("plan.md");
         let file = file.to_string_lossy().into_owned();
+        let escaped = serde_json::to_string(&file).unwrap();
+        let escaped = &escaped[1..escaped.len() - 1];
         write(
             &root,
             ".bee/state.json",
             &format!(
-                r#"{{"phase":"swarming","waiting_on":{{"kind":"gate","subject":"Approve {file} before merge"}}}}"#
+                r#"{{"phase":"swarming","waiting_on":{{"kind":"gate","subject":"Approve {escaped} before merge"}}}}"#
             ),
         );
 

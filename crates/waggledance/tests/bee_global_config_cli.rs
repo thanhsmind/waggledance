@@ -95,14 +95,20 @@ fn path_honours_beehive_dir_then_xdg_then_home_with_empty_as_unset() {
     assert!(line.contains("does not exist"), "{line}");
 
     env.beehive = Some(String::new());
-    starts_with_path(&path_line(&env), &xdg.join("beehive/config.json"));
+    starts_with_path(&path_line(&env), &xdg.join("beehive").join("config.json"));
     env.beehive = None;
-    starts_with_path(&path_line(&env), &xdg.join("beehive/config.json"));
+    starts_with_path(&path_line(&env), &xdg.join("beehive").join("config.json"));
 
     env.xdg = Some(String::new());
-    starts_with_path(&path_line(&env), &home.join(".config/beehive/config.json"));
+    starts_with_path(
+        &path_line(&env),
+        &home.join(".config").join("beehive").join("config.json"),
+    );
     env.xdg = None;
-    starts_with_path(&path_line(&env), &home.join(".config/beehive/config.json"));
+    starts_with_path(
+        &path_line(&env),
+        &home.join(".config").join("beehive").join("config.json"),
+    );
 
     env.beehive = Some(bh.display().to_string());
     ok(env.run(&["set", "a", "1"]));
