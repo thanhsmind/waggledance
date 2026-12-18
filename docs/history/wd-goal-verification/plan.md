@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 12; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 13; rev 13 adds wg-28/wg-28t after ci 50355992531 at cb2ad7e showed test-windows hang 41 minutes in the e2e_daemon restart test: the detached daemon inherits the `waggledance restart` stdout pipe on Windows, so a caller reading it never sees EOF; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -60,6 +60,8 @@ Slice 3 (plan rev 12; rev 12 adds wg-27 after `cargo fmt --all --check`, the fir
 | wg-25t | Independently prove transitive and replay cycles are refused and the all-providers-failed status is final | crates/waggledance/tests/dependency_cycles.rs, crates/waggledance/src/delivery.rs, docs/history/wd-goal-verification/reports/wg-25t.md | wg-25 | transitive and replay cycles are refused through the real surface; the all-providers-failed run ends lost with the reason; the tests go red without the transitive walk | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance delivery:: |
 | wg-27 | Format reply.rs and waggledance_home.rs and drop the new doc comment on data_dir_choice | crates/waggledance/src/reply.rs, crates/waggledance/tests/waggledance_home.rs, crates/waggledance-core/src/config.rs | wg-25t | `cargo fmt --all --check` is clean and no new comment remains | cargo fmt --check + clippy + reply:: + waggledance_home |
 | wg-27t | Independently confirm wg-27 changes only formatting and the three comment lines | docs/history/wd-goal-verification/reports/wg-27t.md | wg-27 | a report proving the diff is format-only | cargo fmt --check + reply:: + waggledance_home |
+| wg-28 | Keep the detached daemon from inheriting the caller's stdio handles on Windows, and make the e2e daemon helper unable to hang | crates/waggledance/src/runtime.rs, crates/waggledance/tests/e2e_daemon.rs | wg-27t | `waggledance restart` through a pipe returns on Windows; the e2e daemon helper returns by its deadline | cargo fmt --check + clippy + e2e_daemon + runtime:: |
+| wg-28t | Independently confirm the Windows handle fix is scoped and the e2e daemon helper cannot hang | docs/history/wd-goal-verification/reports/wg-28t.md | wg-28 | a report proving the fix is Windows-only and the helper is bounded | cargo fmt --check + e2e_daemon + runtime:: |
 
 Cell packets for the current slice:
 
@@ -1370,6 +1372,89 @@ Cell packets for the current slice:
    ],
    "artifacts": [
     "docs/history/wd-goal-verification/reports/wg-27t.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no change to source files",
+    "no code comments"
+   ],
+   "why": "a code cell never certifies itself",
+   "out_of_scope": [
+    "production code"
+   ]
+  }
+ },
+ {
+  "id": "wg-28",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-27t"
+  ],
+  "title": "Keep the detached daemon from inheriting the caller's stdio handles on Windows, and make the e2e daemon helper unable to hang",
+  "files": [
+   "crates/waggledance/src/runtime.rs",
+   "crates/waggledance/tests/e2e_daemon.rs"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "CI run 50355992531 at cb2ad7e: on Windows, e2e_daemon test `restart_and_stop_keep_non_systemd_behavior_when_unit_does_not_exist` hung for 41 minutes until the job was cancelled; the four other e2e_daemon tests passed. Cause: Rust's std::process::Command on Windows calls CreateProcess with handle inheritance on, so the daemon that `spawn_daemon_detached` (crates/waggledance/src/runtime.rs) starts inherits every inheritable handle of the `waggledance restart` process, including the stdout/stderr pipe its caller gave it, even though the daemon's own stdio is set to null. The caller's read of that pipe then never sees EOF while the daemon lives. Unix is unaffected because std sets close-on-exec. Fix 1 (product): in spawn_daemon_detached, under #[cfg(windows)] only, before cmd.spawn(), clear HANDLE_FLAG_INHERIT on the current process's stdin, stdout and stderr handles (std::os::windows::io::AsRawHandle on std::io::stdin()/stdout()/stderr(), then windows_sys::Win32::Foundation::SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0); ignore a failure, skip null or invalid handles). The windows-sys dependency and its Win32_Foundation feature already exist in crates/waggledance/Cargo.toml; add no dependency or feature unless the build needs it, and if it does, add it to the files you report. The unsafe block takes one `// SAFETY:` line, no other comment. Unix behaviour must not change. Fix 2 (test): in crates/waggledance/tests/e2e_daemon.rs, make run_with_timeout_env unable to block past its deadline when a grandchild keeps the pipes open: drain stdout and stderr on reader threads started right after spawn, and once the child exits wait for the readers only until the deadline, then return what they collected. Keep every existing assertion. Commit with trailer `cell: wg-28`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test e2e_daemon && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance runtime::",
+  "must_haves": {
+   "truths": [
+    "on Windows the detached daemon does not inherit the caller's stdio handles",
+    "the e2e daemon helper returns by its deadline even when a grandchild holds the pipes",
+    "Unix behaviour is unchanged"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/runtime.rs",
+    "crates/waggledance/tests/e2e_daemon.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments except one SAFETY line per unsafe block",
+    "no change to .github/workflows",
+    "no weakened or removed assertion"
+   ],
+   "why": "the Windows CI job hangs on the restart test, and any caller that captures `waggledance restart` output through a pipe on Windows hangs the same way",
+   "out_of_scope": [
+    "release.yml",
+    "ci.yml",
+    "other spawn sites"
+   ]
+  }
+ },
+ {
+  "id": "wg-28t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-28"
+  ],
+  "title": "Independently confirm the Windows handle fix is scoped and the e2e daemon helper cannot hang",
+  "files": [
+   "docs/history/wd-goal-verification/reports/wg-28t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Without reading the implementer's reasoning, check the wg-28 commit: the runtime.rs change is #[cfg(windows)] only, clears HANDLE_FLAG_INHERIT on the process's own std handles before the daemon spawn, and adds no comment besides SAFETY lines; the e2e_daemon helper drains the pipes on threads and returns by its deadline; no assertion was removed or weakened (diff the asserts). Prove the helper bound on Linux: write a throwaway test or script (not committed) that runs a command which backgrounds a long sleep holding stdout (for example `sh -c 'sleep 30 & echo hi'`) through the same helper logic and show it returns within the deadline, and that the pre-wg-28 helper blocks past it. Cross-compile check if the target is installed (`rustup target list --installed`; if x86_64-pc-windows-gnu or msvc is present run `cargo check -p waggledance --target <t> --all-targets`, else say it was skipped and why). Run fmt check, clippy and the e2e_daemon and runtime:: tests. Write reports/wg-28t.md with the commands, output counts and a verdict line. Commit with trailer `cell: wg-28t`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test e2e_daemon && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance runtime::",
+  "must_haves": {
+   "truths": [
+    "the runtime.rs change is Windows-only and scoped to the daemon spawn",
+    "the helper returns by its deadline when a grandchild holds the pipe",
+    "no assertion was weakened"
+   ],
+   "artifacts": [
+    "docs/history/wd-goal-verification/reports/wg-28t.md"
    ],
    "key_links": [],
    "prohibitions": [
