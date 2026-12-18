@@ -435,6 +435,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_run_delivery_already_finished_done_stays_done_when_the_reaper_caps_it_late() {
+        let herdr = Arc::new(FakeHerdr::new());
+        let engine = test_engine();
+        let stale = seed_run(&engine, "run-raced", "w9:p9", "before", "HERDR_DONE_raced");
+        engine
+            .finish_run(
+                "run-raced",
+                "done",
+                "2026-01-01T00:05:00Z",
+                Some("the reply"),
+                None,
+                "delivery",
+                None,
+            )
+            .unwrap();
+
+        let reaper = Reaper::new(herdr.clone(), engine.clone());
+        let verdict = reaper.reap_one(&stale, &Snapshot::default()).await;
+
+        assert_eq!(verdict, Verdict::LeftAlone);
+        assert_eq!(status_of(&engine, "run-raced"), "done");
+        assert_eq!(
+            engine.run_final_transcript("run-raced").unwrap().as_deref(),
+            Some("the reply")
+        );
+        let last = engine.run_transitions("run-raced").unwrap().pop().unwrap();
+        assert_eq!(last.from_status.as_deref(), Some("done"));
+        assert_eq!(last.to_status, "lost");
+        assert_eq!(last.actor, "reaper");
+        assert_eq!(last.reason.as_deref(), Some("pane gone"));
+        assert!(!last.applied);
+    }
+
     /// D1: a pane still there, showing a marker absent from the run's own
     /// baseline, is finished through `await_run` — transcript stored, run
     /// capped `done`, pane closed by `finish`'s three unchanged guards.
