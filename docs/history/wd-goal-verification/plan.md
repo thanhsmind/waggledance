@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 9; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 10; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -832,6 +832,158 @@ Cell packets for the current slice:
     "docs/history/wd-goal-verification/reports/wg-20t.md"
    ],
    "why": "an independent regression proves both surfaces read the locked acceptance rule from the stored row, across processes",
+   "out_of_scope": [
+    "production code"
+   ]
+  }
+ },
+ {
+  "id": "wg-21",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [],
+  "title": "Prove nine old working runs close once across a restart and a retry on a file-backed DB",
+  "files": [
+   "crates/waggledance/src/reconcile.rs"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md",
+   "docs/knowledge/patterns/reconcile-closes-a-silent-run-only-when-its-agent-is-provably-gone.md"
+  ],
+  "action": "WD-01 owner criterion: the nine old working runs (plan.md load-bearing claim 5: one beehive run and eight goglbe-tools runs, status working, silent since 2026-09) must close with no repeated side effect after a daemon restart and a retry, on a temporary DB, never the real ~/.waggledance/registry.db. The existing reconcile tests (crates/waggledance/src/reconcile.rs mod tests) use SqliteStore::open_in_memory and one apply, so a restart is never exercised. Add one #[tokio::test] in reconcile.rs mod tests that: opens Engine::new(SqliteStore::open(<tempdir>/registry.db), Config::default()) and asserts the path is under the tempdir; inserts nine runs with status working, updated_at about 90 days ago, one with project_id beehive and eight with goglbe-tools, each on its own pane; uses the existing Fake liveness with every pane Some(false). Round 1: reconcile dry-run lists nine close_lost rows and writes nothing (statuses still working, no new transition). Round 2: apply closes nine, each run lost with exactly one applied transition by ACTOR with REASON. Restart: drop the engine, reopen the same file with a new Engine, statuses still lost, transitions unchanged. Retry: apply again on the reopened engine reports closed 0 and lists no row; engine.requeue_run on every lost run leaves it lost and adds no applied transition; a late finish of one lost run to done (the same guarded call delivery uses, see a_late_reply_on_a_lost_run_keeps_it_lost_and_stores_the_transcript in delivery.rs) leaves it lost; stale_count is 0. Count transitions per run before and after the retry and assert equal. If any assertion exposes a real repeat in production code, stop and report [BLOCKED] with the failing output instead of changing production code. Run the verify and paste the counts.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance reconcile::",
+  "must_haves": {
+   "truths": [
+    "nine old working runs on a file-backed temp DB close lost exactly once",
+    "after reopening the DB and applying again nothing changes and no transition is added",
+    "requeue and a late reply on a lost run change nothing"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/reconcile.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no cfg gate",
+    "never open the real ~/.waggledance/registry.db",
+    "no change outside the listed files"
+   ],
+   "why": "WD-01 asks for proof that restart and retry repeat no side effect on the nine old runs",
+   "out_of_scope": [
+    "production code",
+    "Windows data dir, reply timeout, doctor CRLF"
+   ]
+  }
+ },
+ {
+  "id": "wg-21t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-21"
+  ],
+  "title": "Independently prove nine old runs survive restart and retry with no repeated effect",
+  "files": [
+   "crates/waggledance/src/reconcile.rs",
+   "docs/history/wd-goal-verification/reports/wg-21t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/knowledge/patterns/reconcile-closes-a-silent-run-only-when-its-agent-is-provably-gone.md"
+  ],
+  "action": "Without reading the implementer's reasoning. Check wg-21's test against the WD-01 criterion: nine old working runs, a restart and a retry cause no repeated side effect on a temporary DB. Add one independent #[tokio::test] in reconcile.rs mod tests on a file-backed temp DB with nine aged runs where liveness is mixed (some Some(false), some None, one Some(true)): apply, reopen the DB through a new Engine twice, apply after each reopen, and assert every run's status and transition count are identical after the first apply; only Some(false) rows close. Prove the test can catch a repeat: call update_run_status to lost a second time on one closed run and assert it returns Refused, the refusal is recorded as not applied, and the applied transition count is unchanged. Write docs/history/wd-goal-verification/reports/wg-21t.md with the commands, the per-test counts and a verdict line. Run the verify and paste the counts.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance reconcile::",
+  "must_haves": {
+   "truths": [
+    "repeated restarts and applies leave status and transition counts unchanged",
+    "only provably gone runs close; unknown and alive stay open",
+    "a second lost write is refused and recorded as not applied"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/reconcile.rs",
+    "docs/history/wd-goal-verification/reports/wg-21t.md"
+   ],
+   "why": "an independent tester confirms WD-01's restart and retry criterion",
+   "out_of_scope": [
+    "production code"
+   ]
+  }
+ },
+ {
+  "id": "wg-22",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [],
+  "title": "Prove the upkeep cap holds over several rounds with a slow mock while owner work goes first",
+  "files": [
+   "crates/waggledance/src/delivery.rs"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "WD-08 owner criterion: load above the limit over several rounds, the mock must not finish instantly, priority work still served. The existing test ten_upkeep_runs_under_an_upkeep_cap_of_two_leave_eight_queued_and_owner_work_sends (crates/waggledance/src/delivery.rs) runs one round and ends with eight still queued. Add one #[tokio::test] in the same tests module using the same helpers (settled_rig, limited, queue_upkeep, still_queued, held_header, started_tasks, r.fake.state run_after): max_active_upkeep 2, run_after 300 ms, queue ten upkeep runs. Loop ticks (tick, then sleep about 100 ms, join finished tasks) until every upkeep run is terminal or a bound of 60 iterations. At every iteration assert engine.active_load().upkeep is at most 2. After the first round queue one owner run and assert it leaves queued at the next tick while at least four upkeep runs are still queued. At the end assert all ten upkeep runs and the owner run were each started exactly once (no duplicate in started_tasks), at least five distinct rounds started upkeep work, and the elapsed wall time is at least 5 x 300 ms, so the mock did not finish instantly. If any assertion exposes a real fault in production code, stop and report [BLOCKED] with the failing output instead of changing production code. Run the verify and paste the counts.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "active upkeep never exceeds the cap in any round",
+    "the queue drains over at least five rounds of a slow mock with each run started once",
+    "owner work queued mid-load starts at the next tick ahead of remaining upkeep"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/delivery.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no cfg gate",
+    "no change outside the listed files"
+   ],
+   "why": "WD-08 asks for the cap and priority under sustained load, not a single tick",
+   "out_of_scope": [
+    "production code",
+    "budget and cost, which stay unknown"
+   ]
+  }
+ },
+ {
+  "id": "wg-22t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-22"
+  ],
+  "title": "Independently prove the cap and owner priority hold across rounds of a slow mock",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-22t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Without reading the implementer's reasoning. Check wg-22's test against the WD-08 criterion: load above the limit over several rounds, the mock does not finish instantly, priority work still served. Add one independent #[tokio::test] in delivery.rs tests: max_active_upkeep 2 and max_active_per_project 3 together, run_after at least 250 ms, twelve upkeep runs across two projects plus two owner runs queued at different rounds. Over the rounds assert neither cap is ever exceeded, each owner run starts at the first tick after it is queued, no run starts twice, and every run ends terminal. Also prove the test can fail: show with a run_after of 0 that your elapsed-time or round-count assertion would not hold, by asserting the measured rounds for the 0 ms case are fewer than for the slow case within the same test. Write docs/history/wd-goal-verification/reports/wg-22t.md with the commands, the per-test counts and a verdict line. Run the verify and paste the counts.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "both caps hold in every round under a slow mock",
+    "owner runs start at the next tick after they are queued",
+    "no run starts twice and every run ends terminal"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/delivery.rs",
+    "docs/history/wd-goal-verification/reports/wg-22t.md"
+   ],
+   "why": "an independent tester confirms WD-08 under sustained load",
    "out_of_scope": [
     "production code"
    ]
