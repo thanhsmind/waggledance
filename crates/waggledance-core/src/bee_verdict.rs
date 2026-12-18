@@ -1,5 +1,9 @@
+use std::fmt::Write as _;
+use std::path::{Component, Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 pub const VERDICT_PREFIX: &str = "bee-verdict/";
 pub const REQUEST_SCHEMA: &str = "bee-verify-request/1";
@@ -443,6 +447,157 @@ fn identity_mismatches(verdict: &Verdict, request: &Request) -> Vec<&'static str
     fields
 }
 
+pub trait EvidenceResolver {
+    fn evidence(&self, evidence_ref: &str, revision: Option<&str>) -> Result<(), String>;
+    fn confirmation(&self, confirmation_ref: &str, scope: &AcceptanceScope) -> Result<(), String>;
+}
+
+pub struct RefuseAll;
+
+impl EvidenceResolver for RefuseAll {
+    fn evidence(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+        Err("no project root to resolve against".into())
+    }
+
+    fn confirmation(&self, _: &str, _: &AcceptanceScope) -> Result<(), String> {
+        Err("no project root to resolve against".into())
+    }
+}
+
+pub type CiCheck = Box<dyn Fn(&str, &str) -> Result<(), String>>;
+
+pub struct ProjectResolver {
+    pub root: PathBuf,
+    pub ci: CiCheck,
+}
+
+impl ProjectResolver {
+    pub fn new(root: PathBuf, ci: CiCheck) -> Self {
+        Self { root, ci }
+    }
+
+    fn file_under_root(&self, relative: &str) -> Result<PathBuf, String> {
+        let path = Path::new(relative);
+        if relative.is_empty()
+            || !path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return Err(format!("path {relative:?} is not a plain relative path"));
+        }
+        let root = self
+            .root
+            .canonicalize()
+            .map_err(|e| format!("project root: {e}"))?;
+        let resolved = root
+            .join(path)
+            .canonicalize()
+            .map_err(|e| format!("{relative}: {e}"))?;
+        if resolved.starts_with(&root) {
+            Ok(resolved)
+        } else {
+            Err(format!("{relative} resolves outside the project root"))
+        }
+    }
+
+    fn digest_checked(&self, relative: &str, sha256: &str) -> Result<Vec<u8>, String> {
+        let bytes = std::fs::read(self.file_under_root(relative)?)
+            .map_err(|e| format!("{relative}: {e}"))?;
+        let mut actual = String::with_capacity(64);
+        for byte in Sha256::digest(&bytes) {
+            let _ = write!(actual, "{byte:02x}");
+        }
+        if actual.eq_ignore_ascii_case(sha256) {
+            Ok(bytes)
+        } else {
+            Err(format!("{relative} digest is {actual}, not {sha256}"))
+        }
+    }
+
+    fn test_record(&self, relative: &str, sha: &str, revision: Option<&str>) -> Result<(), String> {
+        if revision != Some(sha) {
+            return Err(format!("record sha {sha} is not the revision"));
+        }
+        let bytes = std::fs::read(self.file_under_root(relative)?)
+            .map_err(|e| format!("{relative}: {e}"))?;
+        let record: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("{relative}: {e}"))?;
+        if record["head"].as_str() != Some(sha) {
+            return Err(format!("{relative} head is not {sha}"));
+        }
+        if record["green"].as_bool() != Some(true) {
+            return Err(format!("{relative} is not green"));
+        }
+        let commands = record["commands"].as_array().filter(|c| !c.is_empty());
+        let Some(commands) = commands else {
+            return Err(format!("{relative} records no commands"));
+        };
+        if commands.iter().all(|c| c["exit"].as_i64() == Some(0)) {
+            Ok(())
+        } else {
+            Err(format!("{relative} has a command with a non-zero exit"))
+        }
+    }
+
+    fn confirmation_file(
+        &self,
+        relative: &str,
+        sha256: &str,
+        scope: &AcceptanceScope,
+    ) -> Result<(), String> {
+        let bytes = self.digest_checked(relative, sha256)?;
+        let file: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{relative}: {e}"))?;
+        let same = file["state"].as_str() == Some("accepted")
+            && file["by"].as_str() == Some("human")
+            && file["goal_id"].as_str() == Some(scope.goal_id.as_str())
+            && file["task_id"].as_str() == Some(scope.task_id.as_str())
+            && file["revision"].as_str() == scope.revision.as_deref();
+        if same {
+            Ok(())
+        } else {
+            Err(format!(
+                "{relative} does not confirm this goal, task and revision"
+            ))
+        }
+    }
+}
+
+impl EvidenceResolver for ProjectResolver {
+    fn evidence(&self, evidence_ref: &str, revision: Option<&str>) -> Result<(), String> {
+        if let Some(rest) = evidence_ref.strip_prefix("bee-test-record:") {
+            let (path, sha) = rest.rsplit_once('#').ok_or("record ref has no #<sha>")?;
+            return self.test_record(path, sha, revision);
+        }
+        if let Some(rest) = evidence_ref.strip_prefix("artifact:") {
+            let (path, digest) = rest
+                .rsplit_once('@')
+                .ok_or("artifact ref has no @<sha256>")?;
+            return self.digest_checked(path, digest).map(|_| ());
+        }
+        if let Some(rest) = evidence_ref.strip_prefix("ci:") {
+            let (run_id, sha) = rest.split_once('@').ok_or("ci ref has no @<sha>")?;
+            if run_id.is_empty() || !run_id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("ci run id {run_id:?} is not all digits"));
+            }
+            if revision != Some(sha) {
+                return Err(format!("ci sha {sha} is not the revision"));
+            }
+            return (self.ci)(run_id, sha);
+        }
+        Err(format!("unknown evidence kind in {evidence_ref:?}"))
+    }
+
+    fn confirmation(&self, confirmation_ref: &str, scope: &AcceptanceScope) -> Result<(), String> {
+        let rest = confirmation_ref
+            .strip_prefix("confirmation:")
+            .ok_or("confirmation ref is not confirmation:<path>@<sha256>")?;
+        let (path, digest) = rest
+            .rsplit_once('@')
+            .ok_or("confirmation ref has no @<sha256>")?;
+        self.confirmation_file(path, digest, scope)
+    }
+}
+
 fn evidence_is_wellformed(evidence_ref: Option<&str>) -> bool {
     evidence_ref.is_some_and(|r| {
         ["bee-test-record:", "ci:", "artifact:"]
@@ -460,7 +615,12 @@ fn is_ci_criterion(entry: &CriterionVerdict, request: &Request) -> bool {
         || request.ci.checks.contains(&entry.criterion_id)
 }
 
-fn ci_reasons(verdict: &Verdict, request: &Request, out: &mut Vec<Reason>) {
+fn ci_reasons(
+    verdict: &Verdict,
+    request: &Request,
+    resolver: &dyn EvidenceResolver,
+    out: &mut Vec<Reason>,
+) {
     let ci: Vec<&CriterionVerdict> = verdict
         .criteria
         .iter()
@@ -473,7 +633,15 @@ fn ci_reasons(verdict: &Verdict, request: &Request, out: &mut Vec<Reason>) {
     for entry in ci {
         let id = Some(entry.criterion_id.as_str());
         match entry.outcome {
-            Outcome::Pass => {}
+            Outcome::Pass => {
+                if let Some(reference) = entry
+                    .evidence_ref
+                    .as_deref()
+                    .filter(|r| evidence_is_wellformed(Some(r)))
+                {
+                    unresolved(entry, reference, verdict, resolver, out);
+                }
+            }
             Outcome::Fail => {
                 let cancelled = entry
                     .reason
@@ -491,7 +659,25 @@ fn ci_reasons(verdict: &Verdict, request: &Request, out: &mut Vec<Reason>) {
     }
 }
 
-fn criterion_reasons(entry: &CriterionVerdict, out: &mut Vec<Reason>) {
+fn unresolved(
+    entry: &CriterionVerdict,
+    reference: &str,
+    verdict: &Verdict,
+    resolver: &dyn EvidenceResolver,
+    out: &mut Vec<Reason>,
+) {
+    if let Err(why) = resolver.evidence(reference, verdict.revision.sha.as_deref()) {
+        let subject = format!("{}: {why}", entry.criterion_id);
+        out.push(Reason::wd(ReasonCode::DanglingEvidence, Some(&subject)));
+    }
+}
+
+fn criterion_reasons(
+    entry: &CriterionVerdict,
+    verdict: &Verdict,
+    resolver: &dyn EvidenceResolver,
+    out: &mut Vec<Reason>,
+) {
     let id = Some(entry.criterion_id.as_str());
     match entry.outcome {
         Outcome::Pass => {}
@@ -511,8 +697,11 @@ fn criterion_reasons(entry: &CriterionVerdict, out: &mut Vec<Reason>) {
         }
         _ => {}
     }
-    if !evidence_is_wellformed(entry.evidence_ref.as_deref()) {
-        out.push(Reason::wd(ReasonCode::DanglingEvidence, id));
+    match entry.evidence_ref.as_deref() {
+        Some(reference) if evidence_is_wellformed(Some(reference)) => {
+            unresolved(entry, reference, verdict, resolver, out);
+        }
+        _ => out.push(Reason::wd(ReasonCode::DanglingEvidence, id)),
     }
     if entry.tests.as_ref().is_some_and(|t| !t.counts_as_pass()) {
         out.push(Reason::wd(ReasonCode::EvidenceMissing, id));
@@ -529,7 +718,7 @@ pub fn rederive_without_request(verdict: &Verdict) -> Derived {
     settle(verdict, own)
 }
 
-pub fn rederive(verdict: &Verdict, request: &Request) -> Derived {
+pub fn rederive(verdict: &Verdict, request: &Request, resolver: &dyn EvidenceResolver) -> Derived {
     let mut own: Vec<Reason> = Vec::new();
 
     let mismatched = identity_mismatches(verdict, request);
@@ -547,7 +736,7 @@ pub fn rederive(verdict: &Verdict, request: &Request) -> Derived {
     }
 
     if request.ci.required {
-        ci_reasons(verdict, request, &mut own);
+        ci_reasons(verdict, request, resolver, &mut own);
     }
 
     for required in request.criteria.iter().filter(|c| c.required) {
@@ -565,7 +754,7 @@ pub fn rederive(verdict: &Verdict, request: &Request) -> Derived {
             if !entry.required {
                 own.push(Reason::wd(ReasonCode::CriteriaChangedSinceLock, Some(id)));
             }
-            criterion_reasons(entry, &mut own);
+            criterion_reasons(entry, verdict, resolver, &mut own);
         }
     }
 
@@ -627,22 +816,27 @@ impl AcceptanceState {
     }
 }
 
-pub fn acceptance_state(verdict: &Verdict, request: &Request) -> AcceptanceState {
+pub fn acceptance_state(
+    verdict: &Verdict,
+    request: &Request,
+    resolver: &dyn EvidenceResolver,
+) -> AcceptanceState {
     let Some(acceptance) = &verdict.acceptance else {
         return AcceptanceState::Pending;
     };
     let human = acceptance.by.as_deref() == Some("human");
     match acceptance.state {
         AcceptanceKind::Accepted => {
-            let confirmed = acceptance
-                .confirmation_ref
-                .as_deref()
-                .is_some_and(|r| !r.is_empty());
             let scope = &acceptance.scope;
             let exact = scope.goal_id == request.goal_id
                 && scope.task_id == request.task_id
                 && scope.revision == request.expected_revision;
-            if confirmed && exact {
+            let confirmed = acceptance
+                .confirmation_ref
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .is_some_and(|r| resolver.confirmation(r, scope).is_ok());
+            if human && exact && confirmed {
                 AcceptanceState::Accepted
             } else {
                 AcceptanceState::Pending
@@ -716,7 +910,19 @@ mod tests {
     fn derive(verdict: &Value, request: &Value) -> Derived {
         let verdict = parse_verdict(&verdict.to_string()).unwrap();
         let request = Request::from_json(&request.to_string()).unwrap();
-        rederive(&verdict, &request)
+        rederive(&verdict, &request, &AcceptAll)
+    }
+
+    struct AcceptAll;
+
+    impl EvidenceResolver for AcceptAll {
+        fn evidence(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn confirmation(&self, _: &str, _: &AcceptanceScope) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     fn codes(derived: &Derived) -> Vec<ReasonCode> {
@@ -1191,7 +1397,7 @@ mod tests {
     fn state(verdict: &Value) -> AcceptanceState {
         let verdict = parse_verdict(&verdict.to_string()).unwrap();
         let request = Request::from_json(&request_json().to_string()).unwrap();
-        acceptance_state(&verdict, &request)
+        acceptance_state(&verdict, &request, &AcceptAll)
     }
 
     #[test]
@@ -1232,5 +1438,263 @@ mod tests {
         assert_eq!(state(&none), AcceptanceState::NotRequired);
         none.as_object_mut().unwrap().remove("acceptance");
         assert_eq!(state(&none), AcceptanceState::Pending);
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .fold(String::new(), |mut acc, b| {
+                let _ = write!(acc, "{b:02x}");
+                acc
+            })
+    }
+
+    fn write(root: &Path, relative: &str, body: &str) {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn record(head: &str, green: bool, exit: i64) -> String {
+        json!({"head": head, "green": green, "commands": [{"cmd": "t", "exit": exit}]}).to_string()
+    }
+
+    type CiLog = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
+
+    fn project(ci: Result<(), String>) -> (tempfile::TempDir, ProjectResolver, CiLog) {
+        let dir = tempfile::tempdir().unwrap();
+        let log: CiLog = Default::default();
+        let seen = log.clone();
+        let resolver = ProjectResolver::new(
+            dir.path().to_path_buf(),
+            Box::new(move |run, sha| {
+                seen.borrow_mut().push((run.into(), sha.into()));
+                ci.clone()
+            }),
+        );
+        (dir, resolver, log)
+    }
+
+    fn derive_with(resolver: &ProjectResolver, evidence: &str) -> Derived {
+        let mut verdict = verdict_json();
+        verdict["criteria"][0]["evidence_ref"] = json!(evidence);
+        let verdict = parse_verdict(&verdict.to_string()).unwrap();
+        let request = Request::from_json(&request_json().to_string()).unwrap();
+        rederive(&verdict, &request, resolver)
+    }
+
+    #[test]
+    fn a_dangling_record_path_is_unverified_with_dangling_evidence_and_claim_mismatch() {
+        let (_dir, resolver, _) = project(Ok(()));
+        let derived = derive_with(
+            &resolver,
+            &format!("bee-test-record:.bee/does-not-exist.json#{SHA}"),
+        );
+        assert_eq!(derived.verification, Verification::Unverified);
+        let found = codes(&derived);
+        assert!(found.contains(&ReasonCode::DanglingEvidence), "{found:?}");
+        assert!(found.contains(&ReasonCode::ClaimMismatch), "{found:?}");
+        assert!(derived
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::Wd(w) if w.subject.as_deref().is_some_and(|s| s.starts_with("C1")))));
+    }
+
+    #[test]
+    fn a_real_record_with_the_right_head_green_and_exit_zero_is_verified() {
+        let (dir, resolver, _) = project(Ok(()));
+        write(dir.path(), ".bee/tests/c1.json", &record(SHA, true, 0));
+        let derived = derive_with(
+            &resolver,
+            &format!("bee-test-record:.bee/tests/c1.json#{SHA}"),
+        );
+        assert_eq!(derived.verification, Verification::Verified);
+        assert!(derived.reasons.is_empty(), "{:?}", derived.reasons);
+    }
+
+    #[test]
+    fn a_record_that_is_not_green_at_this_revision_is_unverified() {
+        let other = "b".repeat(40);
+        let cases = [
+            ("head", record(&other, true, 0), SHA.to_string()),
+            ("exit", record(SHA, true, 1), SHA.to_string()),
+            ("green", record(SHA, false, 0), SHA.to_string()),
+            (
+                "no commands",
+                json!({"head": SHA, "green": true, "commands": []}).to_string(),
+                SHA.to_string(),
+            ),
+            ("ref sha", record(&other, true, 0), other.clone()),
+            ("not json", "nope".to_string(), SHA.to_string()),
+        ];
+        for (name, body, sha) in cases {
+            let (dir, resolver, _) = project(Ok(()));
+            write(dir.path(), "rec.json", &body);
+            let derived = derive_with(&resolver, &format!("bee-test-record:rec.json#{sha}"));
+            assert_eq!(derived.verification, Verification::Unverified, "{name}");
+            assert!(
+                codes(&derived).contains(&ReasonCode::DanglingEvidence),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn parent_absolute_and_symlink_escapes_are_unverified() {
+        let (dir, resolver, _) = project(Ok(()));
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "rec.json", &record(SHA, true, 0));
+        let absolute = outside.path().join("rec.json");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        for path in [
+            "../rec.json".to_string(),
+            "a/../../rec.json".to_string(),
+            absolute.display().to_string(),
+            "link/rec.json".to_string(),
+        ] {
+            let derived = derive_with(&resolver, &format!("bee-test-record:{path}#{SHA}"));
+            assert_eq!(derived.verification, Verification::Unverified, "{path}");
+        }
+    }
+
+    #[test]
+    fn an_artifact_must_match_its_digest() {
+        let (dir, resolver, _) = project(Ok(()));
+        write(dir.path(), "docs/x.md", "hello");
+        let wrong = derive_with(
+            &resolver,
+            &format!("artifact:docs/x.md@{}", digest(b"other")),
+        );
+        assert_eq!(wrong.verification, Verification::Unverified);
+        assert!(codes(&wrong).contains(&ReasonCode::DanglingEvidence));
+        let right = derive_with(
+            &resolver,
+            &format!("artifact:docs/x.md@{}", digest(b"hello")),
+        );
+        assert_eq!(right.verification, Verification::Verified);
+        assert!(right.reasons.is_empty(), "{:?}", right.reasons);
+    }
+
+    #[test]
+    fn a_ci_ref_for_another_sha_or_run_id_never_reaches_the_ci_check() {
+        let (_dir, resolver, log) = project(Ok(()));
+        let other = "b".repeat(40);
+        for reference in [
+            format!("ci:123@{other}"),
+            format!("ci:12a@{SHA}"),
+            format!("ci:@{SHA}"),
+            "ci:123".to_string(),
+        ] {
+            let derived = derive_with(&resolver, &reference);
+            assert_eq!(
+                derived.verification,
+                Verification::Unverified,
+                "{reference}"
+            );
+        }
+        assert!(log.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_ci_check_decides_a_matching_ci_ref() {
+        let (_dir, resolver, log) = project(Err("conclusion failure".into()));
+        let derived = derive_with(&resolver, &format!("ci:123@{SHA}"));
+        assert_eq!(derived.verification, Verification::Unverified);
+        assert!(codes(&derived).contains(&ReasonCode::DanglingEvidence));
+        assert_eq!(
+            log.borrow().as_slice(),
+            [("123".to_string(), SHA.to_string())]
+        );
+
+        let (_dir, resolver, _) = project(Ok(()));
+        let derived = derive_with(&resolver, &format!("ci:123@{SHA}"));
+        assert_eq!(derived.verification, Verification::Verified);
+        assert!(derived.reasons.is_empty(), "{:?}", derived.reasons);
+    }
+
+    #[test]
+    fn an_unknown_evidence_kind_does_not_resolve() {
+        let (_dir, resolver, _) = project(Ok(()));
+        assert!(resolver.evidence("mailbox:x", Some(SHA)).is_err());
+        assert!(RefuseAll
+            .evidence(&format!("ci:1@{SHA}"), Some(SHA))
+            .is_err());
+    }
+
+    #[test]
+    fn a_passing_ci_criterion_with_a_dangling_ref_is_unverified() {
+        let (_dir, resolver, _) = project(Err("no such run".into()));
+        let mut verdict = verdict_json();
+        verdict["criteria"]
+            .as_array_mut()
+            .unwrap()
+            .push(ci_criterion("pass", None));
+        verdict["criteria"][1]["evidence_ref"] = json!(format!("ci:123@{SHA}"));
+        verdict["criteria"][0]["evidence_ref"] = json!("ci:1@aaaa");
+        let verdict = parse_verdict(&verdict.to_string()).unwrap();
+        let request = Request::from_json(&with_ci_required(request_json()).to_string()).unwrap();
+        let derived = rederive(&verdict, &request, &resolver);
+        assert_eq!(derived.verification, Verification::Unverified);
+    }
+
+    fn confirmation_state(
+        resolver: &ProjectResolver,
+        by: &str,
+        confirmation_ref: &str,
+    ) -> AcceptanceState {
+        let mut verdict = verdict_json();
+        accepted(&mut verdict);
+        verdict["acceptance"]["by"] = json!(by);
+        verdict["acceptance"]["confirmation_ref"] = json!(confirmation_ref);
+        let verdict = parse_verdict(&verdict.to_string()).unwrap();
+        let request = Request::from_json(&request_json().to_string()).unwrap();
+        acceptance_state(&verdict, &request, resolver)
+    }
+
+    fn confirmation_body(task: &str) -> String {
+        json!({"state": "accepted", "by": "human", "goal_id": "g-1", "task_id": task, "revision": SHA})
+            .to_string()
+    }
+
+    #[test]
+    fn accepted_needs_a_human_and_a_confirmation_that_resolves_for_this_scope() {
+        let (dir, resolver, _) = project(Ok(()));
+        let good = confirmation_body("t-1");
+        write(dir.path(), "c/ok.json", &good);
+        let reference = format!("confirmation:c/ok.json@{}", digest(good.as_bytes()));
+        assert_eq!(
+            confirmation_state(&resolver, "human", &reference),
+            AcceptanceState::Accepted
+        );
+        assert_eq!(
+            confirmation_state(&resolver, "agent", &reference),
+            AcceptanceState::Pending
+        );
+        assert_eq!(
+            confirmation_state(&resolver, "human", "made-up"),
+            AcceptanceState::Pending
+        );
+
+        let wrong = confirmation_body("t-9");
+        write(dir.path(), "c/wrong.json", &wrong);
+        let reference = format!("confirmation:c/wrong.json@{}", digest(wrong.as_bytes()));
+        assert_eq!(
+            confirmation_state(&resolver, "human", &reference),
+            AcceptanceState::Pending
+        );
+
+        let reference = format!("confirmation:c/ok.json@{}", digest(b"tampered"));
+        assert_eq!(
+            confirmation_state(&resolver, "human", &reference),
+            AcceptanceState::Pending
+        );
+
+        let by_agent = json!({"state": "accepted", "by": "agent", "goal_id": "g-1", "task_id": "t-1", "revision": SHA}).to_string();
+        write(dir.path(), "c/agent.json", &by_agent);
+        let reference = format!("confirmation:c/agent.json@{}", digest(by_agent.as_bytes()));
+        assert_eq!(
+            confirmation_state(&resolver, "human", &reference),
+            AcceptanceState::Pending
+        );
     }
 }

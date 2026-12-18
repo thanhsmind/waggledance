@@ -7408,7 +7408,7 @@ mod tests {
                 "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": verdict_sha},
                 "confirmation_ref": null},
             "criteria": [{"criterion_id": "C1", "required": true, "outcome": "pass",
-                "evidence_ref": "bee-test-record:.bee/t.json#1", "executor": "bee-test",
+                "evidence_ref": format!("bee-test-record:.bee/t.json#{verdict_sha}"), "executor": "bee-test",
                 "observed_at": "2026-12-18T00:00:01Z",
                 "tests": {"ran": 1, "passed": 1, "failed": 0, "skipped": 0, "exit_code": 0},
                 "reason": null}],
@@ -7416,6 +7416,12 @@ mod tests {
             "report": {"done": "", "proof": "", "left": "", "where": ""},
             "generated_at": "2026-12-18T00:00:02Z", "bee_version": "2.9.0"
         });
+        std::fs::create_dir_all(project.root_path.join(".bee")).unwrap();
+        std::fs::write(
+            project.root_path.join(".bee/t.json"),
+            json!({"head": verdict_sha, "green": true, "commands": [{"exit": 0}]}).to_string(),
+        )
+        .unwrap();
         let file = project.root_path.join("result.json");
         std::fs::write(&file, raw.to_string()).unwrap();
         let ingested = call_tool(

@@ -43,13 +43,18 @@ WD's own rules:
 3. `ci.required` comes only from the stored request. When true, a verdict whose CI criteria are missing or not passing cannot be verified: `ci_missing`, `ci_cancelled`, or `ci_failed`; `ci_failed` (failure, timed_out) is rejected.
 4. Every required `criterion_id` of the stored request appears with outcome `pass`, a trusted executor and well-formed evidence, else unverified (`evidence_missing`, `self_reported`, `untrusted_executor`, `dangling_evidence`, `stale_result`).
 5. Skipped tests never count as pass: a criterion whose tests have no passed test, any failed test or a non-zero exit is `evidence_missing`.
-6. When Bee's verification differs from WD's own, WD adds `claim_mismatch`. Bee's own `reasons` are carried through unchanged.
+6. A well-formed `evidence_ref` on a pass must also resolve at `revision.sha`, else `dangling_evidence` with the criterion id as subject. WD-side rule, awaiting Bee agreement. Path forms need a relative path with no `..`, absolute or prefix component that canonicalizes under the project root.
+   - `bee-test-record:<path>#<sha>`: `<sha>` equals the revision; the file is JSON with `head` equal to `<sha>`, `green` true, and at least one `commands[]` entry, every `exit` equal to 0.
+   - `artifact:<path>@<sha256>`: the sha256 hex of the file bytes equals `<sha256>`.
+   - `ci:<run_id>@<sha>`: `<run_id>` is all ASCII digits, `<sha>` equals the revision, and `gh run view <run_id> --json headSha,status,conclusion` (no shell, project root as cwd) reports `headSha` = `<sha>`, status `completed`, conclusion `success`.
+   - Any other prefix does not resolve.
+7. When Bee's verification differs from WD's own, WD adds `claim_mismatch`. Bee's own `reasons` are carried through unchanged.
 
 Reason codes (shared list): `unknown_schema_version`, `dangling_evidence`, `evidence_missing`, `ci_requirement_lowered`, `criteria_changed_since_lock`, `identity_mismatch`, `self_reported`, `untrusted_executor`, `ci_failed`, `ci_cancelled`, `ci_missing`, `open_p1_review`, `wrong_revision`, `stale_result`; `claim_mismatch` is WD-only.
 
 ## 5. Acceptance
 
-Acceptance counts as `accepted` only when `acceptance.state` is `accepted`, `confirmation_ref` is non-empty, and `scope` equals the stored request's `goal_id`, `task_id` and `expected_revision`. `declined` counts only with `by` = `human`. Anything else reads `pending`. A gate approval by `auto` is never acceptance, and a local `waggledance task accept` stays a human-only row.
+Acceptance counts as `accepted` only when `acceptance.state` is `accepted`, `by` is `human`, `confirmation_ref` is non-empty and resolves, and `scope` equals the stored request's `goal_id`, `task_id` and `expected_revision`. `declined` counts only with `by` = `human`. Anything else reads `pending`. A confirmation resolves only as `confirmation:<path>@<sha256>` (WD-side rule, awaiting Bee agreement): same path rules and digest check as `artifact:`, and the file is JSON with `state` `accepted`, `by` `human`, and `goal_id`, `task_id`, `revision` equal to the scope. A gate approval by `auto` is never acceptance, and a local `waggledance task accept` stays a human-only row.
 
 ## 6. Storage and ordering
 
