@@ -96,3 +96,12 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - Each provider is tried once per delivery attempt; the exclusion list is not stored, so a requeued run starts the policy over. The run keeps the last provider tried and the joined reasons.
 - The route is recorded on every spawned run, routed or not (provider column, fallback reason null), so the report's per-provider counts have no gap; runs from before the migration count as `unrouted`.
 
+
+## Every evidence ref resolves; acceptance needs a resolved human confirmation (wg-14c)
+
+- Read when: a bee-verdict/1 reads unverified with `dangling_evidence` although its refs look well formed, or an `accepted` verdict reads pending.
+- A well-formed ref is not evidence. `EvidenceResolver` (`bee_verdict.rs`) must resolve each one: `bee-test-record:<path>#<sha>` needs `sha` equal to the revision and a record with that `head`, `green: true` and every command exit 0; `artifact:<path>@<sha256>` needs the file's sha256; `ci:<run_id>@<sha>` needs an all-digit id, `sha` equal to the revision and a CI check that passes.
+- Paths resolve only as plain relative components under the canonical project root; `..`, absolute paths and symlinks that leave the root fail.
+- The production CI check runs one fixed argv, `gh run view <id> --json headSha,status,conclusion`, without a shell, and accepts only `completed` + `success` at the same `headSha`. A failing ci ref lands in the CI reasons, not as a dangling ref.
+- A run whose project has no root gets `RefuseAll`: every ref fails, so nothing verifies and nothing is accepted.
+- `accepted` counts only for `by: human` plus `confirmation:<path>@<sha256>` whose file hashes to that digest and holds exactly `state: accepted`, `by: human` and the run's `goal_id`, `task_id` and `revision`. Any other confirmation shape reads pending; `by: agent` is never accepted; `declined` stays declined. This ref shape is WD's proposal to Beehive (run-5fe93b12433fa7b5); until Bee agrees, Bee's own refs read pending.
