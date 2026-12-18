@@ -39,6 +39,20 @@ pub struct RunTransition {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportRun {
+    pub id: String,
+    pub project_id: String,
+    pub status: String,
+    pub updated_at: String,
+    pub last_signal_at: Option<String>,
+    pub attempts: i64,
+    pub follow_up_of: Option<String>,
+    pub verification: Option<String>,
+    pub cost: Option<f64>,
+    pub transitions: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requeue {
     Queued,
@@ -1035,6 +1049,53 @@ impl SqliteStore {
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn report_rows(&self, since: &str) -> Result<Vec<ReportRun>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT r.id, r.project_id, r.status, r.updated_at, r.last_signal_at, r.attempts,
+                    r.follow_up_of,
+                    (SELECT verification FROM run_results WHERE run_id=r.id ORDER BY id DESC LIMIT 1)
+             FROM runs r
+             WHERE r.created_at >= ?1 OR r.updated_at >= ?1
+                OR r.status IN ('queued','working','blocked')
+             ORDER BY r.created_at, r.rowid",
+        )?;
+        let mut rows = stmt
+            .query_map(params![since], |r| {
+                Ok(ReportRun {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    status: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    last_signal_at: r.get(4)?,
+                    attempts: r.get(5)?,
+                    follow_up_of: r.get(6)?,
+                    verification: r.get(7)?,
+                    cost: None,
+                    transitions: Vec::new(),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut by_run: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let mut stmt = c.prepare(
+            "SELECT run_id, at, to_status FROM run_transitions WHERE applied=1 ORDER BY id",
+        )?;
+        let moves = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, String>(1)?, r.get::<_, String>(2)?),
+            ))
+        })?;
+        for m in moves {
+            let (run_id, step) = m?;
+            by_run.entry(run_id).or_default().push(step);
+        }
+        for row in &mut rows {
+            row.transitions = by_run.remove(&row.id).unwrap_or_default();
+        }
+        Ok(rows)
     }
 
     pub fn pending_notices(&self) -> Result<Vec<(String, String, String, String)>> {

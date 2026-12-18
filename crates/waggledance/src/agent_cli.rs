@@ -9,9 +9,9 @@ use waggledance_core::config::registry_db_path;
 use waggledance_core::intake::IntakeVerdict;
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const VERBS: [&str; 11] = [
-    "projects", "state", "dispatch", "await", "runs", "task", "result", "intake", "upkeep",
-    "schema", "search",
+const VERBS: [&str; 12] = [
+    "projects", "state", "dispatch", "await", "runs", "task", "result", "report", "intake",
+    "upkeep", "schema", "search",
 ];
 const DELTA_TAIL_LINES: usize = 20;
 const RECENT_DECISIONS_KEPT: usize = 3;
@@ -310,6 +310,12 @@ fn build(command: &Command) -> Result<Call> {
                 out: out.clone(),
             }
         }
+        Command::Report { days, out } => Call {
+            tool: "waggledance_report",
+            args: json!({ "days": days }),
+            shape: Shape::Plain,
+            out: out.clone(),
+        },
         _ => return Err(anyhow!("not an agent verb")),
     };
     Ok(call)
@@ -1164,6 +1170,24 @@ mod tests {
         assert_eq!(row["run_state"], "done");
         assert_eq!(row["verification"], "unverified");
         assert_eq!(row["acceptance"], "pending");
+    }
+
+    #[test]
+    fn cli_report_verb_maps_to_the_report_tool_with_a_default_of_seven_days() {
+        let call = build(&parse(&["report"])).unwrap();
+        assert_eq!(call.tool, "waggledance_report");
+        assert_eq!(call.args["days"], 7);
+        let call = build(&parse(&["report", "--days", "30"])).unwrap();
+        assert_eq!(call.args["days"], 30);
+    }
+
+    #[test]
+    fn report_runs_through_the_mcp_tool_and_prints_unknown_cost() {
+        let (engine, _dirs) = engine_with_runs(1);
+        let out = exec(&engine, &["report"]).unwrap();
+        assert_eq!(out["total"]["runs"], 1);
+        assert_eq!(out["total"]["cost"], "unknown");
+        assert_eq!(out["total"]["cost_per_verified"], "undetermined");
     }
 
     #[test]

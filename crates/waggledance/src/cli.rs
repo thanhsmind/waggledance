@@ -229,6 +229,15 @@ pub enum Command {
         out: OutputArgs,
     },
     #[command(
+        about = "Print a verification report over the last N days, per project and in total: verified, unverified, rejected, lost, timeout, stale, redo, human wait time and cost."
+    )]
+    Report {
+        #[arg(long, default_value_t = 7, help = "Window in days")]
+        days: i64,
+        #[command(flatten)]
+        out: OutputArgs,
+    },
+    #[command(
         about = "Pull code work from anphabe: `intake run` makes one pass and prints the report; `intake list` prints ledger rows."
     )]
     Intake {

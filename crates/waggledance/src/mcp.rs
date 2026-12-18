@@ -169,6 +169,7 @@ fn tool_schemas() -> Vec<Value> {
         runs_schema(),
         task_schema(),
         result_schema(),
+        report_schema(),
         upkeep_sweep_schema(),
     ]
 }
@@ -423,6 +424,22 @@ fn task_schema() -> Value {
     })
 }
 
+fn report_schema() -> Value {
+    json!({
+        "name": "waggledance_report",
+        "description": "Verification report over the last `days` days (default 7), per project and in total: \
+    verified, unverified, rejected, lost, timeout, stale (open and silent over 24h), redo count, human wait time \
+    (sum and median) and cost. Cost with no per-run data reads `unknown`; cost per verified goal reads \
+    `undetermined` when nothing is verified. The `rules` key names how each number is derived.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "days": { "type": "integer", "minimum": 1, "description": "Window in days, default 7" }
+            }
+        }
+    })
+}
+
 fn result_schema() -> Value {
     json!({
         "name": "waggledance_result",
@@ -441,6 +458,23 @@ fn result_schema() -> Value {
             "required": ["action", "run_id"]
         }
     })
+}
+
+fn handle_report(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
+    let days = args
+        .get("days")
+        .and_then(Value::as_i64)
+        .unwrap_or(crate::report::DEFAULT_DAYS);
+    match crate::report::build(engine, days, time::OffsetDateTime::now_utc()) {
+        Ok(value) => ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": format!("report over {days} days") }],
+                "structuredContent": value
+            }),
+        ),
+        Err(e) => tool_error(id, &e.to_string()),
+    }
 }
 
 fn handle_result(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
@@ -511,6 +545,7 @@ fn handle_tool_call(
         "waggledance_runs" => handle_runs(id, engine, &args),
         "waggledance_task" => handle_task(id, engine, orchestration, &args),
         "waggledance_result" => handle_result(id, engine, &args),
+        "waggledance_report" => handle_report(id, engine, &args),
         "waggledance_upkeep_sweep" => handle_upkeep_sweep(id, engine, &args),
         _ => err(id, -32602, "unknown tool"),
     }
@@ -2927,6 +2962,7 @@ mod tests {
                 "waggledance_runs",
                 "waggledance_task",
                 "waggledance_result",
+                "waggledance_report",
                 "waggledance_upkeep_sweep"
             ]
         );
