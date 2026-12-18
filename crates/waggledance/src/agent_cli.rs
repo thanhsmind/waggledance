@@ -304,7 +304,12 @@ fn build(command: &Command) -> Result<Call> {
         }
         Command::Result { action, out } => {
             let args = match action {
-                ResultAction::Ingest { run, file, fetch } => {
+                ResultAction::Ingest {
+                    run,
+                    file,
+                    fetch,
+                    check,
+                } => {
                     let mut args = json!({ "action": "ingest", "run_id": run });
                     put(
                         &mut args,
@@ -312,6 +317,7 @@ fn build(command: &Command) -> Result<Call> {
                         file.as_ref().map(|p| json!(p.display().to_string())),
                     );
                     put(&mut args, "fetch", fetch.then(|| json!(true)));
+                    put(&mut args, "check", check.then(|| json!(true)));
                     args
                 }
                 ResultAction::Show { run_id } => json!({ "action": "show", "run_id": run_id }),
@@ -1361,6 +1367,11 @@ mod tests {
         assert_eq!(
             call.args,
             json!({ "action": "ingest", "run_id": "run-1", "fetch": true })
+        );
+        let call = build(&parse(&["result", "ingest", "--run", "run-1", "--check"])).unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "action": "ingest", "run_id": "run-1", "check": true })
         );
         let call = build(&parse(&["task", "c1", "accept", "--override-unverified"])).unwrap();
         assert_eq!(

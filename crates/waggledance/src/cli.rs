@@ -386,18 +386,27 @@ pub enum GoalAction {
 
 #[derive(Subcommand)]
 pub enum ResultAction {
-    #[command(about = "Parse, evaluate and store one bee result for a run; record-only.")]
+    #[command(about = "Parse, re-derive and store one bee verdict for a run; record-only.")]
     Ingest {
         #[arg(long, help = "Run id or request id")]
         run: String,
         #[arg(
             long,
-            conflicts_with = "fetch",
-            help = "Read the result JSON from this file"
+            conflicts_with_all = ["fetch", "check"],
+            help = "Read the bee-verdict/1 (or legacy bee.result/v1) JSON from this file"
         )]
         file: Option<PathBuf>,
-        #[arg(long, help = "Ask the project's bee for the result by request id")]
+        #[arg(
+            long,
+            conflicts_with = "check",
+            help = "Ask the project's bee for its stored verdict by request id"
+        )]
         fetch: bool,
+        #[arg(
+            long,
+            help = "Have the project's bee re-check the run's stored request"
+        )]
+        check: bool,
     },
     #[command(about = "Print a run's stored verification, reasons and result.")]
     Show { run_id: String },
