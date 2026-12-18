@@ -560,10 +560,23 @@ impl Delivery {
                 }
             }
         }
-        let takes = olds
-            .first()
-            .map(|old| format!(": takes over from leader {old}"))
-            .unwrap_or_default();
+        let own = self
+            .engine
+            .get_run(of)
+            .ok()
+            .flatten()
+            .and_then(|r| started_leader(&r).map(str::to_string));
+        let dispatcher = || {
+            self.engine
+                .run_caller(&run.id)
+                .ok()
+                .flatten()
+                .filter(|c| !c.is_empty() && c != paseo::WD_CALLER)
+        };
+        let takes = match own.or_else(dispatcher) {
+            Some(leader) => format!(": takes over from leader {leader}"),
+            None => format!(": takes over from run {of} (its leader is not recorded yet)"),
+        };
         (format!("[waggledance] handoff of run {of}{takes}"), olds)
     }
 
@@ -4240,6 +4253,72 @@ mod tests {
         r.fake.set_status(&old, "idle");
         assert!(settle_archive(&r, &old).await);
         assert!(!r.fake.archived(&fresh));
+    }
+
+    fn pending_run(r: &Rig, id: &str, of: Option<&str>, caller: &str, handoff: bool, at: &str) {
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "carry on".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_follow_up_run(&run, None, Some(caller), of, handoff)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_handoff_note_names_the_handed_off_runs_own_leader_not_an_older_family_leader() {
+        let r = rig();
+        root_workspace(&r);
+        pending_run(&r, "run-g", None, "caller-1", false, "2026-10-14T14:00:00Z");
+        r.engine
+            .set_run_pane("run-g", &format!("{PASEO_PANE_PREFIX}lead-g"))
+            .unwrap();
+        r.fake.add_leader("lead-g", "idle", false);
+        r.engine
+            .finish_run(
+                "run-g",
+                "done",
+                &now_rfc3339(),
+                Some("ok"),
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        pending_run(
+            &r,
+            "run-p",
+            Some("run-g"),
+            "lead-g",
+            false,
+            "2026-10-14T14:00:01Z",
+        );
+        r.engine
+            .update_run_status("run-p", "working", &now_rfc3339(), None, None, "test", None)
+            .unwrap();
+        pending_run(
+            &r,
+            "run-h",
+            Some("run-p"),
+            "lead-p",
+            true,
+            "2026-10-14T14:00:02Z",
+        );
+        r.tick().await;
+        let header = r.transcript("run-h");
+        assert!(
+            header.contains("handoff of run run-p: takes over from leader lead-p"),
+            "{header}"
+        );
+        assert!(!header.contains("lead-g"), "{header}");
     }
 
     #[tokio::test]
