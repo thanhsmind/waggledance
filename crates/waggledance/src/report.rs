@@ -418,4 +418,185 @@ mod tests {
             assert!(build(&engine, days, at("2026-12-18T12:00:00Z")).is_err());
         }
     }
+
+    fn keys(value: &Value) -> Vec<&str> {
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    #[test]
+    fn a_finished_run_from_before_the_window_is_excluded() {
+        let engine = engine();
+        seed(&engine, "inside", "alpha", "2026-12-17T00:00:00Z", None);
+        move_to(&engine, "inside", "done", "2026-12-17T01:00:00Z");
+        seed(&engine, "outside", "beta", "2026-12-01T00:00:00Z", None);
+        move_to(&engine, "outside", "lost", "2026-12-01T01:00:00Z");
+        let report = report(&engine);
+        assert_eq!(report["total"]["runs"], 1);
+        assert_eq!(report["total"]["lost"], 0);
+        let ids: Vec<&Value> = report["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["project_id"])
+            .collect();
+        assert_eq!(ids, vec![&json!("alpha")]);
+    }
+
+    #[test]
+    fn stale_counts_only_open_runs_silent_for_more_than_a_day() {
+        let engine = engine();
+        seed(
+            &engine,
+            "silent-working",
+            "alpha",
+            "2026-12-17T10:00:00Z",
+            None,
+        );
+        seed(
+            &engine,
+            "silent-queued",
+            "alpha",
+            "2026-12-17T11:00:00Z",
+            None,
+        );
+        engine.store.requeue_run("silent-queued").unwrap();
+        engine
+            .store
+            .touch_run_signal("silent-queued", "2026-12-17T11:00:00Z")
+            .unwrap();
+        seed(
+            &engine,
+            "silent-blocked",
+            "alpha",
+            "2026-12-16T00:00:00Z",
+            None,
+        );
+        move_to(&engine, "silent-blocked", "blocked", "2026-12-17T08:00:00Z");
+        seed(&engine, "recent", "alpha", "2026-12-17T13:00:00Z", None);
+        seed(&engine, "signalled", "alpha", "2026-12-16T00:00:00Z", None);
+        engine
+            .store
+            .touch_run_signal("signalled", "2026-12-18T09:00:00Z")
+            .unwrap();
+        seed(&engine, "finished", "alpha", "2026-12-15T00:00:00Z", None);
+        move_to(&engine, "finished", "done", "2026-12-15T01:00:00Z");
+        seed(&engine, "dropped", "alpha", "2026-12-15T00:00:00Z", None);
+        move_to(&engine, "dropped", "lost", "2026-12-15T01:00:00Z");
+        let report = report(&engine);
+        assert_eq!(report["total"]["runs"], 7);
+        assert_eq!(report["total"]["stale"], 3);
+    }
+
+    #[test]
+    fn cost_per_verified_is_undetermined_when_verified_is_zero_even_with_cost() {
+        let engine = engine();
+        seed(&engine, "r", "alpha", "2026-12-17T00:00:00Z", None);
+        move_to(&engine, "r", "done", "2026-12-17T01:00:00Z");
+        verdict(&engine, "r", "alpha", "rejected");
+        seed(&engine, "u", "alpha", "2026-12-17T02:00:00Z", None);
+        move_to(&engine, "u", "done", "2026-12-17T03:00:00Z");
+        verdict(&engine, "u", "alpha", "unverified");
+        let report = report(&engine);
+        assert_eq!(report["total"]["verified"], 0);
+        assert_eq!(report["total"]["cost_per_verified"], "undetermined");
+        let now = at("2026-12-18T12:00:00Z");
+        let mut rows = engine.store.report_rows("2026-12-11T12:00:00Z").unwrap();
+        for row in &mut rows {
+            row.cost = Some(2.0);
+        }
+        let report = aggregate(&rows, now, 7);
+        assert_eq!(report["total"]["cost"], 4.0);
+        assert_eq!(report["total"]["cost_per_verified"], "undetermined");
+    }
+
+    #[test]
+    fn no_usage_rows_give_unknown_cost_not_zero() {
+        let engine = engine();
+        seed(&engine, "v", "alpha", "2026-12-17T00:00:00Z", None);
+        move_to(&engine, "v", "done", "2026-12-17T01:00:00Z");
+        verdict(&engine, "v", "alpha", "verified");
+        let report = report(&engine);
+        assert_eq!(report["total"]["verified"], 1);
+        for scope in [&report["total"], project(&report, "alpha")] {
+            assert_eq!(scope["cost"], "unknown");
+            assert_eq!(scope["cost_per_verified"], "unknown");
+        }
+        assert_eq!(
+            aggregate(&[], at("2026-12-18T12:00:00Z"), 7)["total"]["cost"],
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn a_blocked_working_done_run_adds_only_its_blocked_span_to_human_wait() {
+        let engine = engine();
+        seed(&engine, "w", "alpha", "2026-12-17T09:00:00Z", None);
+        move_to(&engine, "w", "blocked", "2026-12-17T10:00:00Z");
+        move_to(&engine, "w", "working", "2026-12-17T10:45:00Z");
+        move_to(&engine, "w", "done", "2026-12-17T11:30:00Z");
+        let report = report(&engine);
+        assert_eq!(
+            report["total"]["human_wait"],
+            json!({ "runs": 1, "sum_seconds": 2700, "median_seconds": 2700 })
+        );
+    }
+
+    #[test]
+    fn one_day_narrows_the_window() {
+        let engine = engine();
+        seed(&engine, "today", "alpha", "2026-12-18T06:00:00Z", None);
+        move_to(&engine, "today", "done", "2026-12-18T07:00:00Z");
+        seed(&engine, "earlier", "beta", "2026-12-15T00:00:00Z", None);
+        move_to(&engine, "earlier", "done", "2026-12-15T01:00:00Z");
+        let now = at("2026-12-18T12:00:00Z");
+        let week = build(&engine, 7, now).unwrap();
+        let day = build(&engine, 1, now).unwrap();
+        assert_eq!(week["total"]["runs"], 2);
+        assert_eq!(day["total"]["runs"], 1);
+        assert_eq!(day["days"], 1);
+        assert_eq!(day["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(day["projects"][0]["project_id"], "alpha");
+    }
+
+    #[test]
+    fn json_output_keys_are_stable() {
+        let engine = fixture();
+        let report = report(&engine);
+        assert_eq!(keys(&report), ["days", "projects", "rules", "total"]);
+        let tally = [
+            "cost",
+            "cost_per_verified",
+            "human_wait",
+            "lost",
+            "redo",
+            "rejected",
+            "runs",
+            "stale",
+            "timeout",
+            "unverified",
+            "verified",
+        ];
+        assert_eq!(keys(&report["total"]), tally);
+        let mut with_id = tally.to_vec();
+        with_id.push("project_id");
+        with_id.sort_unstable();
+        for row in report["projects"].as_array().unwrap() {
+            assert_eq!(keys(row), with_id);
+        }
+        assert_eq!(
+            keys(&report["rules"]),
+            ["cost", "human_wait", "redo", "stale", "verified", "window"]
+        );
+        assert_eq!(
+            keys(&report["total"]["human_wait"]),
+            ["median_seconds", "runs", "sum_seconds"]
+        );
+    }
 }
