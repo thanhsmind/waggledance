@@ -7546,6 +7546,52 @@ mod tests {
         assert_eq!(o.r.status("run-p"), "done");
     }
 
+    async fn corr_z_on_the_shared_pane(status: &str) -> Observed {
+        let mut o = observed().await;
+        shared_pane_with_y(&o);
+        o.r.engine
+            .update_run_status("run-p", "done", &now_rfc3339(), None, None, "test", None)
+            .unwrap();
+        o.r.engine.set_run_pane("run-p", "paseo:pending").unwrap();
+        open_on(
+            &o.r,
+            "run-z",
+            "corr-Z",
+            &format!("{PASEO_PANE_PREFIX}{}", o.a),
+            status,
+            "2026-10-14T14:00:08Z",
+        );
+        o.set.shutdown().await;
+        o
+    }
+
+    #[tokio::test]
+    async fn a_requeued_run_of_another_corr_does_not_keep_the_leaders_hold_after_a_result_mail() {
+        let o = corr_z_on_the_shared_pane("queued").await;
+        mail_result(&o.home, "corr-Y");
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_working_or_blocked_run_of_another_corr_keeps_the_leaders_hold_after_a_result_mail() {
+        for status in ["working", "blocked"] {
+            let o = corr_z_on_the_shared_pane(status).await;
+            mail_result(&o.home, "corr-Y");
+            assert!(
+                o.r.engine
+                    .live_hold(&o.a, &now_rfc3339())
+                    .unwrap()
+                    .is_some(),
+                "{status}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn after_a_restart_a_mail_for_one_corr_keeps_the_hold_until_the_other_corr_reports() {
         let mut o = observed().await;

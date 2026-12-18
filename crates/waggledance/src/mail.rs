@@ -198,7 +198,9 @@ fn send(
                     .collect();
                 let mut waiting: Vec<String> = Vec::new();
                 for other in engine.list_open_runs()? {
-                    if family.contains(&other.run.id) {
+                    if family.contains(&other.run.id)
+                        || !matches!(other.run.status.as_str(), "working" | "blocked")
+                    {
                         continue;
                     }
                     let Some(id) = other.run.pane_id.strip_prefix("paseo:") else {
