@@ -631,9 +631,6 @@ pub fn data_dir() -> PathBuf {
     .0
 }
 
-/// The data directory for an env value and a home directory, and whether the
-/// D2 `~/.mdview` migration applies to it (never when the env value chose
-/// the directory).
 fn data_dir_choice(env: Option<&OsStr>, home: Option<&Path>) -> (PathBuf, bool) {
     match env {
         Some(dir) if !dir.is_empty() => (PathBuf::from(dir), false),
