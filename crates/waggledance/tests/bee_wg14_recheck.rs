@@ -103,6 +103,7 @@ impl Wd {
         let out = Command::new(env!("CARGO_BIN_EXE_waggledance"))
             .args(args)
             .env("HOME", self.home.path())
+            .env("WAGGLEDANCE_HOME", self.home.path().join(".waggledance"))
             .env("BEEHIVE_CONFIG_DIR", self.project.path().join("global"))
             .env("WAGGLEDANCE_BEE_BIN", self.project.path().join("no-bee"))
             .env_remove("XDG_CONFIG_HOME")

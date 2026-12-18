@@ -59,6 +59,7 @@ fn add_worktree(root: &Path, feature: &str) -> PathBuf {
 fn cmd(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_waggledance"));
     cmd.env("HOME", home)
+        .env("WAGGLEDANCE_HOME", home.join(".waggledance"))
         .env_remove("WAGGLEDANCE_ROLE")
         .env_remove("WAGGLEDANCE_RUN_ID")
         .env_remove("PASEO_AGENT_ID")
