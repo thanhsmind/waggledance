@@ -9,3 +9,4 @@
 # BEE:END
 
 crates/waggledance-core/tests/fixtures/** -text
+docs/waggledance-*-template.md text eol=lf

@@ -856,11 +856,16 @@ fn check_mcp_antigravity(dry_run: bool, fix: bool) -> Check {
 /// gets copied into AGENTS.md/CLAUDE.md.
 const AGENT_TEMPLATE: &str = include_str!("../../../docs/waggledance-agents-template.md");
 
-fn agent_instruction_snippet() -> &'static str {
-    AGENT_TEMPLATE
-        .split_once("\n---\n")
-        .map(|(_, snippet)| snippet.trim_start())
-        .unwrap_or(AGENT_TEMPLATE)
+fn snippet_of(template: &str) -> String {
+    let template = template.replace("\r\n", "\n");
+    match template.split_once("\n---\n") {
+        Some((_, snippet)) => snippet.trim_start().to_owned(),
+        None => template,
+    }
+}
+
+fn agent_instruction_snippet() -> String {
+    snippet_of(AGENT_TEMPLATE)
 }
 
 /// Markers delimiting waggledance's managed instruction block. Everything
@@ -1232,6 +1237,15 @@ mod agent_instruction_tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn a_crlf_template_yields_the_same_snippet_as_the_lf_one() {
+        let lf = "preamble\nCopy this snippet\n---\n\n## Waggledance (supervisor)\nbody\n";
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(snippet_of(&crlf), snippet_of(lf));
+        assert!(snippet_of(&crlf).starts_with("## Waggledance (supervisor)"));
+        assert!(!snippet_of(&crlf).contains('\r'));
     }
 
     #[test]
