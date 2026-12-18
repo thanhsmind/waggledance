@@ -408,6 +408,38 @@ pub enum ResultAction {
         )]
         check: bool,
     },
+    #[command(
+        about = "Author and store the bee-verify-request/1 for a run, then print it for `bee verdict check --request`; a stored request is never replaced."
+    )]
+    Request {
+        #[arg(long, help = "Run id or request id")]
+        run: String,
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        event: String,
+        #[arg(long)]
+        profile: String,
+        #[arg(
+            long = "criterion",
+            required = true,
+            help = "Criterion id; repeat per criterion"
+        )]
+        criteria: Vec<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+        #[arg(long)]
+        ci_required: bool,
+        #[arg(
+            long = "ci-check",
+            help = "CI check name; repeat; defaults to CI and Windows"
+        )]
+        ci_checks: Vec<String>,
+        #[arg(long = "depends-on")]
+        depends_on: Vec<String>,
+    },
     #[command(about = "Print a run's stored verification, reasons and result.")]
     Show { run_id: String },
 }

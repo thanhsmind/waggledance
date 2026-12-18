@@ -519,6 +519,16 @@ fn criterion_reasons(entry: &CriterionVerdict, out: &mut Vec<Reason>) {
     }
 }
 
+pub const NO_STORED_REQUEST: &str = "no stored request";
+
+pub fn rederive_without_request(verdict: &Verdict) -> Derived {
+    let own = vec![Reason::wd(
+        ReasonCode::IdentityMismatch,
+        Some(NO_STORED_REQUEST),
+    )];
+    settle(verdict, own)
+}
+
 pub fn rederive(verdict: &Verdict, request: &Request) -> Derived {
     let mut own: Vec<Reason> = Vec::new();
 
@@ -563,6 +573,10 @@ pub fn rederive(verdict: &Verdict, request: &Request) -> Derived {
         own.push(Reason::wd(ReasonCode::StaleResult, None));
     }
 
+    settle(verdict, own)
+}
+
+fn settle(verdict: &Verdict, own: Vec<Reason>) -> Derived {
     let mut deduped: Vec<Reason> = Vec::new();
     for reason in own {
         if !deduped.contains(&reason) {
@@ -840,6 +854,22 @@ mod tests {
         let derived = derive(&verdict_json(), &with_ci_required(request_json()));
         assert_eq!(derived.verification, Verification::Unverified);
         assert!(codes(&derived).contains(&ReasonCode::CiMissing));
+    }
+
+    #[test]
+    fn without_a_stored_request_a_passing_verdict_is_unverified_and_never_adopts_identity() {
+        let verdict = parse_verdict(&verdict_json().to_string()).unwrap();
+        let derived = rederive_without_request(&verdict);
+        assert_eq!(derived.verification, Verification::Unverified);
+        assert!(codes(&derived).contains(&ReasonCode::IdentityMismatch));
+        assert!(codes(&derived).contains(&ReasonCode::ClaimMismatch));
+        let mut rejected = verdict_json();
+        rejected["verification"] = json!("rejected");
+        let rejected = parse_verdict(&rejected.to_string()).unwrap();
+        assert_eq!(
+            rederive_without_request(&rejected).verification,
+            Verification::Rejected
+        );
     }
 
     #[test]
