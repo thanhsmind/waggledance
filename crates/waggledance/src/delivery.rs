@@ -629,7 +629,11 @@ impl Delivery {
             paseo_settings.thinking = Some(thinking.clone());
         }
         let wd = matches!(self.engine.run_caller(&run.id), Ok(Some(c)) if c == paseo::WD_CALLER);
-        let mode = paseo::leader_mode(config, &paseo_settings);
+        let mode = paseo::leader_mode(config, &paseo_settings, &project.id);
+        if let Err(why) = paseo::check_mode_allowed(&mode, &settings.permissions) {
+            self.end(&name, run, "lost", Some(&why), None, None);
+            return;
+        }
         let handoff = self.engine.run_is_handoff(&run.id).unwrap_or(false);
         let mut note = None;
         let mut olds = Vec::new();
@@ -731,7 +735,11 @@ impl Delivery {
             tracing::warn!("delivery could not read run {}'s request id: {e}", run.id);
             None
         });
-        let spec = start.spec(&prompt, paseo::leader_env(&run.id, request_id.as_deref()));
+        let env = paseo::filter_env(
+            paseo::leader_env(&run.id, request_id.as_deref()),
+            &settings.permissions,
+        );
+        let spec = start.spec(&prompt, env);
         let started = self.paseo.run_and_wait(&spec, timeout);
         let retired = std::sync::atomic::AtomicBool::new(false);
         let found: Mutex<Option<String>> = Mutex::new(None);
@@ -1043,6 +1051,20 @@ impl Delivery {
             self.mode_poll,
         )
         .await;
+        let effective = match &check {
+            ModeCheck::Matched | ModeCheck::Repaired => Some(mode.to_string()),
+            ModeCheck::Mismatch { runtime } => runtime.clone(),
+            ModeCheck::Skipped => None,
+        };
+        if let Err(e) = self
+            .engine
+            .set_run_modes(&run.id, mode, effective.as_deref())
+        {
+            tracing::warn!(
+                "delivery could not record run {}'s leader mode: {e}",
+                run.id
+            );
+        }
         let ModeCheck::Mismatch { runtime } = check else {
             return;
         };
@@ -1672,6 +1694,104 @@ mod tests {
             .iter()
             .position(|c| c == call)
             .unwrap_or_else(|| panic!("{call:?} never called"))
+    }
+
+    fn write_settings(r: &Rig, project: &str, text: &str) {
+        let root = r.engine.get_project(project).unwrap().unwrap().root_path;
+        std::fs::write(root.join(".waggledance.toml"), text).unwrap();
+    }
+
+    fn started_spec(r: &Rig) -> Option<paseo::RunSpec> {
+        r.fake.calls().into_iter().find_map(|c| match c {
+            Call::Run(spec) => Some(spec),
+            _ => None,
+        })
+    }
+
+    fn pilot_config() -> Config {
+        let mut config = Config::default();
+        config.paseo.safe_mode_pilot = vec!["proj-1".into()];
+        config
+    }
+
+    #[tokio::test]
+    async fn a_pilot_project_starts_in_safe_mode_and_records_requested_and_effective() {
+        let r = rig_with(pilot_config());
+        root_workspace(&r);
+        r.fake.script_modes("agent-1", &[Some("default")], false);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(started_spec(&r).unwrap().mode, "default");
+        assert_eq!(
+            r.engine.run_modes("run-1").unwrap(),
+            (Some("default".into()), Some("default".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_pilot_project_keeps_bypass_while_a_pilot_exists() {
+        let r = rig_with(pilot_config());
+        let root = r.engine.get_project("proj-2").unwrap().unwrap().root_path;
+        r.fake.add_workspace("wks", "local", &root);
+        r.fake
+            .script_modes("agent-1", &[Some("bypassPermissions")], false);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-2", "run-2", "build it", None);
+        r.tick().await;
+        assert_eq!(started_spec(&r).unwrap().mode, "bypassPermissions");
+        assert_eq!(
+            r.engine.run_modes("run-2").unwrap(),
+            (
+                Some("bypassPermissions".into()),
+                Some("bypassPermissions".into())
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_leader_that_stays_in_another_mode_records_what_paseo_reports() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.script_modes("agent-1", &[Some("default")], true);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(
+            r.engine.run_modes("run-1").unwrap(),
+            (Some("bypassPermissions".into()), Some("default".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn env_allow_filters_the_env_the_leader_is_started_with() {
+        let r = rig();
+        root_workspace(&r);
+        write_settings(
+            &r,
+            "proj-1",
+            "[permissions]\nenv_allow = [\"WAGGLEDANCE_RUN_ID\"]\n",
+        );
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(started_spec(&r).unwrap().env, ["WAGGLEDANCE_RUN_ID=run-1"]);
+    }
+
+    #[tokio::test]
+    async fn a_mode_outside_allowed_modes_never_starts_a_leader() {
+        let r = rig();
+        root_workspace(&r);
+        write_settings(
+            &r,
+            "proj-1",
+            "[permissions]\nallowed_modes = [\"default\"]\n",
+        );
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert!(started_spec(&r).is_none());
+        assert_eq!(r.status("run-1"), "lost");
+        assert!(r.transcript("run-1").contains("allowed_modes [default]"));
     }
 
     #[tokio::test]

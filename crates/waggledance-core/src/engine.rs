@@ -488,6 +488,14 @@ impl Engine {
         self.store.run_leader_runtime(id)
     }
 
+    pub fn set_run_modes(&self, id: &str, requested: &str, effective: Option<&str>) -> Result<()> {
+        self.store.set_run_modes(id, requested, effective)
+    }
+
+    pub fn run_modes(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
+        self.store.run_modes(id)
+    }
+
     pub fn runs_on_pane(&self, pane_id: &str) -> Result<Vec<Run>> {
         self.store.runs_on_pane(pane_id)
     }

@@ -8,7 +8,7 @@ bee:
   id: goal-verification
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs]
+  anchors: [crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs]
   sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/wd-goal-verification/protocol-v1.md]
 ---
 
@@ -30,3 +30,12 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - `run_acceptance.actor` has a CHECK of `human`, so no auto path can write acceptance. `task accept` refuses unverified runs unless `--override-unverified`; the override is kept in the note. Adding any acceptance caller means passing through `verification::accept`.
 - Fetching runs one fixed argv built from `BEE_RESULT_ARGV` plus the request id, validated to `[A-Za-z0-9._:-]{1,128}`. The verb name is unconfirmed by Beehive; change it only in that const.
 - The claim-mismatch logging gap above is still open: ingest stores `bee_claim` beside the derived verdict, so a lagging claim is comparable from the row.
+
+## Leader mode and permissions (D5)
+
+- Read when: a leader starts in an unexpected mode, a dispatch is refused for its mode, or a permission answer seems to have granted something.
+- Bypass is the global default. `leader_mode` in `paseo.rs` swaps it for `[paseo] safe_mode` only for a project id in `safe_mode_pilot` with no explicit project mode; a file mode always wins, so a pilot project can still opt back in by writing it. The pilot list is the owner's choice, never set by code.
+- A run keeps the requested mode (resolved, not just a dispatch override) and the effective mode in two columns, because `leader_mode` is the override column and rewriting it would break follow-up routing. Effective comes from the Paseo runtime-mode read: `AgentState` carries no mode. A skipped check (empty mode) records no effective mode.
+- A mode outside `[permissions] allowed_modes` is refused at dispatch and again before delivery starts a leader; it is never swapped for an allowed one. An empty mode passes, since it sends no flag.
+- WD passes the leader only its three `WAGGLEDANCE_*` env vars through `--env`, never the daemon's environment. `env_allow` filters those three, so a list that omits `WAGGLEDANCE_ROLE` removes it from the leader.
+- Every permit failure, timeout included, returns an error and leaves the request unanswered, which is deny: nothing in `waggledance_task` grants on failure. `waggledance_bee_upgrade` raises no permission request; its only approval is `apply: true` with a non-empty `projects` list, and any malformed approval errors before anything runs.

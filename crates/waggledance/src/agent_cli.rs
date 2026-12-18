@@ -876,6 +876,20 @@ mod tests {
     }
 
     #[test]
+    fn task_allow_and_deny_map_to_the_same_tool_with_the_request_id() {
+        for verb in ["allow", "deny"] {
+            let call = build(&parse(&["task", "c1", verb, "--req-id", "req-1"])).unwrap();
+            assert_eq!(call.tool, "waggledance_task");
+            assert_eq!(
+                call.args,
+                json!({ "corr": "c1", "action": verb, "req_id": "req-1" })
+            );
+            let bare = build(&parse(&["task", "c1", verb])).unwrap();
+            assert_eq!(bare.args, json!({ "corr": "c1", "action": verb }));
+        }
+    }
+
+    #[test]
     fn await_summary_keeps_status_and_the_delta_tail() {
         let structured = json!({
             "run_id": "r", "status": "done", "age_secs": 4,
