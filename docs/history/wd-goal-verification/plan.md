@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 4; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 5; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -41,6 +41,8 @@ Slice 3 (plan rev 4; rev 3 added wg-14b after wg-14 left identity adopted from t
 | wg-14b | Store the verify request WD issues and fail closed without one | verification.rs, bee_verdict.rs, mcp.rs, agent_cli.rs, cli.rs, goals.rs, repository.rs, protocol-v1.md | wg-14 | a swapped task or a run with no stored request is never verified | cargo test + clippy |
 | wg-14c | Resolve every evidence ref at the revision and accept only a resolved human confirmation | bee_verdict.rs, verification.rs, protocol-v1.md | wg-14, wg-14b | a ref that does not resolve to a real record at the SHA is never verified; an agent or unresolved confirmation is never accepted | cargo test + clippy |
 | wg-14t | Run Bee's real fixtures and CLI output through the WD reader | crates/waggledance-core/tests/fixtures/bee-verdict-v1/ (new), tests/bee_verdict_fixtures.rs (new), crates/waggledance/tests/bee_verdict_store.rs (new), reports/wg-14t.md | wg-14, wg-14b, wg-14c | 17 Bee samples, F08/F09 on a temporary DB, adversarial A–E with positive controls, live bin/bee | cargo test bee_verdict + live bin/bee table |
+| wg-15 | Gate Unix-only test code so the Windows CI job compiles | agent_usage.rs, bee_verdict.rs, tests/bee_global_config_cli.rs, bee_upgrade.rs, mcp.rs, agent_cli.rs, paseo.rs (test code only) | wg-14t | the ci test-windows job compiles | clippy + cargo test, then ci at the pushed SHA |
+| wg-15t | Check every Unix-only test use is gated and the Linux suite is unchanged | reports/wg-15t.md | wg-15 | a table of every Unix-only use and its gate | workspace clippy + test against the 54700de baseline |
 
 Cell packets for the current slice:
 
@@ -248,6 +250,99 @@ Cell packets for the current slice:
   },
   "tester_rule": true,
   "decisions": []
+ },
+ {
+  "id": "wg-15",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-14t"
+  ],
+  "title": "Gate Unix-only test code so the Windows CI job compiles",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "crates/waggledance/tests/bee_global_config_cli.rs",
+   "crates/waggledance-core/src/bee_upgrade.rs",
+   "crates/waggledance/src/mcp.rs",
+   "crates/waggledance/src/agent_cli.rs",
+   "crates/waggledance/src/paseo.rs"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   ".github/workflows/ci.yml"
+  ],
+  "action": "The ci workflow's test-windows job fails to compile (run https://github.com/thanhsmind/waggledance/actions/runs/50290433908): E0433 `cannot find unix in os` at crates/waggledance-core/src/agent_usage.rs:1235 and :1261, crates/waggledance-core/src/bee_verdict.rs:1552, crates/waggledance/tests/bee_global_config_cli.rs:327, and E0599 `Permissions::from_mode` at bee_global_config_cli.rs:328. Each is a test that uses std::os::unix (symlink, PermissionsExt) without a #[cfg(unix)] gate. Put #[cfg(unix)] on each such test fn (or on the smallest enclosing item) so it compiles out on Windows; keep its Linux behaviour byte-identical. Then check every other std::os::unix / PermissionsExt / from_mode use in the listed files (bee_upgrade.rs ~605/661/760/1223, mcp.rs ~7313, agent_cli.rs ~1043, paseo.rs ~2389) and gate it the same way only if no enclosing item already carries #[cfg(unix)]; also gate any import or helper that becomes unused on Windows. No change to non-test code. Windows cannot be compiled locally here (no MinGW C compiler for ring/libsqlite3-sys), so the Linux suite plus the CI Windows job is the proof; list in your report every location you gated and every one you left because it was already gated.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core -p waggledance --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "every std::os::unix use in test code of the listed files sits under cfg(unix)",
+    "Linux test count and results unchanged"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/src/bee_verdict.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no change to non-test code",
+    "no change to Pi Durable, spool retry or mail flow",
+    "never write ~/.waggledance/registry.db"
+   ],
+   "open_choices": [],
+   "why": "PRD WD-06: CI must run green at the pushed SHA; Windows job never compiled",
+   "out_of_scope": [
+    "fixing Windows runtime failures beyond compilation",
+    "release.yml"
+   ]
+  },
+  "tester_rule": false,
+  "decisions": []
+ },
+ {
+  "id": "wg-15t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-15"
+  ],
+  "title": "Check every Unix-only test use is gated and the Linux suite is unchanged",
+  "files": [
+   "docs/history/wd-goal-verification/reports/wg-15t.md"
+  ],
+  "read_first": [
+   ".github/workflows/ci.yml"
+  ],
+  "affects_specs": [],
+  "affects_skills": [],
+  "action": "Without reading the implementer's reasoning. For every use of std::os::unix, PermissionsExt, OpenOptionsExt, CommandExt, symlink or Permissions::from_mode under crates/, find the nearest enclosing item and record whether it carries #[cfg(unix)] (or sits in a cfg(unix) module); any use that would compile on Windows without such a gate is a failure. Also confirm wg-15's diff touches only test code (items under #[cfg(test)] modules or files under tests/). Run the workspace clippy and test commands and compare pass/fail/ignored with the baseline at 54700de: 1651 passed, 0 failed, 4 ignored. Write docs/history/wd-goal-verification/reports/wg-15t.md with the table of locations, the gate found, and the counts. Windows cannot be compiled locally (no MinGW C compiler); say so; the ci test-windows job is the final proof and is the leader's to run.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy --workspace --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test --workspace --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "no ungated Unix-only use remains in crates/",
+    "Linux suite counts equal the 54700de baseline"
+   ],
+   "artifacts": [
+    "docs/history/wd-goal-verification/reports/wg-15t.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no production code change",
+    "no code comments",
+    "never write ~/.waggledance/registry.db"
+   ],
+   "open_choices": [],
+   "why": "a code cell never certifies itself",
+   "out_of_scope": [
+    "Windows runtime failures"
+   ]
+  },
+  "tester_rule": true,
+  "decisions": [],
+  "full_suite_reason": "the cfg gates span both crates and many test modules; the only Linux proof that no test was dropped is the whole-suite count against the 54700de baseline"
  }
 ]
 ```
