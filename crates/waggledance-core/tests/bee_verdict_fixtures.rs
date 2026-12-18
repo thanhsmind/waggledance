@@ -4,8 +4,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use waggledance_core::bee_verdict::{
-    acceptance_state, parse_verdict, rederive, unknown_schema_derived, AcceptanceState, CiCheck,
-    Derived, ProjectResolver, Reason, ReasonCode, Request, Verdict, VerdictError, Verification,
+    acceptance_state, parse_verdict, rederive, unknown_schema_derived, AcceptanceScope,
+    AcceptanceState, CiCheck, Derived, HumanDecision, HumanDecisions, NoTrustedSource,
+    ProjectResolver, Reason, ReasonCode, Request, Verdict, VerdictError, Verification,
 };
 
 const SHA: &str = "1111111111111111111111111111111111111111";
@@ -255,7 +256,7 @@ fn read_with(verdict_raw: &str, request_name: &str) -> Read {
     let verdict = parse_verdict(verdict_raw).unwrap();
     let resolver = project.resolver(runs_file_of(&raw_request));
     let derived = rederive(&verdict, &request, &resolver);
-    let acceptance = acceptance_state(&verdict, &request, &resolver);
+    let acceptance = acceptance_state(&verdict, &request, &resolver, &NoTrustedSource);
     Read {
         project,
         verdict,
@@ -282,12 +283,32 @@ fn read_value(verdict: &Value, request: &Value) -> Read {
     read_value_in(project, verdict, request)
 }
 
+struct TrustedHuman(Option<HumanDecision>);
+
+impl HumanDecisions for TrustedHuman {
+    fn decision(&self, scope: &AcceptanceScope) -> Option<HumanDecision> {
+        let exact = scope.goal_id == "g-1"
+            && scope.task_id == "t-1"
+            && scope.revision.as_deref() == Some(SHA);
+        exact.then_some(self.0).flatten()
+    }
+}
+
 fn read_value_in(project: Project, verdict: &Value, request: &Value) -> Read {
+    read_value_trusted(project, verdict, request, &NoTrustedSource)
+}
+
+fn read_value_trusted(
+    project: Project,
+    verdict: &Value,
+    request: &Value,
+    trusted: &dyn HumanDecisions,
+) -> Read {
     let wd = wd_request(request);
     let verdict = parse_verdict(&verdict.to_string()).unwrap();
     let resolver = project.resolver(runs_file_of(request));
     let derived = rederive(&verdict, &wd, &resolver);
-    let acceptance = acceptance_state(&verdict, &wd, &resolver);
+    let acceptance = acceptance_state(&verdict, &wd, &resolver, trusted);
     Read {
         project,
         verdict,
@@ -564,12 +585,32 @@ fn bee_verdict_adversarial_b_human_declined_is_never_accepted() {
 
     let project = Project::new();
     let reference = human_confirmation(&project);
-    let control = read_value_in(
+    let self_written = read_value_in(
         project,
         &with_acceptance("accepted", "human", &reference),
         &f01_request(),
     );
+    assert_eq!(self_written.acceptance, AcceptanceState::Pending);
+
+    let project = Project::new();
+    let reference = human_confirmation(&project);
+    let control = read_value_trusted(
+        project,
+        &with_acceptance("accepted", "human", &reference),
+        &f01_request(),
+        &TrustedHuman(Some(HumanDecision::Accepted)),
+    );
     assert_eq!(control.acceptance, AcceptanceState::Accepted);
+
+    let project = Project::new();
+    let reference = human_confirmation(&project);
+    let trusted_declined = read_value_trusted(
+        project,
+        &with_acceptance("accepted", "human", &reference),
+        &f01_request(),
+        &TrustedHuman(Some(HumanDecision::Declined)),
+    );
+    assert_eq!(trusted_declined.acceptance, AcceptanceState::Declined);
 }
 
 #[test]
@@ -642,11 +683,68 @@ fn bee_verdict_adversarial_e_made_up_or_agent_acceptance_is_not_accepted() {
 
     let project = Project::new();
     let reference = human_confirmation(&project);
-    let control = read_value_in(
+    let self_written = read_value_in(
         project,
         &with_acceptance("accepted", "human", &reference),
         &f01_request(),
     );
+    assert_eq!(self_written.acceptance, AcceptanceState::Pending);
+
+    let trusted = TrustedHuman(Some(HumanDecision::Accepted));
+    let project = Project::new();
+    let reference = human_confirmation(&project);
+    let control = read_value_trusted(
+        project,
+        &with_acceptance("accepted", "human", &reference),
+        &f01_request(),
+        &trusted,
+    );
     assert_eq!(control.acceptance, AcceptanceState::Accepted);
+    assert_eq!(control.verification(), Verification::Verified);
+
+    let project = Project::new();
+    let reference = human_confirmation(&project);
+    let mut wrong_scope = with_acceptance("accepted", "human", &reference);
+    wrong_scope["acceptance"]["scope"]["task_id"] = json!("t-9");
+    let wrong = read_value_trusted(project, &wrong_scope, &f01_request(), &trusted);
+    assert_eq!(wrong.acceptance, AcceptanceState::Pending);
+
+    let made_up = read_value_trusted(
+        Project::new(),
+        &with_acceptance("accepted", "human", "confirmation:made-up.json@deadbeef"),
+        &f01_request(),
+        &trusted,
+    );
+    assert_eq!(made_up.acceptance, AcceptanceState::Pending);
+
+    let project = Project::new();
+    let reference = human_confirmation(&project);
+    let by_agent = read_value_trusted(
+        project,
+        &with_acceptance("accepted", "agent", &reference),
+        &f01_request(),
+        &trusted,
+    );
+    assert_eq!(by_agent.acceptance, AcceptanceState::Pending);
+}
+
+#[test]
+fn bee_verdict_adversarial_f_no_required_criterion_never_reads_verified() {
+    for criteria in [
+        json!([{"criterion_id": "C1", "text": "x", "required": false, "scope": [], "evidence_kind": "test"}]),
+        json!([
+            {"criterion_id": "C1", "text": "x", "required": false, "scope": [], "evidence_kind": "test"},
+            {"criterion_id": "C2", "text": "y", "required": false, "scope": [], "evidence_kind": "test"}
+        ]),
+    ] {
+        let mut request = f01_request();
+        request["criteria"] = criteria;
+        let mut verdict = f01_value();
+        verdict["verification"] = json!("verified");
+        let read = read_value(&verdict, &request);
+        assert_eq!(read.verification(), Verification::Unverified);
+        assert!(read.wd_codes().contains(&ReasonCode::EvidenceMissing));
+    }
+    let control = read_value(&f01_value(), &f01_request());
     assert_eq!(control.verification(), Verification::Verified);
 }
