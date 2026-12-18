@@ -1,0 +1,17 @@
+{
+  "schema": "bee.result/v1",
+  "bee_version": "2.0.0",
+  "project": "waggledance",
+  "request_id": "req-6",
+  "goal_id": "goal-1",
+  "task_id": "task-req-6",
+  "revision": {"kind":"git","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"main"},
+  "run_state": "finished",
+  "verification": "verified",
+  "acceptance": {"state": "pending", "actor": null, "at": null},
+  "criteria": [{"criterion_id":"C1","outcome":"pass","evidence_ref":{"kind":"test_run","ref":"r","command":"cargo test","exit_code":0,"source":"runner","at":"2026-12-18T05:00:00Z"},"reason":null}],
+  "ci": {"required":true,"provider":"github","run_id":"1","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","conclusion":"success"},
+  "left": [],
+  "reason": null,
+  "emitted_at": "2026-12-18T05:00:00Z"
+}

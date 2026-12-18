@@ -1,0 +1,125 @@
+use waggledance_core::bee_result::{
+    content_digest, evaluate_raw, parse_value, BeeResultError, Expectation, Reason, Verdict,
+};
+
+const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn fixture(name: &str) -> String {
+    let path = format!(
+        "{}/tests/fixtures/bee-result-v1/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{path}: {err}"))
+}
+
+fn expectation(request_id: &str, revision: Option<&str>, criteria: &[&str]) -> Expectation {
+    Expectation {
+        project: "waggledance".into(),
+        request_id: request_id.into(),
+        expected_revision: revision.map(String::from),
+        required_criteria: criteria.iter().map(|c| c.to_string()).collect(),
+    }
+}
+
+fn verdict(name: &str, exp: &Expectation) -> Verdict {
+    evaluate_raw(&fixture(name), exp).expect("fixture parses")
+}
+
+#[test]
+fn bee_result_f01_and_f02_verify() {
+    let f01 = verdict(
+        "F01-code-pass",
+        &expectation("req-1", Some(SHA_A), &["C1", "C2"]),
+    );
+    let f02 = verdict("F02-audit-pass-no-ci", &expectation("req-2", None, &["C1"]));
+    assert_eq!(f01, Verdict::Verified);
+    assert_eq!(f02, Verdict::Verified);
+}
+
+#[test]
+fn bee_result_f05_ci_failure_rejects() {
+    let got = verdict(
+        "F05-ci-failed",
+        &expectation("req-5", Some(SHA_A), &["C1", "C2"]),
+    );
+    assert_eq!(
+        got,
+        Verdict::Rejected(vec![
+            Reason::CiFailed,
+            Reason::ClaimMismatch {
+                claimed: waggledance_core::bee_result::Claim::Verified,
+                derived: waggledance_core::bee_result::Claim::Rejected,
+            }
+        ])
+    );
+}
+
+#[test]
+fn bee_result_unverified_fixtures_name_their_reason() {
+    let sha = Some(SHA_A);
+    let cases = [
+        (
+            "F03-wrong-sha",
+            expectation("req-3", sha, &["C1", "C2"]),
+            "ShaMismatch",
+        ),
+        (
+            "F04-self-reported-proof",
+            expectation("req-4", sha, &["C1", "C2"]),
+            "SelfReported",
+        ),
+        (
+            "F06-missing-criterion",
+            expectation("req-6", sha, &["C1", "C2"]),
+            "MissingCriterion",
+        ),
+        (
+            "F07-unknown-version",
+            expectation("req-7", sha, &["C1", "C2"]),
+            "UnknownSchema",
+        ),
+    ];
+    for (name, exp, reason) in cases {
+        match verdict(name, &exp) {
+            Verdict::Unverified(reasons) => {
+                let rendered = format!("{reasons:?}");
+                assert!(rendered.contains(reason), "{name}: {rendered}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn bee_result_f08_shares_the_f01_digest() {
+    let f01 = fixture("F01-code-pass");
+    let f08 = fixture("F08-duplicate-event");
+    assert_ne!(f01, f08);
+    assert_eq!(content_digest(&f01), content_digest(&f08));
+    assert_ne!(
+        content_digest(&f01),
+        content_digest(&fixture("F09-late-result"))
+    );
+}
+
+#[test]
+fn bee_result_f09_late_result_still_derives_verified() {
+    let got = verdict(
+        "F09-late-result",
+        &expectation("req-9", Some(SHA_A), &["C1", "C2"]),
+    );
+    assert_eq!(got, Verdict::Verified);
+}
+
+#[test]
+fn bee_result_parse_value_refuses_other_majors_and_garbage() {
+    assert_eq!(
+        parse_value(&fixture("F07-unknown-version")),
+        Err(BeeResultError::UnknownSchema("bee.result/2.0".into()))
+    );
+    assert!(parse_value(&fixture("F01-code-pass")).is_ok());
+    assert!(matches!(
+        parse_value("not json"),
+        Err(BeeResultError::Malformed(_))
+    ));
+}
