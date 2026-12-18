@@ -23,6 +23,7 @@ pub struct Config {
     pub upkeep: Option<UpkeepConfig>,
     pub fleet: FleetConfig,
     pub limits: LimitsConfig,
+    pub routing: RoutingConfig,
     #[serde(default)]
     pub reply_routes: Vec<ReplyRouteConfig>,
 }
@@ -158,6 +159,40 @@ impl Default for UpkeepConfig {
             interval_minutes: 60,
             daily_at: None,
             daily_utc_offset: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RoutingConfig {
+    pub providers: Vec<RouteProvider>,
+}
+
+impl RoutingConfig {
+    pub fn is_set(&self) -> bool {
+        !self.providers.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RouteProvider {
+    pub provider: String,
+    pub order: Option<u32>,
+    pub score: f64,
+    pub cost_per_run_usd: f64,
+    pub enabled: bool,
+}
+
+impl Default for RouteProvider {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            order: None,
+            score: 0.0,
+            cost_per_run_usd: 0.0,
+            enabled: true,
         }
     }
 }

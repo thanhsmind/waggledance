@@ -556,6 +556,19 @@ impl Engine {
         self.store.set_run_modes(id, requested, effective)
     }
 
+    pub fn set_run_route(
+        &self,
+        id: &str,
+        provider: &str,
+        fallback_reason: Option<&str>,
+    ) -> Result<()> {
+        self.store.set_run_route(id, provider, fallback_reason)
+    }
+
+    pub fn run_route(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
+        self.store.run_route(id)
+    }
+
     pub fn set_run_continuation(&self, id: &str, continuation: &str, reason: &str) -> Result<()> {
         self.store.set_run_continuation(id, continuation, reason)
     }

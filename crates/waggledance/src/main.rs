@@ -24,6 +24,7 @@ mod reaper;
 mod reconcile;
 mod reply;
 mod report;
+mod routing;
 mod runtime;
 mod service;
 mod setup;

@@ -49,6 +49,8 @@ pub struct ReportRun {
     pub attempts: i64,
     pub follow_up_of: Option<String>,
     pub verification: Option<String>,
+    pub provider: Option<String>,
+    pub fallback_reason: Option<String>,
     pub cost: Option<f64>,
     pub transitions: Vec<(String, String)>,
 }
@@ -372,6 +374,29 @@ impl SqliteStore {
             params![id, requested, effective],
         )?;
         Ok(())
+    }
+
+    pub fn set_run_route(
+        &self,
+        id: &str,
+        provider: &str,
+        fallback_reason: Option<&str>,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE runs SET provider=?2, fallback_reason=?3 WHERE id=?1",
+            params![id, provider, fallback_reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_route(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare("SELECT provider, fallback_reason FROM runs WHERE id=?1")?;
+        let mut rows = stmt.query(params![id])?;
+        match rows.next()? {
+            Some(r) => Ok((r.get(0)?, r.get(1)?)),
+            None => Ok((None, None)),
+        }
     }
 
     pub fn run_modes(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
@@ -1293,7 +1318,7 @@ impl SqliteStore {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(
             "SELECT r.id, r.project_id, r.status, r.updated_at, r.last_signal_at, r.attempts,
-                    r.follow_up_of,
+                    r.follow_up_of, r.provider, r.fallback_reason,
                     (SELECT verification FROM run_results WHERE run_id=r.id ORDER BY id DESC LIMIT 1)
              FROM runs r
              WHERE r.created_at >= ?1 OR r.updated_at >= ?1
@@ -1310,7 +1335,9 @@ impl SqliteStore {
                     last_signal_at: r.get(4)?,
                     attempts: r.get(5)?,
                     follow_up_of: r.get(6)?,
-                    verification: r.get(7)?,
+                    provider: r.get(7)?,
+                    fallback_reason: r.get(8)?,
+                    verification: r.get(9)?,
                     cost: None,
                     transitions: Vec::new(),
                 })
@@ -2088,10 +2115,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (25, migration_25_run_continuation),
     (26, migration_26_goals),
     (27, migration_27_nightly_reviews),
+    (28, migration_28_run_routing),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -2181,6 +2209,22 @@ fn migration_24_run_deps(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_run_deps_depends_on ON run_deps(depends_on);",
     )?;
+    Ok(())
+}
+
+fn migration_28_run_routing(conn: &Connection) -> Result<()> {
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs {
+        for column in ["provider", "fallback_reason"] {
+            if !has_column(conn, "runs", column)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"), [])?;
+            }
+        }
+    }
     Ok(())
 }
 
