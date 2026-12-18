@@ -96,3 +96,85 @@ mod tests {
         assert!(pick(&[], &names(&["a"]), &[]).is_none());
     }
 }
+
+#[cfg(test)]
+mod independent {
+    use super::pick;
+    use waggledance_core::config::{Config, RouteProvider, RoutingConfig};
+
+    fn p(name: &str, order: Option<u32>, score: f64, cost: f64) -> RouteProvider {
+        RouteProvider {
+            provider: name.into(),
+            order,
+            score,
+            cost_per_run_usd: cost,
+            ..Default::default()
+        }
+    }
+
+    fn all(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn explicit_order_is_respected_over_listing_position_and_score() {
+        let policy = [
+            p("x", Some(3), 1.0, 0.0),
+            p("y", Some(1), 0.0, 9.0),
+            p("z", Some(2), 0.5, 0.0),
+        ];
+        let up = all(&["x", "y", "z"]);
+        assert_eq!(pick(&policy, &up, &[]).unwrap().0, "y");
+        assert_eq!(pick(&policy, &up, &all(&["y"])).unwrap().0, "z");
+        assert_eq!(pick(&policy, &up, &all(&["y", "z"])).unwrap().0, "x");
+    }
+
+    #[test]
+    fn a_disabled_provider_is_never_picked_even_when_first_and_best() {
+        let mut first = p("x", Some(1), 1.0, 0.0);
+        first.enabled = false;
+        let policy = [first, p("y", Some(2), 0.1, 5.0)];
+        assert_eq!(pick(&policy, &all(&["x", "y"]), &[]).unwrap().0, "y");
+        assert!(pick(&policy, &all(&["x", "y"]), &all(&["y"])).is_none());
+    }
+
+    #[test]
+    fn a_tie_on_order_goes_to_the_higher_score_then_the_lower_cost() {
+        let policy = [
+            p("cheap", Some(1), 0.7, 1.0),
+            p("dear", Some(1), 0.7, 3.0),
+            p("top", Some(1), 0.8, 9.0),
+        ];
+        let up = all(&["cheap", "dear", "top"]);
+        assert_eq!(pick(&policy, &up, &[]).unwrap().0, "top");
+        assert_eq!(pick(&policy, &up, &all(&["top"])).unwrap().0, "cheap");
+    }
+
+    #[test]
+    fn after_the_first_provider_fails_the_second_is_picked_with_a_reason() {
+        let policy = [p("x", None, 0.5, 1.0), p("y", None, 0.5, 1.0)];
+        let up = all(&["x", "y"]);
+        assert_eq!(pick(&policy, &up, &[]).unwrap().0, "x");
+        let (next, why) = pick(&policy, &up, &all(&["x"])).unwrap();
+        assert_eq!(next, "y");
+        assert!(why.contains("policy entry 2 of 2"), "{why}");
+    }
+
+    #[test]
+    fn when_every_policy_provider_failed_nothing_outside_the_policy_is_picked() {
+        let policy = [p("x", None, 1.0, 0.0), p("y", None, 1.0, 0.0)];
+        let up = all(&["x", "y", "outsider"]);
+        assert!(pick(&policy, &up, &all(&["x", "y"])).is_none());
+        for excluded in [vec![], all(&["x"]), all(&["y"])] {
+            let (chosen, _) = pick(&policy, &up, &excluded).unwrap();
+            assert_ne!(chosen, "outsider");
+        }
+    }
+
+    #[test]
+    fn a_config_without_a_routing_section_leaves_routing_off() {
+        let config: Config = toml::from_str("").unwrap();
+        assert_eq!(config.routing, RoutingConfig::default());
+        assert!(!config.routing.is_set());
+    }
+}
