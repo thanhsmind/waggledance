@@ -1039,6 +1039,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn permit_rig() -> (Engine, tempfile::TempDir) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1070,6 +1071,7 @@ mod tests {
         (engine, dir)
     }
 
+    #[cfg(unix)]
     fn ask(engine: &Engine, req_id: &str) {
         engine
             .insert_permission_request(&waggledance_core::domain::PermissionRequest {
@@ -1095,6 +1097,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn task_allow_and_deny_from_the_cli_reach_paseo_and_answer_the_request() {
         let (engine, dir) = permit_rig();
         ask(&engine, "req-a");
@@ -1118,6 +1121,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_cli_permit_that_times_out_exits_with_an_error_and_grants_nothing() {
         let (engine, dir) = permit_rig();
         ask(&engine, "req-1");
