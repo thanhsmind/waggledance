@@ -24,3 +24,4 @@ Read when: open runs sit in working, queued or blocked for days, `runs reconcile
 - The write goes through `update_run_status`, so a run that went terminal between the list and the write is refused and recorded, not overwritten.
 - Doctor and `status` count by time only and do not ask agents; the count is a cheap prompt to run the verb, which does the liveness read.
 - Find the threshold and reason text with `rg -n 'SILENT_AFTER|REASON' crates/waggledance/src/reconcile.rs`.
+- Restart and retry repeat nothing because the status write is the sole writer: a reopened file-backed DB keeps `lost`, a second apply lists no row, and `requeue_run` answers NotWorking without a write. A refused late finish still records one unapplied transition, so count applied rows, not all rows, after a late reply. Proven by `nine_old_working_runs_close_once_across_a_restart_and_a_retry`; in-memory tests cannot show a restart.
