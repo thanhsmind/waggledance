@@ -1,4 +1,6 @@
-use crate::cli::{Cli, Command, IntakeAction, OutputArgs, RunsAction, TaskVerb, UpkeepAction};
+use crate::cli::{
+    Cli, Command, IntakeAction, OutputArgs, ResultAction, RunsAction, TaskVerb, UpkeepAction,
+};
 use anyhow::{anyhow, Context, Result};
 use clap::{CommandFactory, ValueEnum};
 use serde_json::{json, Map, Value};
@@ -7,9 +9,9 @@ use waggledance_core::config::registry_db_path;
 use waggledance_core::intake::IntakeVerdict;
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const VERBS: [&str; 10] = [
-    "projects", "state", "dispatch", "await", "runs", "task", "intake", "upkeep", "schema",
-    "search",
+const VERBS: [&str; 11] = [
+    "projects", "state", "dispatch", "await", "runs", "task", "result", "intake", "upkeep",
+    "schema", "search",
 ];
 const DELTA_TAIL_LINES: usize = 20;
 const RECENT_DECISIONS_KEPT: usize = 3;
@@ -263,13 +265,40 @@ fn build(command: &Command) -> Result<Call> {
             action,
             text,
             req_id,
+            override_unverified,
             out,
         } => {
             let mut args = json!({ "corr": corr, "action": task_verb_name(*action) });
             put(&mut args, "text", text.as_ref().map(|v| json!(v)));
             put(&mut args, "req_id", req_id.as_ref().map(|v| json!(v)));
+            put(
+                &mut args,
+                "override_unverified",
+                override_unverified.then(|| json!(true)),
+            );
             Call {
                 tool: "waggledance_task",
+                args,
+                shape: Shape::Plain,
+                out: out.clone(),
+            }
+        }
+        Command::Result { action, out } => {
+            let args = match action {
+                ResultAction::Ingest { run, file, fetch } => {
+                    let mut args = json!({ "action": "ingest", "run_id": run });
+                    put(
+                        &mut args,
+                        "file",
+                        file.as_ref().map(|p| json!(p.display().to_string())),
+                    );
+                    put(&mut args, "fetch", fetch.then(|| json!(true)));
+                    args
+                }
+                ResultAction::Show { run_id } => json!({ "action": "show", "run_id": run_id }),
+            };
+            Call {
+                tool: "waggledance_result",
                 args,
                 shape: Shape::Plain,
                 out: out.clone(),
@@ -396,7 +425,16 @@ fn summarize_runs(structured: Value) -> Value {
     map_rows(structured, "runs", |r| {
         pick(
             r,
-            &["id", "project_id", "status", "task_summary", "updated_at"],
+            &[
+                "id",
+                "project_id",
+                "status",
+                "run_state",
+                "verification",
+                "acceptance",
+                "task_summary",
+                "updated_at",
+            ],
         )
     })
 }

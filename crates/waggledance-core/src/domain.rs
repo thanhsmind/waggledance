@@ -55,6 +55,36 @@ pub struct Run {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunResultRow {
+    pub run_id: Option<String>,
+    pub request_id: Option<String>,
+    pub project_id: String,
+    pub schema: Option<String>,
+    pub digest: String,
+    pub raw: String,
+    pub verification: String,
+    pub reasons: String,
+    pub bee_claim: Option<String>,
+    pub received_at: String,
+    pub late: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAcceptance {
+    pub run_id: String,
+    pub state: String,
+    pub actor: String,
+    pub at: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunExpectation {
+    pub expected_revision: Option<String>,
+    pub criteria: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LeaderRun {
     pub run: Run,

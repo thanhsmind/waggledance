@@ -168,6 +168,7 @@ fn tool_schemas() -> Vec<Value> {
         await_schema(),
         runs_schema(),
         task_schema(),
+        result_schema(),
         upkeep_sweep_schema(),
     ]
 }
@@ -413,11 +414,72 @@ fn task_schema() -> Value {
                 "corr": { "type": "string", "description": "The task's correlation id" },
                 "action": { "type": "string", "enum": ["reply", "redo", "accept", "allow", "deny", "dismiss"] },
                 "text": { "type": "string", "description": "The user's words — required for reply and redo" },
-                "req_id": { "type": "string", "description": "The permission request to answer — allow and deny only" }
+                "req_id": { "type": "string", "description": "The permission request to answer — allow and deny only" },
+                "override_unverified": { "type": "boolean", "description": "accept only: accept a run whose verification is not verified; the override is recorded in the acceptance note" }
             },
             "required": ["corr", "action"]
         }
     })
+}
+
+fn result_schema() -> Value {
+    json!({
+        "name": "waggledance_result",
+        "description": "Record-only bee result verification for a run. `ingest` parses a bee.result/v1 \
+    (from `file`, or fetched from the project's bee by the run's request id when `fetch` is true), derives \
+    verified, unverified or rejected, stores it once per content digest and never changes the run's status; \
+    `show` returns the stored verification, reasons and result. A run with no stored result reads unverified.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["ingest", "show"] },
+                "run_id": { "type": "string", "description": "Run id or request id" },
+                "file": { "type": "string", "description": "Path of a bee result JSON file — ingest only" },
+                "fetch": { "type": "boolean", "description": "Fetch the result from the project's bee — ingest only" }
+            },
+            "required": ["action", "run_id"]
+        }
+    })
+}
+
+fn handle_result(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
+    let arg = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let Some(run_id) = arg("run_id") else {
+        return tool_error(id, "\"run_id\" is required");
+    };
+    let outcome = match arg("action") {
+        Some("show") => crate::verification::show(engine, run_id),
+        Some("ingest") => match (arg("file"), args.get("fetch").and_then(Value::as_bool)) {
+            (Some(path), _) => crate::verification::ingest_file(engine, run_id, Path::new(path)),
+            (None, Some(true)) => crate::verification::ingest_fetched(engine, run_id),
+            _ => return tool_error(id, "ingest needs \"file\" or \"fetch\": true"),
+        },
+        other => {
+            return tool_error(
+                id,
+                &format!(
+                    "unknown action {}: use ingest or show",
+                    other.unwrap_or_default()
+                ),
+            )
+        }
+    };
+    match outcome {
+        Ok(value) => ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": format!(
+                    "{} is {}", run_id, value["verification"].as_str().unwrap_or("unknown")
+                ) }],
+                "structuredContent": value
+            }),
+        ),
+        Err(e) => tool_error(id, &e.to_string()),
+    }
 }
 
 fn handle_tool_call(
@@ -447,6 +509,7 @@ fn handle_tool_call(
         }
         "waggledance_runs" => handle_runs(id, engine, &args),
         "waggledance_task" => handle_task(id, engine, orchestration, &args),
+        "waggledance_result" => handle_result(id, engine, &args),
         "waggledance_upkeep_sweep" => handle_upkeep_sweep(id, engine, &args),
         _ => err(id, -32602, "unknown tool"),
     }
@@ -2021,6 +2084,15 @@ async fn task_action(
             )
         }
     };
+    if action == "accept" {
+        let override_unverified = args
+            .get("override_unverified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if let Err(e) = crate::verification::accept(engine, corr, override_unverified) {
+            return tool_error(id, &e.to_string());
+        }
+    }
     let text = arg("text");
     if !prefix.is_empty() && text.is_none() {
         return tool_error(id, &format!("\"text\" is required for {action}"));
@@ -2663,6 +2735,7 @@ fn handle_runs(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
                 "created_at": r.created_at,
                 "updated_at": r.updated_at
             });
+            crate::verification::decorate(engine, r, &mut row);
             if run_id.is_some() {
                 row["task"] = json!(r.task);
             }
@@ -2799,8 +2872,45 @@ mod tests {
                 "waggledance_await",
                 "waggledance_runs",
                 "waggledance_task",
+                "waggledance_result",
                 "waggledance_upkeep_sweep"
             ]
+        );
+    }
+
+    #[test]
+    fn runs_rows_carry_run_state_verification_and_acceptance_apart() {
+        let engine = empty_engine();
+        let project = engine
+            .ensure_project(&std::env::temp_dir(), Some("pv"))
+            .unwrap();
+        let run = Run {
+            id: "run-v".into(),
+            project_id: project.id.clone(),
+            pane_id: "paseo:a".into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: String::new(),
+            marker: "m".into(),
+            status: "done".into(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        };
+        engine.insert_run(&run, None).unwrap();
+        let resp = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-v" }));
+        let row = &resp["result"]["structuredContent"]["runs"][0];
+        assert_eq!(row["run_state"], "done");
+        assert_eq!(row["verification"], "unverified");
+        assert_eq!(row["verification_reasons"][0], "legacy: no bee.result");
+        assert_eq!(row["acceptance"], "pending");
+        let shown = call_tool(
+            &engine,
+            "waggledance_result",
+            json!({ "action": "show", "run_id": "run-v" }),
+        );
+        assert_eq!(
+            shown["result"]["structuredContent"]["verification"],
+            "unverified"
         );
     }
 
@@ -5614,7 +5724,7 @@ mod tests {
             &engine,
             &fake,
             &data_dir,
-            json!({ "corr": "t-1", "action": "accept" }),
+            json!({ "corr": "t-1", "action": "accept", "override_unverified": true }),
         )
         .await;
         assert_eq!(
@@ -5635,7 +5745,7 @@ mod tests {
             &engine,
             &fake,
             &data_dir,
-            json!({ "corr": "t-2", "action": "accept" }),
+            json!({ "corr": "t-2", "action": "accept", "override_unverified": true }),
         )
         .await;
         assert_eq!(
@@ -5822,7 +5932,7 @@ mod tests {
             &engine,
             &fake,
             &data_dir,
-            json!({ "corr": "s-1", "action": "accept" }),
+            json!({ "corr": "s-1", "action": "accept", "override_unverified": true }),
         )
         .await;
         let sc = &resp["result"]["structuredContent"];

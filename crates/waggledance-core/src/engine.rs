@@ -1,7 +1,8 @@
 use crate::config::Config;
 use crate::domain::{
     InboxMessage, LeaderHold, LeaderRuntime, PermissionRequest, Project, ReplyDelivery, ReplyEvent,
-    RouteId, Run, RunRecord, TaskOrigin, UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
+    RouteId, Run, RunAcceptance, RunExpectation, RunRecord, RunResultRow, TaskOrigin,
+    UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -501,6 +502,30 @@ impl Engine {
 
     pub fn run_follow_up_of(&self, id: &str) -> Result<Option<String>> {
         self.store.run_follow_up_of(id)
+    }
+
+    pub fn set_run_expectation(&self, id: &str, exp: &RunExpectation) -> Result<()> {
+        self.store.set_run_expectation(id, exp)
+    }
+
+    pub fn run_expectation(&self, id: &str) -> Result<RunExpectation> {
+        self.store.run_expectation(id)
+    }
+
+    pub fn insert_run_result(&self, row: &RunResultRow) -> Result<bool> {
+        self.store.insert_run_result(row)
+    }
+
+    pub fn latest_run_result(&self, run_id: &str) -> Result<Option<RunResultRow>> {
+        self.store.latest_run_result(run_id)
+    }
+
+    pub fn set_run_acceptance(&self, row: &RunAcceptance) -> Result<()> {
+        self.store.set_run_acceptance(row)
+    }
+
+    pub fn run_acceptance(&self, run_id: &str) -> Result<Option<RunAcceptance>> {
+        self.store.run_acceptance(run_id)
     }
 
     pub fn run_request_id(&self, id: &str) -> Result<Option<String>> {

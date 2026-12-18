@@ -3,8 +3,8 @@
 
 use crate::domain::{
     DeliveryState, InboxMessage, LeaderHold, LeaderRun, LeaderRuntime, PermissionRequest, Project,
-    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, RunRecord, TaskOrigin, UnansweredQuestion,
-    UpkeepDispatch, UpkeepTick, WdTask,
+    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, RunAcceptance, RunExpectation, RunRecord,
+    RunResultRow, TaskOrigin, UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -474,6 +474,122 @@ impl SqliteStore {
         let mut stmt = c.prepare("SELECT attempts FROM runs WHERE id=?1")?;
         let mut rows = stmt.query(params![id])?;
         Ok(rows.next()?.and_then(|r| r.get::<_, i64>(0).ok()))
+    }
+
+    pub fn set_run_expectation(&self, id: &str, exp: &RunExpectation) -> Result<()> {
+        let criteria = exp
+            .criteria
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| crate::error::Error::Other(e.to_string()))?;
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE runs SET expected_revision=?2, criteria=?3 WHERE id=?1",
+            params![id, exp.expected_revision, criteria],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_expectation(&self, id: &str) -> Result<RunExpectation> {
+        let c = self.conn.lock().unwrap();
+        let row: Option<(Option<String>, Option<String>)> = c
+            .query_row(
+                "SELECT expected_revision, criteria FROM runs WHERE id=?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (expected_revision, criteria) = row.unwrap_or((None, None));
+        Ok(RunExpectation {
+            expected_revision,
+            criteria: criteria.and_then(|raw| serde_json::from_str(&raw).ok()),
+        })
+    }
+
+    pub fn insert_run_result(&self, row: &RunResultRow) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        let n = c.execute(
+            "INSERT OR IGNORE INTO run_results
+             (run_id, request_id, project_id, schema, digest, raw, verification, reasons, bee_claim, received_at, late)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                row.run_id,
+                row.request_id,
+                row.project_id,
+                row.schema,
+                row.digest,
+                row.raw,
+                row.verification,
+                row.reasons,
+                row.bee_claim,
+                row.received_at,
+                row.late
+            ],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn count_run_results(&self, run_id: &str) -> Result<i64> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT count(*) FROM run_results WHERE run_id=?1",
+            params![run_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn latest_run_result(&self, run_id: &str) -> Result<Option<RunResultRow>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT run_id, request_id, project_id, schema, digest, raw, verification, reasons, bee_claim, received_at, late
+             FROM run_results WHERE run_id=?1 ORDER BY id DESC LIMIT 1",
+            params![run_id],
+            |r| {
+                Ok(RunResultRow {
+                    run_id: r.get(0)?,
+                    request_id: r.get(1)?,
+                    project_id: r.get(2)?,
+                    schema: r.get(3)?,
+                    digest: r.get(4)?,
+                    raw: r.get(5)?,
+                    verification: r.get(6)?,
+                    reasons: r.get(7)?,
+                    bee_claim: r.get(8)?,
+                    received_at: r.get(9)?,
+                    late: r.get(10)?,
+                })
+            },
+        )
+        .optional()?)
+    }
+
+    pub fn set_run_acceptance(&self, row: &RunAcceptance) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO run_acceptance (run_id, state, actor, at, note) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(run_id) DO UPDATE SET state=?2, actor=?3, at=?4, note=?5",
+            params![row.run_id, row.state, row.actor, row.at, row.note],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_acceptance(&self, run_id: &str) -> Result<Option<RunAcceptance>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT run_id, state, actor, at, note FROM run_acceptance WHERE run_id=?1",
+            params![run_id],
+            |r| {
+                Ok(RunAcceptance {
+                    run_id: r.get(0)?,
+                    state: r.get(1)?,
+                    actor: r.get(2)?,
+                    at: r.get(3)?,
+                    note: r.get(4)?,
+                })
+            },
+        )
+        .optional()?)
     }
 
     pub fn list_queued_paseo_runs(&self, project_id: &str) -> Result<Vec<Run>> {
@@ -1607,10 +1723,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (19, migration_19_reply_routes),
     (20, migration_20_inbox_answered),
     (21, migration_21_run_transitions),
+    (22, migration_22_run_results),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1627,6 +1744,47 @@ fn migrate(conn: &Connection) -> Result<()> {
         step(conn)?;
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
+    }
+    Ok(())
+}
+
+fn migration_22_run_results(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS run_results (
+            id INTEGER PRIMARY KEY,
+            run_id TEXT,
+            request_id TEXT,
+            project_id TEXT NOT NULL,
+            schema TEXT,
+            digest TEXT NOT NULL,
+            raw TEXT NOT NULL,
+            verification TEXT NOT NULL,
+            reasons TEXT NOT NULL,
+            bee_claim TEXT,
+            received_at TEXT NOT NULL,
+            late INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(project_id, request_id, digest)
+         );
+         CREATE INDEX IF NOT EXISTS idx_run_results_run ON run_results(run_id);
+         CREATE TABLE IF NOT EXISTS run_acceptance (
+            run_id TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            actor TEXT NOT NULL CHECK (actor = 'human'),
+            at TEXT NOT NULL,
+            note TEXT
+         );",
+    )?;
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs {
+        for column in ["expected_revision", "criteria"] {
+            if !has_column(conn, "runs", column)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"), [])?;
+            }
+        }
     }
     Ok(())
 }
