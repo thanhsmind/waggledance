@@ -5685,16 +5685,22 @@ mod tests {
         }
     }
 
-    fn mail_result(home: &tempfile::TempDir, corr: &str) {
-        std::fs::write(
-            home.path().join("result.md"),
-            "Done: the parent goal\nProof: cargo test green\nLeft: nothing\nWhere: commit abc123\n",
-        )
-        .unwrap();
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
+    const RESULT_BODY: &str =
+        "Done: the parent goal\nProof: cargo test green\nLeft: nothing\nWhere: commit abc123\n";
+    const MAIL_KIND: &str = "WAGGLEDANCE_TEST_DELIVERY_MAIL_KIND";
+
+    fn mail_as(
+        home: &tempfile::TempDir,
+        corr: &str,
+        kind: &str,
+        body: &str,
+    ) -> std::process::Output {
+        std::fs::write(home.path().join("result.md"), body).unwrap();
+        std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOME", home.path())
             .env("WAGGLEDANCE_HOME", home.path())
             .env(MAIL_CHILD, corr)
+            .env(MAIL_KIND, kind)
             .args([
                 "--exact",
                 "delivery::tests::result_mail_child",
@@ -5703,7 +5709,11 @@ mod tests {
                 "--nocapture",
             ])
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn mail_result(home: &tempfile::TempDir, corr: &str) {
+        let out = mail_as(home, corr, "result", RESULT_BODY);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{stdout}\n{stderr}");
@@ -5718,10 +5728,11 @@ mod tests {
             return;
         };
         let home = PathBuf::from(std::env::var_os("WAGGLEDANCE_HOME").unwrap());
+        let kind = std::env::var(MAIL_KIND).unwrap_or_else(|_| "result".into());
         crate::mail::run(crate::cli::MailAction::Send {
             to: "wd".into(),
             corr: corr.into_string().unwrap(),
-            kind: "result".into(),
+            kind,
             body_file: Some(home.join("result.md")),
         })
         .unwrap();
@@ -5958,5 +5969,324 @@ mod tests {
         assert_eq!(r.status("run-f"), "lost");
         assert!(f_sends(r).is_empty());
         assert_eq!(r.started_tasks(), vec![p_prompt()]);
+    }
+
+    fn corr_follow(r: &Rig, id: &str, of: &str, corr: &str, text: &str, at: &str) {
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: text.into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_follow_up_run(&run, Some(corr), None, Some(of), false)
+            .unwrap();
+    }
+
+    fn parent_criteria_kept(r: &Rig) {
+        assert_eq!(
+            r.engine.run_expectation("run-p").unwrap().criteria,
+            criteria(&["C1", "C2"]).criteria
+        );
+    }
+
+    async fn stays(r: &Rig, id: &str, status: &str) {
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            assert_eq!(r.status(id), status, "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_a_late_duplicate_result_mail_for_the_parent_keeps_the_successors_own_hold() {
+        let mut o = observed().await;
+        mail_result(&o.home, CORR_P);
+        finish(&mut o.set).await;
+        let r = &o.r;
+        ticks(r, 4).await;
+        assert_eq!(f_sends(r), vec![o.b.clone()]);
+        assert_eq!(r.status("run-f"), "done");
+        r.fake.set_status(&o.b, "idle");
+        r.engine
+            .set_hold(&o.b, "on its own child", Some(120), &now_rfc3339())
+            .unwrap();
+        corr_follow(
+            r,
+            "run-q",
+            "run-f",
+            "corr-Q",
+            "own work of the successor",
+            "2026-10-14T14:00:20Z",
+        );
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        until_header(r, "run-q", "held: on its own child").await;
+        assert_eq!(r.status("run-q"), "working");
+        assert_eq!(leader_of(r, "run-q"), o.b);
+
+        mail_result(&o.home, CORR_P);
+        assert!(r.engine.live_hold(&o.b, &now_rfc3339()).unwrap().is_some());
+        stays(r, "run-q", "working").await;
+        ticks(r, 3).await;
+        assert_eq!(r.status("run-q"), "working");
+        assert_eq!(r.status("run-p"), "done");
+        assert_eq!(f_sends(r), vec![o.b.clone()]);
+        assert_eq!(sends_to(r, &o.a), 0);
+        parent_criteria_kept(r);
+
+        mail_result(&o.home, "corr-Q");
+        assert!(r.engine.live_hold(&o.b, &now_rfc3339()).unwrap().is_none());
+        finish(&mut set).await;
+        assert_eq!(r.status("run-q"), "done");
+        assert_eq!(f_sends(r), vec![o.b.clone()]);
+        assert_eq!(r.started_tasks(), vec![p_prompt()]);
+    }
+
+    #[tokio::test]
+    async fn probe_two_corrs_on_one_leader_a_follow_up_corr_waits_queued_and_its_mail_keeps_the_hold(
+    ) {
+        let mut o = observed().await;
+        let r = &o.r;
+        corr_follow(
+            r,
+            "run-y",
+            "run-p",
+            "corr-Y",
+            "second corr on the parent leader",
+            "2026-10-14T14:00:07Z",
+        );
+        ticks(r, 3).await;
+        assert_eq!(r.status("run-y"), "queued");
+        mail_result(&o.home, "corr-Y");
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_some());
+        stays(r, "run-p", "working").await;
+        assert_eq!(r.status("run-y"), "queued");
+        assert_eq!(r.status("run-f"), "queued");
+
+        mail_result(&o.home, CORR_P);
+        finish(&mut o.set).await;
+        let r = &o.r;
+        assert_eq!(r.status("run-p"), "done");
+        ticks(r, 4).await;
+        let sends = send_waits(r);
+        let y = sends
+            .iter()
+            .filter(|(_, t)| t == "second corr on the parent leader")
+            .count();
+        assert!(y <= 1, "{sends:?}");
+        assert_eq!(f_sends(r).len(), 1, "{sends:?}");
+        assert_ne!(r.status("run-y"), "queued");
+        parent_criteria_kept(r);
+    }
+
+    #[tokio::test]
+    async fn probe_an_invalid_mail_releases_nothing_and_criteria_reach_the_fresh_follow_up() {
+        let mut o = observed().await;
+        o.r.fake.archive(&o.b).await.unwrap();
+        let refused = [
+            ("bogus", RESULT_BODY, "is not one a leader may send"),
+            ("result", "   \n", "the body is empty"),
+            ("result", "Done: x\n", "missing the done-report parts"),
+        ];
+        for (kind, body, why) in refused {
+            let out = mail_as(&o.home, CORR_P, kind, body);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{kind}: {stderr}");
+            assert!(stderr.contains(why), "{kind}: {stderr}");
+        }
+        let unknown = mail_as(&o.home, "corr-none", "result", RESULT_BODY);
+        assert_eq!(unknown.status.code(), Some(2));
+        let progress = mail_as(&o.home, CORR_P, "progress", "half way");
+        assert!(progress.status.success());
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_some());
+        stays(&o.r, "run-p", "working").await;
+        ticks(&o.r, 2).await;
+        assert_eq!(o.r.status("run-p"), "working");
+        assert_eq!(o.r.status("run-f"), "queued");
+        parent_criteria_kept(&o.r);
+
+        mail_result(&o.home, CORR_P);
+        finish(&mut o.set).await;
+        let r = &o.r;
+        ticks(r, 4).await;
+        assert_eq!(r.status("run-f"), "done");
+        let started = r.started_tasks();
+        assert_eq!(started.len(), 2, "{started:?}");
+        assert!(
+            started[1].contains("[waggledance] criteria to report on: C1, C2"),
+            "{}",
+            started[1]
+        );
+        assert_eq!(
+            r.engine.run_expectation("run-f").unwrap().criteria,
+            criteria(&["C1", "C2"]).criteria
+        );
+        parent_criteria_kept(r);
+    }
+
+    #[tokio::test]
+    async fn probe_a_result_mail_during_the_first_turn_releases_nothing_and_the_later_hold_still_waits(
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(1500);
+        r.engine
+            .set_hold("agent-1", "waiting on the child", Some(120), &now_rfc3339())
+            .unwrap();
+        let at = "2026-10-14T14:00:00Z";
+        let n = Run {
+            id: "run-n".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "first turn work".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&n, None, Some("corr-N"), None)
+            .unwrap();
+        r.engine
+            .set_run_expectation("run-n", &criteria(&["C9"]))
+            .unwrap();
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        for _ in 0..500 {
+            if r.status("run-n") == "working" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(r.status("run-n"), "working");
+        assert_eq!(
+            r.engine.get_run("run-n").unwrap().unwrap().pane_id,
+            "paseo:pending"
+        );
+        mail_result(&home, "corr-N");
+        assert_eq!(
+            r.engine.get_run("run-n").unwrap().unwrap().pane_id,
+            "paseo:pending"
+        );
+        assert!(r
+            .engine
+            .live_hold("agent-1", &now_rfc3339())
+            .unwrap()
+            .is_some());
+
+        until_header(&r, "run-n", "held: waiting on the child").await;
+        assert_eq!(leader_of(&r, "run-n"), "agent-1");
+        stays(&r, "run-n", "working").await;
+        mail_result(&home, "corr-N");
+        assert!(r
+            .engine
+            .live_hold("agent-1", &now_rfc3339())
+            .unwrap()
+            .is_none());
+        finish(&mut set).await;
+        assert_eq!(r.status("run-n"), "done");
+        assert_eq!(
+            r.started_tasks(),
+            vec!["first turn work\n\n[waggledance] criteria to report on: C9".to_string()]
+        );
+    }
+
+    fn family_shape(r: &Rig, p_pane: Option<&str>, h_caller: Option<&str>) {
+        root_workspace(r);
+        pending_run(r, "run-g", None, "caller-1", false, "2026-10-14T14:00:00Z");
+        r.engine
+            .set_run_pane("run-g", &format!("{PASEO_PANE_PREFIX}lead-g"))
+            .unwrap();
+        r.fake.add_leader("lead-g", "idle", false);
+        r.engine
+            .finish_run(
+                "run-g",
+                "done",
+                &now_rfc3339(),
+                Some("ok"),
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        pending_run(
+            r,
+            "run-p",
+            Some("run-g"),
+            "lead-g",
+            false,
+            "2026-10-14T14:00:01Z",
+        );
+        r.engine
+            .update_run_status("run-p", "working", &now_rfc3339(), None, None, "test", None)
+            .unwrap();
+        if let Some(pane) = p_pane {
+            r.engine
+                .set_run_pane("run-p", &format!("{PASEO_PANE_PREFIX}{pane}"))
+                .unwrap();
+            r.fake.add_leader(pane, "running", false);
+        }
+        let at = "2026-10-14T14:00:02Z";
+        let h = Run {
+            id: "run-h".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "carry on".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_follow_up_run(&h, None, h_caller, Some("run-p"), true)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_the_handoff_note_names_the_started_parents_own_leader_over_its_caller() {
+        let r = rig();
+        family_shape(&r, Some("lead-p"), Some("lead-x"));
+        r.tick().await;
+        let header = r.transcript("run-h");
+        assert!(
+            header.contains("handoff of run run-p: takes over from leader lead-p"),
+            "{header}"
+        );
+        assert!(!header.contains("lead-g"), "{header}");
+        assert!(!header.contains("lead-x"), "{header}");
+    }
+
+    #[tokio::test]
+    async fn probe_the_handoff_note_of_a_pending_parent_with_no_paseo_caller_names_no_family_leader(
+    ) {
+        for caller in [None, Some(paseo::WD_CALLER)] {
+            let r = rig();
+            family_shape(&r, None, caller);
+            r.tick().await;
+            let header = r.transcript("run-h");
+            assert!(
+                header.contains(
+                    "handoff of run run-p: takes over from run run-p (its leader is not recorded yet)"
+                ),
+                "{caller:?}: {header}"
+            );
+            assert!(!header.contains("lead-g"), "{caller:?}: {header}");
+        }
     }
 }
