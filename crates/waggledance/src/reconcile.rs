@@ -372,6 +372,68 @@ mod tests {
         assert_eq!(engine.get_run("a").unwrap().unwrap().status, "working");
     }
 
+    #[tokio::test]
+    async fn an_alive_but_silent_run_is_kept_and_still_warned() {
+        let now = OffsetDateTime::now_utc();
+        let engine = engine_with(&[("r", "paseo:alive", "working", 30)], now);
+        let live = Fake(HashMap::from([("paseo:alive".to_string(), Some(true))]));
+        let out = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(out["closed"], 0);
+        assert_eq!(out["runs"][0]["run_id"], "r");
+        assert_eq!(out["runs"][0]["verdict"], "alive_silent");
+        assert!(out["runs"][0].get("result").is_none());
+        assert_eq!(engine.get_run("r").unwrap().unwrap().status, "working");
+        assert_eq!(stale_count(&engine, now).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_liveness_run_is_kept() {
+        let now = OffsetDateTime::now_utc();
+        let engine = engine_with(&[("r", "paseo:unreachable", "working", 30)], now);
+        let live = Fake(HashMap::new());
+        let out = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(out["closed"], 0);
+        assert_eq!(out["runs"][0]["verdict"], "unknown");
+        assert!(out["runs"][0].get("result").is_none());
+        assert_eq!(engine.get_run("r").unwrap().unwrap().status, "working");
+    }
+
+    #[tokio::test]
+    async fn a_blocked_run_silent_30h_with_no_agent_closes_lost() {
+        let now = OffsetDateTime::now_utc();
+        let engine = engine_with(&[("r", "pane-gone", "blocked", 30)], now);
+        let live = Fake(HashMap::from([("pane-gone".to_string(), Some(false))]));
+        let dry = reconcile(&engine, &live, None, false, now).await.unwrap();
+        assert_eq!(dry["runs"][0]["verdict"], "close_lost");
+        assert_eq!(engine.get_run("r").unwrap().unwrap().status, "blocked");
+        let out = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(out["closed"], 1);
+        assert_eq!(out["runs"][0]["result"], "closed");
+        assert_eq!(engine.get_run("r").unwrap().unwrap().status, "lost");
+        let last = engine.run_transitions("r").unwrap().pop().unwrap();
+        assert_eq!(last.actor, ACTOR);
+        assert_eq!(last.reason.as_deref(), Some(REASON));
+        let again = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(again["runs"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_run_is_never_listed() {
+        let now = OffsetDateTime::now_utc();
+        let terminal = ["done", "lost", "dismissed", "timeout"];
+        let rows: Vec<(&str, &str, &str, i64)> =
+            terminal.iter().map(|s| (*s, "pane-gone", *s, 99)).collect();
+        let engine = engine_with(&rows, now);
+        let live = Fake(HashMap::from([("pane-gone".to_string(), Some(false))]));
+        let out = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(out["runs"].as_array().unwrap().len(), 0);
+        assert_eq!(out["closed"], 0);
+        assert_eq!(stale_count(&engine, now).unwrap(), 0);
+        for status in terminal {
+            assert_eq!(engine.get_run(status).unwrap().unwrap().status, status);
+        }
+    }
+
     #[test]
     fn stale_count_counts_open_runs_silent_over_a_day() {
         let now = OffsetDateTime::now_utc();
