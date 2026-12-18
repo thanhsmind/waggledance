@@ -1225,6 +1225,7 @@ INSERT INTO part VALUES ('p3','msg_1','ses_a',1792800001000,0,'{"type":"text","t
         assert!(!runs[2].subagent);
     }
 
+    #[cfg(unix)]
     #[test]
     fn project_for_folds_worktrees_follows_symlinks_and_picks_the_longest_root() {
         let dir = tempfile::tempdir().unwrap();
@@ -1251,6 +1252,7 @@ INSERT INTO part VALUES ('p3','msg_1','ses_a',1792800001000,0,'{"type":"text","t
         assert_eq!(project_for(Path::new("/no/such/place"), &roots), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn paseo_project_roots_keeps_live_projects_and_needs_the_store() {
         let dir = tempfile::tempdir().unwrap();

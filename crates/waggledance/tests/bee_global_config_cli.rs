@@ -318,6 +318,7 @@ fn mcp_lists_a_read_only_bee_config_tool_that_returns_the_value() {
     let _ = child.wait();
 }
 
+#[cfg(unix)]
 fn stub_project(env: &Env, name: &str, script: &str) -> String {
     let root = env.home.path().join(name);
     let bin = root.join(".bee/bin");
@@ -335,9 +336,12 @@ fn stub_project(env: &Env, name: &str, script: &str) -> String {
     v["project_id"].as_str().unwrap().to_string()
 }
 
+#[cfg(unix)]
 const EXPLAIN_STUB: &str = "#!/bin/sh\nprintf '%s\\n' '{\"key\":\"team\",\"effective\":{\"claude\":{}},\"source\":\"global\",\"tracked\":null,\"local\":null}'\n";
+#[cfg(unix)]
 const FAILING_STUB: &str = "#!/bin/sh\necho 'stub explain broke' >&2\nexit 3\n";
 
+#[cfg(unix)]
 fn explain_rows(env: &Env, extra: &[&str]) -> Vec<Value> {
     let mut args = vec!["explain", "team", "--json"];
     args.extend_from_slice(extra);
@@ -345,6 +349,7 @@ fn explain_rows(env: &Env, extra: &[&str]) -> Vec<Value> {
     rows.as_array().unwrap().clone()
 }
 
+#[cfg(unix)]
 #[test]
 fn explain_reports_the_effective_value_and_source_from_each_project_bee() {
     let env = Env::new();
@@ -380,6 +385,7 @@ fn explain_reports_the_effective_value_and_source_from_each_project_bee() {
     assert!(stderr(&o).contains("no-such-project"), "{}", stderr(&o));
 }
 
+#[cfg(unix)]
 #[test]
 fn prune_dry_runs_then_applies_and_refuses_without_a_global_value() {
     let env = Env::new();
@@ -434,6 +440,7 @@ fn prune_dry_runs_then_applies_and_refuses_without_a_global_value() {
     assert!(stderr(&o).contains("no-such-project"), "{}", stderr(&o));
 }
 
+#[cfg(unix)]
 #[test]
 fn prune_apply_clears_local_and_team_layers_and_leaves_guards_and_hooks_alone() {
     let env = Env::new();
