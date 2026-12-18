@@ -366,7 +366,12 @@ fn ingest_verdict(engine: &Engine, run: &Run, raw_json: &str) -> Result<Value> {
         &reasons,
         bee_claim.clone(),
     );
-    let stored = engine.insert_verdict_result(&row, &verdict.event_id, &verdict.generated_at)?;
+    let stored = engine.insert_verdict_result(
+        &row,
+        &verdict.event_id,
+        &verdict.generated_at,
+        verdict.stale,
+    )?;
     Ok(json!({
         "run_id": run.id,
         "run_state": run.status,

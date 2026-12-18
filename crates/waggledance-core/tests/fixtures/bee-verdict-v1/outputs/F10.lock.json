@@ -1,0 +1,27 @@
+{
+  "schema": "bee-verdict-lock/1",
+  "request_id": "req-1",
+  "revision": 1,
+  "project": "beehive",
+  "goal_id": "g-1",
+  "task_id": "t-1",
+  "expected_revision": "1111111111111111111111111111111111111111",
+  "criteria": [
+    {
+      "criterion_id": "BEE-01.a",
+      "text": "CI green on the sha",
+      "required": true,
+      "scope": [],
+      "evidence_kind": "ci"
+    }
+  ],
+  "ci": {
+    "required": true,
+    "checks": [
+      "CI"
+    ],
+    "runs_file": "ci/runs-success.json"
+  },
+  "locked_at": "2026-12-18T08:25:15Z",
+  "unchanged": false
+}

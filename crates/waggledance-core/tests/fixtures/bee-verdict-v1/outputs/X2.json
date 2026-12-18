@@ -1,0 +1,68 @@
+{
+  "schema": "bee-verdict/1",
+  "request_id": "req-x2",
+  "event_id": "evt-x2",
+  "project": "beehive",
+  "goal_id": "g-1",
+  "task_id": "t-x2",
+  "profile": "code",
+  "expected_revision": "1111111111111111111111111111111111111111",
+  "revision": {
+    "kind": "git",
+    "sha": "1111111111111111111111111111111111111111",
+    "matches_expected": true
+  },
+  "lock_revision": 1,
+  "run_state": "finished",
+  "verification": "unverified",
+  "acceptance": {
+    "state": "pending_human",
+    "by": null,
+    "at": null,
+    "scope": {
+      "goal_id": "g-1",
+      "task_id": "t-x2",
+      "revision": "1111111111111111111111111111111111111111"
+    },
+    "confirmation_ref": null
+  },
+  "criteria": [
+    {
+      "criterion_id": "X2.1",
+      "required": true,
+      "outcome": "missing",
+      "evidence_ref": "bee-test-record:.bee/logs/test-results.json#1111111111111111111111111111111111111111",
+      "executor": "self-reported",
+      "observed_at": null,
+      "tests": null,
+      "reason": "self_reported"
+    },
+    {
+      "criterion_id": "X2.2",
+      "required": true,
+      "outcome": "missing",
+      "evidence_ref": "bee-test-record:.bee/logs/test-results.json#1111111111111111111111111111111111111111",
+      "executor": "self-reported",
+      "observed_at": null,
+      "tests": null,
+      "reason": "self_reported"
+    }
+  ],
+  "remaining": [
+    "X2.1",
+    "X2.2"
+  ],
+  "reasons": [
+    "self_reported"
+  ],
+  "report": {
+    "done": "0 of 2 required criteria pass",
+    "proof": "bee-test-record:.bee/logs/test-results.json#1111111111111111111111111111111111111111 bee-test-record:.bee/logs/test-results.json#1111111111111111111111111111111111111111",
+    "left": "X2.1 X2.2",
+    "where": ".bee/verdicts.jsonl"
+  },
+  "duplicate": false,
+  "stale": false,
+  "generated_at": "2026-12-18T08:25:15Z",
+  "bee_version": "0.1.0"
+}
