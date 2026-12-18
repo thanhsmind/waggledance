@@ -17,6 +17,34 @@ pub struct SqliteStore {
     conn: Mutex<Connection>,
 }
 
+pub const MAX_RUN_ATTEMPTS: i64 = 3;
+
+const TERMINAL_STATUSES: &str = "('done','lost','dismissed','timeout')";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusWrite {
+    Applied,
+    Refused { current: String },
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTransition {
+    pub from_status: Option<String>,
+    pub to_status: String,
+    pub at: String,
+    pub actor: String,
+    pub applied: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requeue {
+    Queued,
+    Capped,
+    NotWorking,
+}
+
 impl SqliteStore {
     /// Open (creating if needed) the registry DB and run migrations.
     pub fn open(path: &Path) -> Result<Self> {
@@ -535,13 +563,26 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn requeue_run(&self, id: &str) -> Result<bool> {
+    pub fn requeue_run(&self, id: &str) -> Result<Requeue> {
         let c = self.conn.lock().unwrap();
-        let changed = c.execute(
-            "UPDATE runs SET status='queued', attempts=attempts+1 WHERE id=?1 AND status='working'",
-            params![id],
-        )?;
-        Ok(changed == 1)
+        let attempts: Option<i64> = c
+            .query_row(
+                "SELECT attempts FROM runs WHERE id=?1 AND status='working'",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match attempts {
+            None => Ok(Requeue::NotWorking),
+            Some(n) if n >= MAX_RUN_ATTEMPTS => Ok(Requeue::Capped),
+            Some(_) => {
+                c.execute(
+                    "UPDATE runs SET status='queued', attempts=attempts+1 WHERE id=?1 AND status='working'",
+                    params![id],
+                )?;
+                Ok(Requeue::Queued)
+            }
+        }
     }
 
     pub fn list_inflight_paseo_runs(&self) -> Result<Vec<Run>> {
@@ -568,8 +609,7 @@ impl SqliteStore {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    /// Update a run's status (and its `updated_at` stamp). `baseline`/`marker`
-    /// are optionally replaced too, for a re-send against the same run row.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_run_status(
         &self,
         id: &str,
@@ -577,14 +617,41 @@ impl SqliteStore {
         updated_at: &str,
         baseline: Option<&str>,
         marker: Option<&str>,
-    ) -> Result<()> {
+        actor: &str,
+        reason: Option<&str>,
+    ) -> Result<StatusWrite> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        let from = current_status(&tx, id)?;
+        let changed = tx.execute(
+            &format!(
+                "UPDATE runs SET status=?2, updated_at=?3, last_signal_at=?3,
+                   baseline=COALESCE(?4, baseline),
+                   marker=COALESCE(?5, marker)
+                 WHERE id=?1 AND (status NOT IN {TERMINAL_STATUSES} OR status=?2)"
+            ),
+            params![id, status, updated_at, baseline, marker],
+        )?;
+        record_transition(
+            &tx,
+            id,
+            from.as_deref(),
+            status,
+            updated_at,
+            actor,
+            changed == 1,
+            reason,
+        )?;
+        tx.commit()?;
+        Ok(write_outcome(changed, from))
+    }
+
+    pub fn touch_run_signal(&self, id: &str, at: &str) -> Result<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
-            "UPDATE runs SET status=?2, updated_at=?3,
-               baseline=COALESCE(?4, baseline),
-               marker=COALESCE(?5, marker)
-             WHERE id=?1",
-            params![id, status, updated_at, baseline, marker],
+            "UPDATE runs SET last_signal_at=?2
+             WHERE id=?1 OR request_id=?1 OR substr(request_id,1,length(?1)+1)=?1||':'",
+            params![id, at],
         )?;
         Ok(())
     }
@@ -719,6 +786,7 @@ impl SqliteStore {
             .flatten())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn finish_run(
         &self,
         id: &str,
@@ -726,15 +794,21 @@ impl SqliteStore {
         updated_at: &str,
         transcript: Option<&str>,
         notice: Option<(&str, &str)>,
-    ) -> Result<()> {
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "UPDATE runs SET status=?2, updated_at=?3,
-               final_transcript=COALESCE(?4, final_transcript),
-               notice=COALESCE(?5, notice),
-               notice_state=CASE WHEN ?5 IS NULL THEN notice_state ELSE 'pending' END,
-               notice_until=COALESCE(?6, notice_until)
-             WHERE id=?1",
+        actor: &str,
+        reason: Option<&str>,
+    ) -> Result<StatusWrite> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        let from = current_status(&tx, id)?;
+        let changed = tx.execute(
+            &format!(
+                "UPDATE runs SET status=?2, updated_at=?3, last_signal_at=?3,
+                   final_transcript=COALESCE(?4, final_transcript),
+                   notice=COALESCE(?5, notice),
+                   notice_state=CASE WHEN ?5 IS NULL THEN notice_state ELSE 'pending' END,
+                   notice_until=COALESCE(?6, notice_until)
+                 WHERE id=?1 AND (status NOT IN {TERMINAL_STATUSES} OR status=?2)"
+            ),
             params![
                 id,
                 status,
@@ -744,7 +818,37 @@ impl SqliteStore {
                 notice.map(|(_, until)| until),
             ],
         )?;
-        Ok(())
+        record_transition(
+            &tx,
+            id,
+            from.as_deref(),
+            status,
+            updated_at,
+            actor,
+            changed == 1,
+            reason,
+        )?;
+        tx.commit()?;
+        Ok(write_outcome(changed, from))
+    }
+
+    pub fn run_transitions(&self, run_id: &str) -> Result<Vec<RunTransition>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT from_status, to_status, at, actor, applied, reason
+             FROM run_transitions WHERE run_id=?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![run_id], |r| {
+            Ok(RunTransition {
+                from_status: r.get(0)?,
+                to_status: r.get(1)?,
+                at: r.get(2)?,
+                actor: r.get(3)?,
+                applied: r.get::<_, i64>(4)? == 1,
+                reason: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn pending_notices(&self) -> Result<Vec<(String, String, String, String)>> {
@@ -1422,6 +1526,44 @@ fn row_to_reply_delivery(r: &rusqlite::Row) -> rusqlite::Result<ReplyDelivery> {
     })
 }
 
+fn current_status(conn: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT status FROM runs WHERE id=?1", params![id], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_transition(
+    conn: &Connection,
+    id: &str,
+    from: Option<&str>,
+    to: &str,
+    at: &str,
+    actor: &str,
+    applied: bool,
+    reason: Option<&str>,
+) -> Result<()> {
+    if from.is_none() {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO run_transitions(run_id, from_status, to_status, at, actor, applied, reason)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, from, to, at, actor, applied as i64, reason],
+    )?;
+    Ok(())
+}
+
+fn write_outcome(changed: usize, from: Option<String>) -> StatusWrite {
+    match (changed, from) {
+        (1, _) => StatusWrite::Applied,
+        (_, Some(current)) => StatusWrite::Refused { current },
+        (_, None) => StatusWrite::Missing,
+    }
+}
+
 /// Ordered, append-only migration steps.
 ///
 /// `SCHEMA` above only ever runs `CREATE TABLE IF NOT EXISTS`, so a database
@@ -1454,10 +1596,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (18, migration_18_runs_leader_runtime),
     (19, migration_19_reply_routes),
     (20, migration_20_inbox_answered),
+    (21, migration_21_run_transitions),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1474,6 +1617,31 @@ fn migrate(conn: &Connection) -> Result<()> {
         step(conn)?;
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
+    }
+    Ok(())
+}
+
+fn migration_21_run_transitions(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS run_transitions (
+            id INTEGER PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            from_status TEXT,
+            to_status TEXT NOT NULL,
+            at TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            applied INTEGER NOT NULL,
+            reason TEXT
+         );
+         CREATE INDEX IF NOT EXISTS idx_run_transitions_run ON run_transitions(run_id);",
+    )?;
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs && !has_column(conn, "runs", "last_signal_at")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN last_signal_at TEXT", [])?;
     }
     Ok(())
 }
@@ -2040,8 +2208,16 @@ mod tests {
         s.upsert_project(&sample_project()).unwrap();
         s.insert_run(&sample_run(), None).unwrap();
 
-        s.update_run_status("r1", "working", "2026-08-16T00:05:00Z", None, None)
-            .unwrap();
+        s.update_run_status(
+            "r1",
+            "working",
+            "2026-08-16T00:05:00Z",
+            None,
+            None,
+            "test",
+            None,
+        )
+        .unwrap();
         let got = s.get_run("r1").unwrap().unwrap();
         assert_eq!(got.status, "working");
         assert_eq!(got.updated_at, "2026-08-16T00:05:00Z");
@@ -2055,6 +2231,8 @@ mod tests {
             "2026-08-16T00:10:00Z",
             Some("new baseline"),
             Some("HERDR_DONE_xyz789"),
+            "test",
+            None,
         )
         .unwrap();
         let got = s.get_run("r1").unwrap().unwrap();
@@ -2173,8 +2351,16 @@ mod tests {
         );
 
         // And a run the reaper caps leaves the list on the next sweep.
-        s.update_run_status("r-working", "lost", "2026-08-18T00:00:00Z", None, None)
-            .unwrap();
+        s.update_run_status(
+            "r-working",
+            "lost",
+            "2026-08-18T00:00:00Z",
+            None,
+            None,
+            "test",
+            None,
+        )
+        .unwrap();
         let sweep = s.list_unattended_working_runs().unwrap();
         assert_eq!(
             sweep.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
@@ -2537,6 +2723,8 @@ mod tests {
             "2026-10-16T11:00:00Z",
             Some("the reply"),
             Some(("notice one", "2026-10-16T12:00:00Z")),
+            "test",
+            None,
         )
         .unwrap();
 
@@ -2563,10 +2751,12 @@ mod tests {
         s.set_notice_state("r1", "pending").unwrap();
         s.finish_run(
             "r1",
-            "blocked",
+            "done",
             "2026-10-16T11:05:00Z",
             None,
             Some(("notice two", "2026-10-16T12:00:00Z")),
+            "test",
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3014,7 +3204,7 @@ mod tests {
         assert_eq!(claimed.pane_id, "paseo:pending");
 
         s.set_run_pane("r-early", "paseo:agent-1").unwrap();
-        s.update_run_status("r-late", "blocked", "t", None, None)
+        s.update_run_status("r-late", "blocked", "t", None, None, "test", None)
             .unwrap();
         assert_eq!(
             s.list_inflight_paseo_runs()
@@ -3025,8 +3215,8 @@ mod tests {
             vec!["r-early", "r-late"]
         );
 
-        assert!(s.requeue_run("r-early").unwrap());
-        assert!(!s.requeue_run("r-early").unwrap());
+        assert_eq!(s.requeue_run("r-early").unwrap(), Requeue::Queued);
+        assert_eq!(s.requeue_run("r-early").unwrap(), Requeue::NotWorking);
         assert_eq!(s.run_attempts("r-early").unwrap(), Some(1));
         assert_eq!(s.get_run("r-early").unwrap().unwrap().status, "queued");
         assert_eq!(s.run_attempts("r-unknown").unwrap(), None);
@@ -3991,5 +4181,174 @@ mod tests {
         let open = s.open_permission_requests().unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].req_id, "c");
+    }
+
+    fn store_with_run(status: &str) -> SqliteStore {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        s.insert_run(&sample_run(), None).unwrap();
+        s.update_run_status(
+            "r1",
+            status,
+            "2026-08-16T00:01:00Z",
+            None,
+            None,
+            "test",
+            None,
+        )
+        .unwrap();
+        s
+    }
+
+    #[test]
+    fn a_terminal_status_is_never_overwritten_and_the_refusal_is_recorded() {
+        for terminal in ["done", "lost", "dismissed", "timeout"] {
+            let s = store_with_run(terminal);
+            let refused = s
+                .update_run_status(
+                    "r1",
+                    "working",
+                    "2026-08-16T00:02:00Z",
+                    None,
+                    None,
+                    "reaper",
+                    Some("late"),
+                )
+                .unwrap();
+            assert_eq!(
+                refused,
+                StatusWrite::Refused {
+                    current: terminal.into()
+                }
+            );
+            let refused = s
+                .finish_run(
+                    "r1",
+                    "lost",
+                    "2026-08-16T00:03:00Z",
+                    Some("t"),
+                    None,
+                    "delivery",
+                    None,
+                )
+                .unwrap();
+            if terminal == "lost" {
+                assert_eq!(refused, StatusWrite::Applied);
+            } else {
+                assert_eq!(
+                    refused,
+                    StatusWrite::Refused {
+                        current: terminal.into()
+                    }
+                );
+            }
+            assert_eq!(s.get_run("r1").unwrap().unwrap().status, terminal);
+            let rows = s.run_transitions("r1").unwrap();
+            assert_eq!(rows.len(), 3);
+            assert!(rows[0].applied);
+            assert!(!rows[1].applied);
+            assert_eq!(rows[1].from_status.as_deref(), Some(terminal));
+            assert_eq!(rows[1].to_status, "working");
+            assert_eq!(rows[1].actor, "reaper");
+            assert_eq!(rows[1].reason.as_deref(), Some("late"));
+        }
+    }
+
+    #[test]
+    fn a_same_status_rewrite_of_a_terminal_run_is_allowed() {
+        let s = store_with_run("done");
+        let written = s
+            .finish_run(
+                "r1",
+                "done",
+                "2026-08-16T00:02:00Z",
+                Some("late reply"),
+                None,
+                "delivery",
+                Some("late reply"),
+            )
+            .unwrap();
+        assert_eq!(written, StatusWrite::Applied);
+        assert_eq!(
+            s.run_final_transcript("r1").unwrap().as_deref(),
+            Some("late reply")
+        );
+        let rows = s.run_transitions("r1").unwrap();
+        assert!(rows.last().unwrap().applied);
+    }
+
+    #[test]
+    fn blocked_may_become_done_and_working_may_become_lost() {
+        let s = store_with_run("blocked");
+        assert_eq!(
+            s.update_run_status(
+                "r1",
+                "done",
+                "2026-08-16T00:02:00Z",
+                None,
+                None,
+                "await",
+                None
+            )
+            .unwrap(),
+            StatusWrite::Applied
+        );
+        assert_eq!(s.get_run("r1").unwrap().unwrap().status, "done");
+        let s = store_with_run("working");
+        assert_eq!(
+            s.finish_run(
+                "r1",
+                "lost",
+                "2026-08-16T00:02:00Z",
+                None,
+                None,
+                "reaper",
+                None
+            )
+            .unwrap(),
+            StatusWrite::Applied
+        );
+        assert_eq!(s.get_run("r1").unwrap().unwrap().status, "lost");
+    }
+
+    #[test]
+    fn a_write_to_a_missing_run_reports_missing_and_records_nothing() {
+        let s = store_with_run("working");
+        assert_eq!(
+            s.update_run_status("nope", "done", "t", None, None, "test", None)
+                .unwrap(),
+            StatusWrite::Missing
+        );
+        assert!(s.run_transitions("nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_successful_write_and_a_touch_set_last_signal_at() {
+        let s = store_with_run("working");
+        let signal = |s: &SqliteStore| -> Option<String> {
+            s.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT last_signal_at FROM runs WHERE id='r1'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(signal(&s).as_deref(), Some("2026-08-16T00:01:00Z"));
+        s.touch_run_signal("r1", "2026-08-16T00:09:00Z").unwrap();
+        assert_eq!(signal(&s).as_deref(), Some("2026-08-16T00:09:00Z"));
+    }
+
+    #[test]
+    fn requeue_stops_at_the_attempt_cap() {
+        let s = store_with_run("working");
+        for _ in 0..MAX_RUN_ATTEMPTS {
+            assert_eq!(s.requeue_run("r1").unwrap(), Requeue::Queued);
+            s.update_run_status("r1", "working", "t", None, None, "test", None)
+                .unwrap();
+        }
+        assert_eq!(s.requeue_run("r1").unwrap(), Requeue::Capped);
+        assert_eq!(s.run_attempts("r1").unwrap(), Some(MAX_RUN_ATTEMPTS));
+        assert_eq!(s.get_run("r1").unwrap().unwrap().status, "working");
     }
 }

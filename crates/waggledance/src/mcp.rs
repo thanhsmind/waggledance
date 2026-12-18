@@ -19,6 +19,7 @@ use waggledance_core::config::{registry_db_path, resolve_data_dir, ReplyRouteCon
 use waggledance_core::domain::{LeaderRuntime, Project, RouteId, Run, TaskOrigin};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
+use waggledance_core::repository::StatusWrite;
 use waggledance_core::{Config, Engine, SqliteStore};
 
 const RUNS_LIST_LIMIT: usize = 500;
@@ -2149,14 +2150,20 @@ fn dismiss_open_asks(id: Option<Value>, engine: &Engine, corr: &str) -> Value {
     }
     let at = now_rfc3339();
     for run in &blocked {
-        if let Err(e) = engine.update_run_status(
+        match engine.update_run_status(
             run,
             orchestrate::RunStatus::Dismissed.as_str(),
             &at,
             None,
             None,
+            "dismiss",
+            None,
         ) {
-            return tool_error(id, &format!("run {run} was not dismissed: {e}"));
+            Ok(StatusWrite::Applied) => {}
+            Ok(refused) => {
+                tracing::warn!("dismiss left run {run} as it was: {refused:?}");
+            }
+            Err(e) => return tool_error(id, &format!("run {run} was not dismissed: {e}")),
         }
     }
     if let Err(e) = engine.answer_questions(corr, &at) {

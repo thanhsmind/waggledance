@@ -6,7 +6,7 @@ use crate::domain::{
 use crate::error::{Error, Result};
 use crate::intake::{IntakeItem, IntakeVerdict};
 use crate::project_settings::{self, ProjectSettings};
-use crate::repository::SqliteStore;
+use crate::repository::{Requeue, RunTransition, SqliteStore, StatusWrite};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -165,6 +165,7 @@ impl Engine {
         self.store.insert_run(run, feature)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_run_status(
         &self,
         id: &str,
@@ -172,9 +173,19 @@ impl Engine {
         updated_at: &str,
         baseline: Option<&str>,
         marker: Option<&str>,
-    ) -> Result<()> {
+        actor: &str,
+        reason: Option<&str>,
+    ) -> Result<StatusWrite> {
         self.store
-            .update_run_status(id, status, updated_at, baseline, marker)
+            .update_run_status(id, status, updated_at, baseline, marker, actor, reason)
+    }
+
+    pub fn touch_run_signal(&self, id: &str, at: &str) -> Result<()> {
+        self.store.touch_run_signal(id, at)
+    }
+
+    pub fn run_transitions(&self, run_id: &str) -> Result<Vec<RunTransition>> {
+        self.store.run_transitions(run_id)
     }
 
     pub fn get_run(&self, id: &str) -> Result<Option<Run>> {
@@ -205,6 +216,7 @@ impl Engine {
         self.store.set_run_final_transcript(id, transcript)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn finish_run(
         &self,
         id: &str,
@@ -212,9 +224,11 @@ impl Engine {
         updated_at: &str,
         transcript: Option<&str>,
         notice: Option<(&str, &str)>,
-    ) -> Result<()> {
+        actor: &str,
+        reason: Option<&str>,
+    ) -> Result<StatusWrite> {
         self.store
-            .finish_run(id, status, updated_at, transcript, notice)
+            .finish_run(id, status, updated_at, transcript, notice, actor, reason)
     }
 
     pub fn pending_notices(&self) -> Result<Vec<(String, String, String, String)>> {
@@ -556,7 +570,7 @@ impl Engine {
         self.store.run_sessions()
     }
 
-    pub fn requeue_run(&self, id: &str) -> Result<bool> {
+    pub fn requeue_run(&self, id: &str) -> Result<Requeue> {
         self.store.requeue_run(id)
     }
 
@@ -669,7 +683,15 @@ mod tests {
         assert_eq!(got.status, "pending");
 
         engine
-            .update_run_status("r1", "done", "2026-08-16T00:05:00Z", None, None)
+            .update_run_status(
+                "r1",
+                "done",
+                "2026-08-16T00:05:00Z",
+                None,
+                None,
+                "test",
+                None,
+            )
             .unwrap();
         assert_eq!(engine.get_run("r1").unwrap().unwrap().status, "done");
 
@@ -693,6 +715,8 @@ mod tests {
                 "2026-08-16T00:06:00Z",
                 Some("final delta"),
                 Some(("notice text", "2026-08-16T01:00:00Z")),
+                "test",
+                None,
             )
             .unwrap();
         assert_eq!(engine.get_run("r1").unwrap().unwrap().status, "done");
