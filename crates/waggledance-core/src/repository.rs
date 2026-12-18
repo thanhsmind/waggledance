@@ -308,7 +308,7 @@ impl SqliteStore {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(
             "SELECT d.depends_on, r.status,
-                    (SELECT verification FROM run_results WHERE run_id=d.depends_on ORDER BY id DESC LIMIT 1)
+                    (SELECT verification FROM run_results WHERE run_id=d.depends_on AND stale=0 ORDER BY id DESC LIMIT 1)
              FROM run_deps d LEFT JOIN runs r ON r.id=d.depends_on
              WHERE d.run_id=?1 ORDER BY d.rowid",
         )?;
@@ -679,6 +679,81 @@ impl SqliteStore {
         Ok(n == 1)
     }
 
+    pub fn set_run_request_body(&self, id: &str, request_json: &str) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE runs SET request=?2 WHERE id=?1",
+            params![id, request_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_request_body(&self, id: &str) -> Result<Option<String>> {
+        let c = self.conn.lock().unwrap();
+        Ok(
+            c.query_row("SELECT request FROM runs WHERE id=?1", params![id], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten(),
+        )
+    }
+
+    pub fn insert_verdict_result(
+        &self,
+        row: &RunResultRow,
+        event_id: &str,
+        generated_at: &str,
+        claimed_stale: bool,
+    ) -> Result<VerdictStored> {
+        let c = self.conn.lock().unwrap();
+        let seen: i64 = c.query_row(
+            "SELECT count(*) FROM run_results
+             WHERE project_id=?1 AND request_id IS ?2 AND event_id=?3",
+            params![row.project_id, row.request_id, event_id],
+            |r| r.get(0),
+        )?;
+        if seen > 0 {
+            return Ok(VerdictStored::Duplicate);
+        }
+        let newest: Option<String> = c
+            .query_row(
+                "SELECT generated_at FROM run_results
+                 WHERE project_id=?1 AND request_id IS ?2 AND stale=0 AND generated_at IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                params![row.project_id, row.request_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let stale = claimed_stale || newest.is_some_and(|newest| is_older(generated_at, &newest));
+        let n = c.execute(
+            "INSERT OR IGNORE INTO run_results
+             (run_id, request_id, project_id, schema, digest, raw, verification, reasons, bee_claim, received_at, late, event_id, generated_at, stale)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![
+                row.run_id,
+                row.request_id,
+                row.project_id,
+                row.schema,
+                row.digest,
+                row.raw,
+                row.verification,
+                row.reasons,
+                row.bee_claim,
+                row.received_at,
+                row.late,
+                event_id,
+                generated_at,
+                stale
+            ],
+        )?;
+        Ok(match (n, stale) {
+            (0, _) => VerdictStored::Duplicate,
+            (_, true) => VerdictStored::Stale,
+            _ => VerdictStored::New,
+        })
+    }
+
     pub fn count_run_results(&self, run_id: &str) -> Result<i64> {
         let c = self.conn.lock().unwrap();
         Ok(c.query_row(
@@ -688,11 +763,20 @@ impl SqliteStore {
         )?)
     }
 
+    pub fn count_stale_run_results(&self, run_id: &str) -> Result<i64> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT count(*) FROM run_results WHERE run_id=?1 AND stale=1",
+            params![run_id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn latest_run_result(&self, run_id: &str) -> Result<Option<RunResultRow>> {
         let c = self.conn.lock().unwrap();
         Ok(c.query_row(
             "SELECT run_id, request_id, project_id, schema, digest, raw, verification, reasons, bee_claim, received_at, late
-             FROM run_results WHERE run_id=?1 ORDER BY id DESC LIMIT 1",
+             FROM run_results WHERE run_id=?1 AND stale=0 ORDER BY id DESC LIMIT 1",
             params![run_id],
             |r| {
                 Ok(RunResultRow {
@@ -1319,7 +1403,7 @@ impl SqliteStore {
         let mut stmt = c.prepare(
             "SELECT r.id, r.project_id, r.status, r.updated_at, r.last_signal_at, r.attempts,
                     r.follow_up_of, r.provider, r.fallback_reason,
-                    (SELECT verification FROM run_results WHERE run_id=r.id ORDER BY id DESC LIMIT 1)
+                    (SELECT verification FROM run_results WHERE run_id=r.id AND stale=0 ORDER BY id DESC LIMIT 1)
              FROM runs r
              WHERE r.created_at >= ?1 OR r.updated_at >= ?1
                 OR r.status IN ('queued','working','blocked')
@@ -2116,10 +2200,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (26, migration_26_goals),
     (27, migration_27_nightly_reviews),
     (28, migration_28_run_routing),
+    (29, migration_29_verdicts),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -2209,6 +2294,59 @@ fn migration_24_run_deps(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_run_deps_depends_on ON run_deps(depends_on);",
     )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerdictStored {
+    New,
+    Stale,
+    Duplicate,
+}
+
+fn is_older(candidate: &str, newest: &str) -> bool {
+    use time::format_description::well_known::Rfc3339;
+    use time::OffsetDateTime;
+    match (
+        OffsetDateTime::parse(candidate, &Rfc3339),
+        OffsetDateTime::parse(newest, &Rfc3339),
+    ) {
+        (Ok(a), Ok(b)) => a < b,
+        _ => candidate < newest,
+    }
+}
+
+fn migration_29_verdicts(conn: &Connection) -> Result<()> {
+    let table = |name: &str| -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            params![name],
+            |r| r.get::<_, i64>(0),
+        )? == 1)
+    };
+    if table("run_results")? {
+        for (column, ddl) in [
+            ("event_id", "TEXT"),
+            ("generated_at", "TEXT"),
+            ("stale", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !has_column(conn, "run_results", column)? {
+                conn.execute(
+                    &format!("ALTER TABLE run_results ADD COLUMN {column} {ddl}"),
+                    [],
+                )?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_run_results_event
+                ON run_results(project_id, request_id, event_id) WHERE event_id IS NOT NULL;
+             UPDATE run_results SET verification='unverified'
+                WHERE schema LIKE 'bee.result/%' AND verification <> 'unverified';",
+        )?;
+    }
+    if table("runs")? && !has_column(conn, "runs", "request")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN request TEXT", [])?;
+    }
     Ok(())
 }
 
@@ -2787,6 +2925,126 @@ mod tests {
             .collect();
         assert_eq!(edges, vec!["run-a"]);
         assert!(s.run_dependencies("run-a").unwrap().is_empty());
+    }
+
+    fn verdict_row(digest: &str, verification: &str) -> RunResultRow {
+        RunResultRow {
+            run_id: Some("run-a".into()),
+            request_id: Some("req-a".into()),
+            project_id: "p1".into(),
+            schema: Some("bee-verdict/1".into()),
+            digest: digest.into(),
+            raw: "{}".into(),
+            verification: verification.into(),
+            reasons: "[]".into(),
+            bee_claim: None,
+            received_at: "2026-12-18T00:00:00Z".into(),
+            late: false,
+        }
+    }
+
+    #[test]
+    fn verdicts_order_by_generated_at_and_a_repeated_event_stores_nothing() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        let at = |n: u32| format!("2026-12-18T00:00:{n:02}+00:00");
+        assert_eq!(
+            s.insert_verdict_result(&verdict_row("d1", "verified"), "e1", &at(10), false)
+                .unwrap(),
+            VerdictStored::New
+        );
+        assert_eq!(
+            s.insert_verdict_result(&verdict_row("d2", "rejected"), "e2", &at(5), false)
+                .unwrap(),
+            VerdictStored::Stale
+        );
+        assert_eq!(
+            s.insert_verdict_result(&verdict_row("d3", "rejected"), "e1", &at(20), false)
+                .unwrap(),
+            VerdictStored::Duplicate
+        );
+        assert_eq!(s.count_run_results("run-a").unwrap(), 2);
+        assert_eq!(s.count_stale_run_results("run-a").unwrap(), 1);
+        assert_eq!(
+            s.latest_run_result("run-a").unwrap().unwrap().verification,
+            "verified"
+        );
+        assert_eq!(
+            s.insert_verdict_result(&verdict_row("d4", "unverified"), "e3", &at(30), false)
+                .unwrap(),
+            VerdictStored::New
+        );
+        assert_eq!(
+            s.latest_run_result("run-a").unwrap().unwrap().verification,
+            "unverified"
+        );
+    }
+
+    #[test]
+    fn a_dependency_and_the_report_read_the_newest_verdict_not_a_stale_one() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        leader_after(&s, "run-b", "req-b", &["run-a"]);
+        s.insert_verdict_result(
+            &verdict_row("d1", "verified"),
+            "e1",
+            "2026-12-18T00:00:10Z",
+            false,
+        )
+        .unwrap();
+        s.insert_verdict_result(
+            &verdict_row("d2", "rejected"),
+            "e2",
+            "2026-12-18T00:00:01Z",
+            false,
+        )
+        .unwrap();
+        let dep = s.run_dependencies("run-b").unwrap().remove(0);
+        assert_eq!(dep.verification.as_deref(), Some("verified"));
+    }
+
+    #[test]
+    fn the_verdict_migration_demotes_legacy_results_and_is_repeatable() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        let mut legacy = verdict_row("d1", "verified");
+        legacy.schema = Some("bee.result/v1".into());
+        s.insert_run_result(&legacy).unwrap();
+        let mut current = verdict_row("d2", "verified");
+        current.request_id = Some("req-b".into());
+        s.insert_run_result(&current).unwrap();
+        {
+            let c = s.conn.lock().unwrap();
+            migration_29_verdicts(&c).unwrap();
+            migration_29_verdicts(&c).unwrap();
+        }
+        let c = s.conn.lock().unwrap();
+        let verification = |digest: &str| -> String {
+            c.query_row(
+                "SELECT verification FROM run_results WHERE digest=?1",
+                params![digest],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(verification("d1"), "unverified");
+        assert_eq!(verification("d2"), "verified");
+    }
+
+    #[test]
+    fn a_run_request_body_round_trips_and_defaults_to_none() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        assert_eq!(s.run_request_body("run-a").unwrap(), None);
+        s.set_run_request_body("run-a", "{\"x\":1}").unwrap();
+        assert_eq!(
+            s.run_request_body("run-a").unwrap().as_deref(),
+            Some("{\"x\":1}")
+        );
     }
 
     #[test]

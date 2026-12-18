@@ -445,17 +445,32 @@ fn report_schema() -> Value {
 fn result_schema() -> Value {
     json!({
         "name": "waggledance_result",
-        "description": "Record-only bee result verification for a run. `ingest` parses a bee.result/v1 \
-    (from `file`, or fetched from the project's bee by the run's request id when `fetch` is true), derives \
-    verified, unverified or rejected, stores it once per content digest and never changes the run's status; \
+        "description": "Record-only bee verdict verification for a run. `ingest` parses a bee-verdict/1 \
+    (from `file`, fetched with `bee verdict show` when `fetch` is true, or re-checked with `bee verdict check` \
+    when `check` is true), re-derives verified, unverified or rejected against the run's stored request \
+    (never upgrading Bee's own verdict), stores it once per event and never changes the run's status; a legacy \
+    bee.result/v1 is stored as unverified; \
+    `request` authors and stores the run's bee-verify-request/1 (goal_id, task_id, event_id, profile, criteria and optional \
+    expected_revision, ci_required, ci_checks, depends_on), never replaces a stored one, and returns it; a run with no \
+    stored request is never verified; \
     `show` returns the stored verification, reasons and result. A run with no stored result reads unverified.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["ingest", "show"] },
+                "action": { "type": "string", "enum": ["ingest", "request", "show"] },
                 "run_id": { "type": "string", "description": "Run id or request id" },
+                "goal_id": { "type": "string", "description": "request only" },
+                "task_id": { "type": "string", "description": "request only" },
+                "event_id": { "type": "string", "description": "request only" },
+                "profile": { "type": "string", "description": "request only" },
+                "criteria": { "type": "array", "items": { "type": "string" }, "description": "Required criterion ids, at least one — request only" },
+                "expected_revision": { "type": "string", "description": "request only" },
+                "ci_required": { "type": "boolean", "description": "request only" },
+                "ci_checks": { "type": "array", "items": { "type": "string" }, "description": "Defaults to CI and Windows — request only" },
+                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "request only" },
                 "file": { "type": "string", "description": "Path of a bee result JSON file — ingest only" },
-                "fetch": { "type": "boolean", "description": "Fetch the result from the project's bee — ingest only" }
+                "fetch": { "type": "boolean", "description": "Fetch the verdict from the project's bee — ingest only" },
+                "check": { "type": "boolean", "description": "Have the project's bee re-check the stored request — ingest only" }
             },
             "required": ["action", "run_id"]
         }
@@ -622,6 +637,45 @@ fn handle_report(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
     }
 }
 
+fn request_spec(args: &Value) -> anyhow::Result<crate::verification::RequestSpec> {
+    let text = |key: &str| -> anyhow::Result<String> {
+        args.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| anyhow::anyhow!("\"{key}\" is required"))
+    };
+    let list = |key: &str| -> anyhow::Result<Vec<String>> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow::anyhow!("\"{key}\" must be strings"))
+                })
+                .collect(),
+            Some(_) => Err(anyhow::anyhow!("\"{key}\" must be an array")),
+        }
+    };
+    Ok(crate::verification::RequestSpec {
+        goal_id: text("goal_id")?,
+        task_id: text("task_id")?,
+        event_id: text("event_id")?,
+        profile: text("profile")?,
+        criteria: list("criteria")?,
+        expected_revision: args
+            .get("expected_revision")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        ci_required: args.get("ci_required").and_then(Value::as_bool) == Some(true),
+        ci_checks: list("ci_checks")?,
+        depends_on: list("depends_on")?,
+    })
+}
+
 fn handle_result(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
     let arg = |key: &str| {
         args.get(key)
@@ -633,16 +687,29 @@ fn handle_result(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
     };
     let outcome = match arg("action") {
         Some("show") => crate::verification::show(engine, run_id),
-        Some("ingest") => match (arg("file"), args.get("fetch").and_then(Value::as_bool)) {
-            (Some(path), _) => crate::verification::ingest_file(engine, run_id, Path::new(path)),
-            (None, Some(true)) => crate::verification::ingest_fetched(engine, run_id),
-            _ => return tool_error(id, "ingest needs \"file\" or \"fetch\": true"),
-        },
+        Some("request") => request_spec(args)
+            .and_then(|spec| crate::verification::author_request(engine, run_id, spec)),
+        Some("ingest") => {
+            let flag = |key: &str| args.get(key).and_then(Value::as_bool) == Some(true);
+            match (arg("file"), flag("fetch"), flag("check")) {
+                (Some(path), _, _) => {
+                    crate::verification::ingest_file(engine, run_id, Path::new(path))
+                }
+                (None, true, _) => crate::verification::ingest_fetched(engine, run_id),
+                (None, false, true) => crate::verification::ingest_checked(engine, run_id),
+                _ => {
+                    return tool_error(
+                        id,
+                        "ingest needs \"file\", \"fetch\": true or \"check\": true",
+                    )
+                }
+            }
+        }
         other => {
             return tool_error(
                 id,
                 &format!(
-                    "unknown action {}: use ingest or show",
+                    "unknown action {}: use ingest, request or show",
                     other.unwrap_or_default()
                 ),
             )
@@ -7246,7 +7313,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_ingest_drives_all_nine_bee_result_fixtures_end_to_end() {
+    fn mcp_ingest_reads_all_nine_legacy_bee_result_fixtures_as_unverified() {
         let both: &[&str] = &["C1", "C2"];
         let cases = [
             ("F01-code-pass", "req-1", Some(WG4T_SHA), both, "verified"),
@@ -7286,17 +7353,17 @@ mod tests {
             wg4t_seed(&engine, "run-f", request_id, revision, criteria, false);
             let out = wg4t_ingest(&engine, request_id, fixture);
             assert_eq!(out["run_id"], "run-f", "{fixture}");
-            assert_eq!(out["verification"], want, "{fixture}: {out}");
+            assert_eq!(out["verification"], "unverified", "{fixture}: {out}");
+            assert_eq!(out["legacy"], true, "{fixture}");
+            assert_eq!(out["legacy_verdict"], want, "{fixture}: {out}");
             assert_eq!(out["duplicate"], false, "{fixture}");
             assert_eq!(out["late"], false, "{fixture}");
-            if want != "verified" {
-                assert!(
-                    !out["reasons"].as_array().unwrap().is_empty(),
-                    "{fixture}: a non-verified verdict names its reasons: {out}"
-                );
-            }
+            assert!(
+                !out["reasons"].as_array().unwrap().is_empty(),
+                "{fixture}: a legacy result names its reasons: {out}"
+            );
             let stored = engine.latest_run_result("run-f").unwrap().unwrap();
-            assert_eq!(stored.verification, want, "{fixture}");
+            assert_eq!(stored.verification, "unverified", "{fixture}");
             assert!(!stored.late, "{fixture}");
             assert_eq!(
                 engine.store.count_run_results("run-f").unwrap(),
@@ -7314,7 +7381,7 @@ mod tests {
                 json!({ "action": "show", "run_id": "run-f" }),
             );
             let sc = &shown["result"]["structuredContent"];
-            assert_eq!(sc["verification"], want, "{fixture}");
+            assert_eq!(sc["verification"], "unverified", "{fixture}");
             assert_eq!(sc["run_state"], "working", "{fixture}");
             assert_eq!(sc["acceptance"], "pending", "{fixture}");
         }
@@ -7332,7 +7399,7 @@ mod tests {
         assert_eq!(first["duplicate"], false);
         let dup = wg4t_ingest(&engine, "run-d", "F08-duplicate-event");
         assert_eq!(dup["duplicate"], true, "{dup}");
-        assert_eq!(dup["verification"], "verified");
+        assert_eq!(dup["verification"], "unverified");
         assert_eq!(engine.store.count_run_results("run-d").unwrap(), 1);
 
         let engine = wg4t_engine(&std::env::temp_dir());
@@ -7347,10 +7414,10 @@ mod tests {
         let late = wg4t_ingest(&engine, "run-l", "F09-late-result");
         assert_eq!(late["late"], true, "{late}");
         assert_eq!(late["duplicate"], false);
-        assert_eq!(late["verification"], "verified");
+        assert_eq!(late["verification"], "unverified");
         let stored = engine.latest_run_result("run-l").unwrap().unwrap();
         assert!(stored.late);
-        assert_eq!(stored.verification, "verified");
+        assert_eq!(stored.verification, "unverified");
         assert_eq!(engine.get_run("run-l").unwrap().unwrap().status, "done");
         let shown = call_tool(
             &engine,
@@ -7435,12 +7502,46 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut raw: Value = serde_json::from_str(
-            &std::fs::read_to_string(wg4t_fixture_path("F01-code-pass")).unwrap(),
+        let verdict_sha = WG4T_SHA;
+        engine
+            .set_run_request_body(
+                "run-acc",
+                &json!({
+                    "schema": "bee-verify-request/1", "request_id": "t-1", "event_id": "ev-1",
+                    "project": project.id, "goal_id": "g-1", "task_id": "t-1", "profile": "code",
+                    "expected_revision": verdict_sha,
+                    "criteria": [{"criterion_id": "C1", "text": "u", "required": true,
+                        "scope": [], "evidence_kind": "test"}],
+                    "ci": {"required": false, "checks": ["CI", "Windows"]},
+                    "budget": {}, "depends_on": [], "issued_at": "2026-12-18T00:00:00Z"
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let raw = json!({
+            "schema": "bee-verdict/1", "request_id": "t-1", "event_id": "ev-1",
+            "project": project.id, "goal_id": "g-1", "task_id": "t-1", "profile": "code",
+            "expected_revision": verdict_sha,
+            "revision": {"kind": "git", "sha": verdict_sha, "matches_expected": true},
+            "run_state": "finished", "verification": "verified",
+            "acceptance": {"state": "pending_human", "by": null, "at": null,
+                "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": verdict_sha},
+                "confirmation_ref": null},
+            "criteria": [{"criterion_id": "C1", "required": true, "outcome": "pass",
+                "evidence_ref": format!("bee-test-record:.bee/t.json#{verdict_sha}"), "executor": "bee-test",
+                "observed_at": "2026-12-18T00:00:01Z",
+                "tests": {"ran": 1, "passed": 1, "failed": 0, "skipped": 0, "exit_code": 0},
+                "reason": null}],
+            "remaining": [], "reasons": [],
+            "report": {"done": "", "proof": "", "left": "", "where": ""},
+            "generated_at": "2026-12-18T00:00:02Z", "bee_version": "2.9.0"
+        });
+        std::fs::create_dir_all(project.root_path.join(".bee")).unwrap();
+        std::fs::write(
+            project.root_path.join(".bee/t.json"),
+            json!({"head": verdict_sha, "green": true, "commands": [{"exit": 0}]}).to_string(),
         )
         .unwrap();
-        raw["project"] = json!(project.id);
-        raw["request_id"] = json!("t-1");
         let file = project.root_path.join("result.json");
         std::fs::write(&file, raw.to_string()).unwrap();
         let ingested = call_tool(

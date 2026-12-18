@@ -8,7 +8,7 @@ bee:
   id: goal-verification
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance/src/goals.rs, crates/waggledance/src/routing.rs, crates/waggledance/src/delivery.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/nightly.rs, crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
+  anchors: [crates/waggledance-core/src/bee_verdict.rs, crates/waggledance/src/goals.rs, crates/waggledance/src/routing.rs, crates/waggledance/src/delivery.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/nightly.rs, crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
   sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/wd-goal-verification/protocol-v1.md]
 ---
 
@@ -30,6 +30,13 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - `run_acceptance.actor` has a CHECK of `human`, so no auto path can write acceptance. `task accept` refuses unverified runs unless `--override-unverified`; the override is kept in the note. Adding any acceptance caller means passing through `verification::accept`.
 - Fetching runs one fixed argv built from `BEE_RESULT_ARGV` plus the request id, validated to `[A-Za-z0-9._:-]{1,128}`. The verb name is unconfirmed by Beehive; change it only in that const.
 - Ingest stores the derived reasons, `ClaimMismatch` included, beside `bee_claim`, so a lagging claim shows in the row's reasons.
+
+## Stored request is the only identity (wg-14b)
+
+- Read when: a bee-verdict/1 reads unverified with `identity_mismatch` and "no stored request", `result ingest --check` refuses, or `goal attach` refuses a run.
+- Rejected option: `stored_request` once synthesized a request from the verdict when `runs.request` was empty, adopting goal, task, event and profile from it. A verdict for a swapped task then passed identity, because the comparison was a verdict against itself. With no stored body the verdict is now capped unverified (`rederive_without_request`), acceptance stays pending, and Bee's `rejected` still wins.
+- The only writer of `runs.request` is `verification::author_request` (CLI `result request`, MCP `waggledance_result` action `request`). It never replaces a stored body; identical re-authoring is a no-op because `issued_at` is reused from the stored body before the bytes are compared.
+- `goal attach` compares the stored body's goal and task with the attach arguments. A run with no body attaches as before.
 
 ## Leader mode and permissions (D5)
 
@@ -89,3 +96,12 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - Each provider is tried once per delivery attempt; the exclusion list is not stored, so a requeued run starts the policy over. The run keeps the last provider tried and the joined reasons.
 - The route is recorded on every spawned run, routed or not (provider column, fallback reason null), so the report's per-provider counts have no gap; runs from before the migration count as `unrouted`.
 
+
+## Every evidence ref resolves; acceptance needs a resolved human confirmation (wg-14c)
+
+- Read when: a bee-verdict/1 reads unverified with `dangling_evidence` although its refs look well formed, or an `accepted` verdict reads pending.
+- A well-formed ref is not evidence. `EvidenceResolver` (`bee_verdict.rs`) must resolve each one: `bee-test-record:<path>#<sha>` needs `sha` equal to the revision and a record with that `head`, `green: true` and every command exit 0; `artifact:<path>@<sha256>` needs the file's sha256; `ci:<run_id>@<sha>` needs an all-digit id, `sha` equal to the revision and a CI check that passes.
+- Paths resolve only as plain relative components under the canonical project root; `..`, absolute paths and symlinks that leave the root fail.
+- The production CI check runs one fixed argv, `gh run view <id> --json headSha,status,conclusion`, without a shell, and accepts only `completed` + `success` at the same `headSha`. A failing ci ref lands in the CI reasons, not as a dangling ref.
+- A run whose project has no root gets `RefuseAll`: every ref fails, so nothing verifies and nothing is accepted.
+- `accepted` counts only for `by: human` plus `confirmation:<path>@<sha256>` whose file hashes to that digest and holds exactly `state: accepted`, `by: human` and the run's `goal_id`, `task_id` and `revision`. Any other confirmation shape reads pending; `by: agent` is never accepted; `declined` stays declined. This ref shape is WD's proposal to Beehive (run-5fe93b12433fa7b5); until Bee agrees, Bee's own refs read pending.

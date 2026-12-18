@@ -1,16 +1,25 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use waggledance_core::bee_result::{content_digest, evaluate_raw, Expectation, Verdict};
-use waggledance_core::domain::{Run, RunAcceptance, RunResultRow};
+use waggledance_core::bee_verdict::{
+    acceptance_state, is_verdict_schema, parse_verdict, rederive, rederive_without_request,
+    unknown_schema_derived, AcceptanceState, CiCheck, EvidenceResolver, ProjectResolver, RefuseAll,
+    Request, RequestCi, RequestCriterion, VerdictError, REQUEST_SCHEMA,
+};
+use waggledance_core::domain::{Run, RunAcceptance, RunExpectation, RunResultRow};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::process::run_with_deadline;
+use waggledance_core::repository::VerdictStored;
 use waggledance_core::Engine;
 
-pub const BEE_RESULT_ARGV: [&str; 2] = ["result", "show"];
+pub const VERDICT_SHOW_ARGV: [&str; 2] = ["verdict", "show"];
+pub const VERDICT_CHECK_ARGV: [&str; 2] = ["verdict", "check"];
+pub const BEE_BIN_ENV: &str = "WAGGLEDANCE_BEE_BIN";
 pub const LEGACY_REASON: &str = "legacy: no bee.result";
+pub const LEGACY_V1_REASON: &str = "legacy: bee.result/v1 is superseded by bee-verdict/1";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const FETCH_CAP: usize = 1024 * 1024;
 const TERMINAL: [&str; 4] = ["done", "lost", "dismissed", "timeout"];
@@ -43,7 +52,13 @@ fn verdict_name(verdict: &Verdict) -> &'static str {
     }
 }
 
-fn expectation(engine: &Engine, run: &Run, raw: &Value) -> Result<Expectation> {
+fn run_request_id(engine: &Engine, run: &Run) -> Result<String> {
+    Ok(engine
+        .run_request_id(&run.id)?
+        .unwrap_or_else(|| run.id.clone()))
+}
+
+fn legacy_expectation(engine: &Engine, run: &Run, raw: &Value) -> Result<Expectation> {
     let stored = engine.run_expectation(&run.id)?;
     let required_criteria = match stored.criteria {
         Some(ids) => ids,
@@ -60,91 +75,434 @@ fn expectation(engine: &Engine, run: &Run, raw: &Value) -> Result<Expectation> {
     };
     Ok(Expectation {
         project: run.project_id.clone(),
-        request_id: engine
-            .run_request_id(&run.id)?
-            .unwrap_or_else(|| run.id.clone()),
+        request_id: run_request_id(engine, run)?,
         expected_revision: stored.expected_revision,
         required_criteria,
     })
+}
+
+pub fn stored_request(engine: &Engine, run: &Run) -> Result<Option<Request>> {
+    engine
+        .run_request_body(&run.id)?
+        .map(|body| Request::from_json(&body).map_err(|e| anyhow!("{e}")))
+        .transpose()
+}
+
+pub struct RequestSpec {
+    pub goal_id: String,
+    pub task_id: String,
+    pub event_id: String,
+    pub profile: String,
+    pub criteria: Vec<String>,
+    pub expected_revision: Option<String>,
+    pub ci_required: bool,
+    pub ci_checks: Vec<String>,
+    pub depends_on: Vec<String>,
+}
+
+fn checked_field(name: &str, value: &str) -> Result<()> {
+    if valid_request_id(value) {
+        return Ok(());
+    }
+    Err(anyhow!("{name} {value:?} is not [A-Za-z0-9._:-]{{1,128}}"))
+}
+
+fn build_request(request_id: String, project: String, spec: RequestSpec) -> Result<Request> {
+    checked_field("request id", &request_id)?;
+    checked_field("goal", &spec.goal_id)?;
+    checked_field("task", &spec.task_id)?;
+    checked_field("event", &spec.event_id)?;
+    checked_field("profile", &spec.profile)?;
+    if spec.criteria.is_empty() {
+        return Err(anyhow!("a request needs at least one --criterion"));
+    }
+    for (name, values) in [
+        ("criterion", &spec.criteria),
+        ("ci check", &spec.ci_checks),
+        ("depends-on", &spec.depends_on),
+    ] {
+        for value in values {
+            checked_field(name, value)?;
+        }
+    }
+    if let Some(revision) = &spec.expected_revision {
+        checked_field("expected revision", revision)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Some(dup) = spec.criteria.iter().find(|id| !seen.insert(id.as_str())) {
+        return Err(anyhow!("criterion {dup:?} is listed twice"));
+    }
+    let ci = if spec.ci_required && !spec.ci_checks.is_empty() {
+        RequestCi {
+            required: true,
+            checks: spec.ci_checks,
+        }
+    } else {
+        RequestCi {
+            required: spec.ci_required,
+            ..RequestCi::default()
+        }
+    };
+    Ok(Request {
+        schema: REQUEST_SCHEMA.to_string(),
+        request_id,
+        event_id: spec.event_id,
+        project,
+        goal_id: spec.goal_id,
+        task_id: spec.task_id,
+        profile: spec.profile,
+        expected_revision: spec.expected_revision,
+        criteria: spec
+            .criteria
+            .into_iter()
+            .map(|criterion_id| RequestCriterion {
+                criterion_id,
+                text: String::new(),
+                required: true,
+                scope: Vec::new(),
+                evidence_kind: String::new(),
+            })
+            .collect(),
+        ci,
+        budget: json!({}),
+        depends_on: spec.depends_on,
+        issued_at: now_rfc3339(),
+    })
+}
+
+pub fn author_request(engine: &Engine, run_or_request: &str, spec: RequestSpec) -> Result<Value> {
+    let run = resolve_run(engine, run_or_request)?;
+    let mut request = build_request(run_request_id(engine, &run)?, run.project_id.clone(), spec)?;
+    if let Some(stored) = stored_request(engine, &run)? {
+        request.issued_at = stored.issued_at.clone();
+        let body = serde_json::to_string(&request)?;
+        if engine.run_request_body(&run.id)?.as_deref() != Some(body.as_str()) {
+            return Err(anyhow!(
+                "run {} already has a stored request that differs; a stored request is never replaced",
+                run.id
+            ));
+        }
+        return Ok(serde_json::to_value(&request)?);
+    }
+    engine.set_run_request_body(&run.id, &serde_json::to_string(&request)?)?;
+    engine.set_run_expectation(
+        &run.id,
+        &RunExpectation {
+            expected_revision: request.expected_revision.clone(),
+            criteria: Some(
+                request
+                    .criteria
+                    .iter()
+                    .map(|c| c.criterion_id.clone())
+                    .collect(),
+            ),
+        },
+    )?;
+    Ok(serde_json::to_value(&request)?)
+}
+
+fn result_row(
+    run: &Run,
+    request_id: String,
+    schema: Option<String>,
+    raw_json: &str,
+    verification: &str,
+    reasons: &Value,
+    bee_claim: Option<String>,
+) -> RunResultRow {
+    RunResultRow {
+        run_id: Some(run.id.clone()),
+        request_id: Some(request_id),
+        project_id: run.project_id.clone(),
+        schema,
+        digest: content_digest(raw_json),
+        raw: raw_json.to_string(),
+        verification: verification.to_string(),
+        reasons: reasons.to_string(),
+        bee_claim,
+        received_at: now_rfc3339(),
+        late: TERMINAL.contains(&run.status.as_str()),
+    }
 }
 
 pub fn ingest(engine: &Engine, run_or_request: &str, raw_json: &str) -> Result<Value> {
     let run = resolve_run(engine, run_or_request)?;
     let parsed: Value =
         serde_json::from_str(raw_json).map_err(|e| anyhow!("bee result is not valid JSON: {e}"))?;
-    let exp = expectation(engine, &run, &parsed)?;
+    let schema = parsed.get("schema").and_then(Value::as_str);
+    if schema.is_some_and(is_verdict_schema) {
+        ingest_verdict(engine, &run, raw_json)
+    } else {
+        ingest_legacy(engine, &run, raw_json, &parsed)
+    }
+}
+
+fn ingest_legacy(engine: &Engine, run: &Run, raw_json: &str, parsed: &Value) -> Result<Value> {
+    let exp = legacy_expectation(engine, run, parsed)?;
     let verdict = evaluate_raw(raw_json, &exp).map_err(|e| anyhow!("{e}"))?;
-    let reasons = serde_json::to_value(verdict.reasons())?;
+    let mut reasons = vec![json!(LEGACY_V1_REASON)];
+    reasons.extend(
+        serde_json::to_value(verdict.reasons())?
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+    );
+    let reasons = Value::Array(reasons);
     let bee_claim = parsed
         .get("verification")
         .and_then(Value::as_str)
         .map(str::to_string);
     let late = TERMINAL.contains(&run.status.as_str());
-    let row = RunResultRow {
-        run_id: Some(run.id.clone()),
-        request_id: Some(exp.request_id.clone()),
-        project_id: run.project_id.clone(),
-        schema: parsed
+    let row = result_row(
+        run,
+        exp.request_id.clone(),
+        parsed
             .get("schema")
             .and_then(Value::as_str)
             .map(str::to_string),
-        digest: content_digest(raw_json),
-        raw: raw_json.to_string(),
-        verification: verdict_name(&verdict).to_string(),
-        reasons: reasons.to_string(),
-        bee_claim: bee_claim.clone(),
-        received_at: now_rfc3339(),
-        late,
-    };
+        raw_json,
+        "unverified",
+        &reasons,
+        bee_claim.clone(),
+    );
     let inserted = engine.insert_run_result(&row)?;
+    Ok(json!({
+        "run_id": run.id,
+        "run_state": run.status,
+        "verification": "unverified",
+        "legacy": true,
+        "legacy_verdict": verdict_name(&verdict),
+        "reasons": reasons,
+        "bee_claim": bee_claim,
+        "duplicate": !inserted,
+        "stale": false,
+        "late": late,
+    }))
+}
+
+fn gh_run_check(root: PathBuf) -> CiCheck {
+    Box::new(move |run_id, sha| {
+        let mut cmd = std::process::Command::new("gh");
+        cmd.args(["run", "view", run_id, "--json", "headSha,status,conclusion"])
+            .current_dir(&root);
+        let out = run_with_deadline(&mut cmd, None, FETCH_TIMEOUT, FETCH_CAP)
+            .map_err(|e| format!("gh run view failed: {e:?}"))?;
+        if out.truncated || out.code != Some(0) {
+            return Err(format!("gh run view exited {:?}", out.code));
+        }
+        let run: Value =
+            serde_json::from_slice(&out.stdout).map_err(|e| format!("gh run view output: {e}"))?;
+        let accepted = run["headSha"].as_str() == Some(sha)
+            && run["status"].as_str() == Some("completed")
+            && run["conclusion"].as_str() == Some("success");
+        if accepted {
+            Ok(())
+        } else {
+            Err(format!(
+                "ci run {run_id} is not a completed success at {sha}"
+            ))
+        }
+    })
+}
+
+fn resolver_for(engine: &Engine, run: &Run) -> Box<dyn EvidenceResolver> {
+    match project_root_of(engine, run) {
+        Ok(root) => Box::new(ProjectResolver::new(root.clone(), gh_run_check(root))),
+        Err(_) => Box::new(RefuseAll),
+    }
+}
+
+fn ingest_verdict(engine: &Engine, run: &Run, raw_json: &str) -> Result<Value> {
+    let late = TERMINAL.contains(&run.status.as_str());
+    let request_id = run_request_id(engine, run)?;
+    let verdict = match parse_verdict(raw_json) {
+        Ok(verdict) => verdict,
+        Err(VerdictError::Malformed(message)) => return Err(anyhow!("{message}")),
+        Err(VerdictError::UnknownSchema(schema)) => {
+            let derived = unknown_schema_derived();
+            let reasons = serde_json::to_value(&derived.reasons)?;
+            let row = result_row(
+                run,
+                request_id,
+                Some(schema),
+                raw_json,
+                derived.verification.as_str(),
+                &reasons,
+                None,
+            );
+            let inserted = engine.insert_run_result(&row)?;
+            return Ok(json!({
+                "run_id": run.id,
+                "run_state": run.status,
+                "verification": "unverified",
+                "reasons": reasons,
+                "bee_claim": Value::Null,
+                "acceptance": "pending",
+                "duplicate": !inserted,
+                "stale": false,
+                "late": late,
+            }));
+        }
+    };
+    let request = stored_request(engine, run)?;
+    let (derived, acceptance) = match &request {
+        Some(request) => {
+            let resolver = resolver_for(engine, run);
+            (
+                rederive(&verdict, request, resolver.as_ref()),
+                acceptance_state(&verdict, request, resolver.as_ref()),
+            )
+        }
+        None => (rederive_without_request(&verdict), AcceptanceState::Pending),
+    };
+    let reasons = serde_json::to_value(&derived.reasons)?;
+    let bee_claim = verdict.verification.map(|v| v.as_str().to_string());
+    let row = result_row(
+        run,
+        request_id,
+        Some(verdict.schema.clone()),
+        raw_json,
+        derived.verification.as_str(),
+        &reasons,
+        bee_claim.clone(),
+    );
+    let stored = engine.insert_verdict_result(
+        &row,
+        &verdict.event_id,
+        &verdict.generated_at,
+        verdict.stale,
+    )?;
     Ok(json!({
         "run_id": run.id,
         "run_state": run.status,
         "verification": row.verification,
         "reasons": reasons,
         "bee_claim": bee_claim,
-        "duplicate": !inserted,
+        "acceptance": acceptance.as_str(),
+        "duplicate": stored == VerdictStored::Duplicate,
+        "stale": stored == VerdictStored::Stale,
         "late": late,
     }))
 }
 
-pub fn fetch_from_bee(project_root: &Path, request_id: &str) -> Result<String> {
-    if !valid_request_id(request_id) {
-        return Err(anyhow!(
-            "request id {request_id:?} is not [A-Za-z0-9._:-]{{1,128}}; refusing to fetch"
-        ));
+fn bee_binary_from(over: Option<std::ffi::OsString>, project_root: &Path) -> PathBuf {
+    match over.filter(|v| !v.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => project_root.join(".bee").join("bin").join("bee"),
     }
-    let bee = project_root.join(".bee").join("bin").join("bee");
-    let mut cmd = std::process::Command::new(&bee);
-    cmd.args(BEE_RESULT_ARGV)
-        .args(["--request-id", request_id, "--json"])
-        .current_dir(project_root);
+}
+
+pub fn bee_binary(project_root: &Path) -> PathBuf {
+    bee_binary_from(std::env::var_os(BEE_BIN_ENV), project_root)
+}
+
+fn run_bee(
+    bee: &Path,
+    project_root: &Path,
+    args: &[&str],
+) -> Result<waggledance_core::process::RunOutput> {
+    let mut cmd = std::process::Command::new(bee);
+    cmd.args(args).current_dir(project_root);
     let out = run_with_deadline(&mut cmd, None, FETCH_TIMEOUT, FETCH_CAP)
-        .map_err(|e| anyhow!("bee result fetch failed: {e:?}"))?;
-    if !out.ok {
-        return Err(anyhow!(
-            "bee result fetch exited {:?}: {}",
-            out.code,
-            out.stderr.trim()
-        ));
-    }
+        .map_err(|e| anyhow!("bee verdict command failed: {e:?}"))?;
     if out.truncated {
-        return Err(anyhow!(
-            "bee result fetch output exceeded {FETCH_CAP} bytes"
-        ));
+        return Err(anyhow!("bee verdict output exceeded {FETCH_CAP} bytes"));
     }
-    String::from_utf8(out.stdout).map_err(|_| anyhow!("bee result fetch output is not UTF-8"))
+    Ok(out)
+}
+
+fn utf8(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes).map_err(|_| anyhow!("bee verdict output is not UTF-8"))
+}
+
+fn checked_request_id(request_id: &str) -> Result<()> {
+    if valid_request_id(request_id) {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "request id {request_id:?} is not [A-Za-z0-9._:-]{{1,128}}; refusing to fetch"
+    ))
+}
+
+fn fetch_show(bee: &Path, project_root: &Path, request_id: &str) -> Result<Option<String>> {
+    checked_request_id(request_id)?;
+    let mut args: Vec<&str> = VERDICT_SHOW_ARGV.to_vec();
+    args.extend(["--request-id", request_id, "--json"]);
+    let out = run_bee(bee, project_root, &args)?;
+    match out.code {
+        Some(0) => utf8(out.stdout).map(Some),
+        Some(1) => Ok(None),
+        code => Err(anyhow!(
+            "bee verdict show exited {code:?}: {}",
+            out.stderr.trim()
+        )),
+    }
+}
+
+pub fn fetch_verdict(project_root: &Path, request_id: &str) -> Result<Option<String>> {
+    fetch_show(&bee_binary(project_root), project_root, request_id)
+}
+
+fn run_check(bee: &Path, project_root: &Path, request: &Request) -> Result<String> {
+    checked_request_id(&request.request_id)?;
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "wd-verify-request-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join("request.json");
+    let outcome = (|| {
+        std::fs::write(&file, serde_json::to_vec(request)?)?;
+        let file_arg = file.display().to_string();
+        let mut args: Vec<&str> = VERDICT_CHECK_ARGV.to_vec();
+        args.extend(["--request", &file_arg, "--json"]);
+        let out = run_bee(bee, project_root, &args)?;
+        match out.code {
+            Some(0 | 2) => utf8(out.stdout),
+            code => Err(anyhow!(
+                "bee verdict check exited {code:?}: {}",
+                out.stderr.trim()
+            )),
+        }
+    })();
+    std::fs::remove_dir_all(&dir).ok();
+    outcome
+}
+
+pub fn check_verdict(project_root: &Path, request: &Request) -> Result<String> {
+    run_check(&bee_binary(project_root), project_root, request)
+}
+
+fn project_root_of(engine: &Engine, run: &Run) -> Result<PathBuf> {
+    Ok(engine
+        .get_project(&run.project_id)?
+        .ok_or_else(|| anyhow!("project not found: {}", run.project_id))?
+        .root_path)
 }
 
 pub fn ingest_fetched(engine: &Engine, run_or_request: &str) -> Result<Value> {
     let run = resolve_run(engine, run_or_request)?;
     let request_id = engine
         .run_request_id(&run.id)?
-        .ok_or_else(|| anyhow!("run {} has no request id to fetch a bee result by", run.id))?;
-    let project = engine
-        .get_project(&run.project_id)?
-        .ok_or_else(|| anyhow!("project not found: {}", run.project_id))?;
-    let raw = fetch_from_bee(&project.root_path, &request_id)?;
+        .ok_or_else(|| anyhow!("run {} has no request id to fetch a bee verdict by", run.id))?;
+    let root = project_root_of(engine, &run)?;
+    let raw = fetch_verdict(&root, &request_id)?
+        .ok_or_else(|| anyhow!("bee has no verdict for request {request_id}"))?;
+    ingest(engine, &run.id, &raw)
+}
+
+pub fn ingest_checked(engine: &Engine, run_or_request: &str) -> Result<Value> {
+    let run = resolve_run(engine, run_or_request)?;
+    let root = project_root_of(engine, &run)?;
+    let request = stored_request(engine, &run)?.ok_or_else(|| {
+        anyhow!(
+            "run {} has no stored request; author one with `waggledance result request` first",
+            run.id
+        )
+    })?;
+    let raw = check_verdict(&root, &request)?;
     ingest(engine, &run.id, &raw)
 }
 
@@ -160,17 +518,41 @@ pub struct Facts {
     pub acceptance: String,
 }
 
+fn verdict_acceptance(engine: &Engine, run_id: &str, raw: &str) -> AcceptanceState {
+    let Ok(verdict) = parse_verdict(raw) else {
+        return AcceptanceState::Pending;
+    };
+    let Ok(Some(run)) = engine.get_run(run_id) else {
+        return AcceptanceState::Pending;
+    };
+    match stored_request(engine, &run) {
+        Ok(Some(request)) => {
+            acceptance_state(&verdict, &request, resolver_for(engine, &run).as_ref())
+        }
+        _ => AcceptanceState::Pending,
+    }
+}
+
 pub fn facts(engine: &Engine, run_id: &str) -> Result<Facts> {
-    let (verification, reasons) = match engine.latest_run_result(run_id)? {
+    let latest = engine.latest_run_result(run_id)?;
+    let (verification, reasons) = match &latest {
         Some(row) => (
-            row.verification,
+            row.verification.clone(),
             serde_json::from_str(&row.reasons).unwrap_or_else(|_| json!([])),
         ),
         None => ("unverified".to_string(), json!([LEGACY_REASON])),
     };
     let acceptance = match engine.run_acceptance(run_id)? {
         Some(row) if row.actor == HUMAN => row.state,
-        _ => "pending".to_string(),
+        _ => match &latest {
+            Some(row) => match verdict_acceptance(engine, run_id, &row.raw) {
+                state @ (AcceptanceState::Accepted | AcceptanceState::Declined) => {
+                    state.as_str().to_string()
+                }
+                _ => "pending".to_string(),
+            },
+            None => "pending".to_string(),
+        },
     };
     Ok(Facts {
         verification,
@@ -256,12 +638,93 @@ mod tests {
 
     const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-    fn fixture(name: &str) -> String {
+    fn confirmation_body() -> String {
+        json!({"state": "accepted", "by": "human", "goal_id": "g-1", "task_id": "t-1", "revision": SHA_A})
+            .to_string()
+    }
+
+    fn confirmation_digest() -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(confirmation_body().as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    fn project_root() -> &'static Path {
+        static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        ROOT.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join(".bee/tests")).unwrap();
+            let record = json!({"head": SHA_A, "green": true, "commands": [{"exit": 0}]});
+            std::fs::write(dir.path().join(".bee/tests/c1.json"), record.to_string()).unwrap();
+            std::fs::write(dir.path().join(".bee/confirm.json"), confirmation_body()).unwrap();
+            dir
+        })
+        .path()
+    }
+
+    fn confirmation_ref() -> String {
+        format!("confirmation:.bee/confirm.json@{}", confirmation_digest())
+    }
+
+    fn legacy_fixture(name: &str) -> String {
         let path = format!(
             "{}/../waggledance-core/tests/fixtures/bee-result-v1/{name}.json",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn request_json() -> Value {
+        json!({
+            "schema": "bee-verify-request/1",
+            "request_id": "req-1",
+            "event_id": "ev-1",
+            "project": "waggledance",
+            "goal_id": "g-1",
+            "task_id": "t-1",
+            "profile": "code",
+            "expected_revision": SHA_A,
+            "criteria": [
+                {"criterion_id": "C1", "text": "unit", "required": true, "scope": [], "evidence_kind": "test"}
+            ],
+            "ci": {"required": false, "checks": ["CI", "Windows"]},
+            "budget": {},
+            "depends_on": [],
+            "issued_at": "2026-12-18T00:00:00Z"
+        })
+    }
+
+    fn verdict_json(event: &str, generated_at: &str) -> Value {
+        json!({
+            "schema": "bee-verdict/1",
+            "request_id": "req-1",
+            "event_id": event,
+            "project": "waggledance",
+            "goal_id": "g-1",
+            "task_id": "t-1",
+            "profile": "code",
+            "expected_revision": SHA_A,
+            "revision": {"kind": "git", "sha": SHA_A, "matches_expected": true},
+            "run_state": "finished",
+            "verification": "verified",
+            "acceptance": {"state": "pending_human", "by": null, "at": null,
+                "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
+                "confirmation_ref": null},
+            "criteria": [{
+                "criterion_id": "C1", "required": true, "outcome": "pass",
+                "evidence_ref": format!("bee-test-record:.bee/tests/c1.json#{SHA_A}"),
+                "executor": "bee-test", "observed_at": "2026-12-18T00:00:01Z",
+                "tests": {"ran": 2, "passed": 2, "failed": 0, "skipped": 0, "exit_code": 0},
+                "reason": null
+            }],
+            "remaining": [],
+            "reasons": [],
+            "report": {"done": "d", "proof": "p", "left": "l", "where": "w"},
+            "generated_at": generated_at,
+            "bee_version": "2.9.0"
+        })
     }
 
     fn engine_with_run(status: &str) -> Engine {
@@ -274,7 +737,7 @@ mod tests {
             .upsert_project(&Project {
                 id: "waggledance".into(),
                 name: "waggledance".into(),
-                root_path: "/proj".into(),
+                root_path: project_root().to_path_buf(),
                 created_at: "2026-12-18T00:00:00Z".into(),
                 last_seen_at: "2026-12-18T00:00:00Z".into(),
                 orchestration_enabled: false,
@@ -320,17 +783,40 @@ mod tests {
         engine
     }
 
+    fn engine_with_request(status: &str) -> Engine {
+        let engine = engine_with_run(status);
+        engine
+            .set_run_request_body("run-1", &request_json().to_string())
+            .unwrap();
+        engine
+    }
+
     fn count_rows(engine: &Engine) -> i64 {
         engine.store.count_run_results("run-1").unwrap()
     }
 
+    fn ingest_value(engine: &Engine, value: &Value) -> Value {
+        ingest(engine, "run-1", &value.to_string()).unwrap()
+    }
+
+    fn reason_codes(out: &Value) -> Vec<String> {
+        out["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["code"].as_str().map(str::to_string))
+            .collect()
+    }
+
     #[test]
-    fn ingest_f01_stores_a_verified_result_and_the_run_reads_verified() {
-        let engine = engine_with_run("working");
-        let out = ingest(&engine, "run-1", &fixture("F01-code-pass")).unwrap();
-        assert_eq!(out["verification"], "verified");
+    fn a_verdict_for_the_stored_request_is_verified_and_the_run_state_is_untouched() {
+        let engine = engine_with_request("working");
+        let out = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
+        assert_eq!(out["verification"], "verified", "{out}");
         assert_eq!(out["duplicate"], false);
+        assert_eq!(out["stale"], false);
         assert_eq!(out["late"], false);
+        assert_eq!(out["acceptance"], "pending");
         let facts = facts(&engine, "run-1").unwrap();
         assert_eq!(facts.verification, "verified");
         assert_eq!(facts.acceptance, "pending");
@@ -339,29 +825,348 @@ mod tests {
 
     #[test]
     fn ingest_resolves_the_run_by_request_id() {
-        let engine = engine_with_run("working");
-        let out = ingest(&engine, "req-1", &fixture("F01-code-pass")).unwrap();
-        assert_eq!(out["run_id"], "run-1");
+        let engine = engine_with_request("working");
+        let raw = verdict_json("ev-1", "2026-12-18T00:00:02Z").to_string();
+        assert_eq!(ingest(&engine, "req-1", &raw).unwrap()["run_id"], "run-1");
     }
 
     #[test]
-    fn re_ingesting_the_same_result_adds_no_row() {
+    fn a_verdict_with_another_identity_is_unverified_with_identity_mismatch() {
+        let engine = engine_with_request("working");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["goal_id"] = json!("g-other");
+        let out = ingest_value(&engine, &verdict);
+        assert_eq!(out["verification"], "unverified");
+        assert!(reason_codes(&out).contains(&"identity_mismatch".to_string()));
+        assert_eq!(out["bee_claim"], "verified");
+        assert!(reason_codes(&out).contains(&"claim_mismatch".to_string()));
+    }
+
+    #[test]
+    fn a_swapped_identity_field_is_unverified_identity_mismatch_against_the_stored_body() {
+        for (field, value) in [
+            ("task_id", "t-swapped"),
+            ("goal_id", "g-swapped"),
+            ("event_id", "ev-swapped"),
+            ("profile", "audit"),
+        ] {
+            let engine = engine_with_request("working");
+            let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+            verdict[field] = json!(value);
+            let out = ingest_value(&engine, &verdict);
+            assert_eq!(out["verification"], "unverified", "{field}");
+            let reasons = out["reasons"].to_string();
+            assert!(reasons.contains("identity_mismatch"), "{field}: {reasons}");
+            assert!(reasons.contains(field), "{field}: {reasons}");
+        }
+    }
+
+    #[test]
+    fn no_stored_body_is_unverified_even_for_a_fully_passing_verdict() {
         let engine = engine_with_run("working");
-        let raw = fixture("F01-code-pass");
-        assert_eq!(ingest(&engine, "run-1", &raw).unwrap()["duplicate"], false);
-        let again = ingest(&engine, "run-1", &raw).unwrap();
+        let out = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
+        assert_eq!(out["verification"], "unverified");
+        assert_eq!(out["acceptance"], "pending");
+        assert!(reason_codes(&out).contains(&"identity_mismatch".to_string()));
+        assert!(out["reasons"].to_string().contains("no stored request"));
+        assert_eq!(facts(&engine, "run-1").unwrap().verification, "unverified");
+    }
+
+    #[test]
+    fn no_stored_body_never_accepts_a_verdict_acceptance() {
+        let engine = engine_with_run("done");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["acceptance"] = json!({
+            "state": "accepted", "by": "human", "at": "2026-12-18T01:00:00Z",
+            "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
+            "confirmation_ref": confirmation_ref()
+        });
+        assert_eq!(ingest_value(&engine, &verdict)["acceptance"], "pending");
+        assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "pending");
+    }
+
+    #[test]
+    fn check_without_a_stored_body_refuses_naming_the_request_verb() {
+        let engine = engine_with_run("working");
+        let err = ingest_checked(&engine, "run-1").unwrap_err().to_string();
+        assert!(err.contains("waggledance result request"), "{err}");
+        assert_eq!(count_rows(&engine), 0);
+    }
+
+    fn spec() -> RequestSpec {
+        RequestSpec {
+            goal_id: "g-1".into(),
+            task_id: "t-1".into(),
+            event_id: "ev-1".into(),
+            profile: "code".into(),
+            criteria: vec!["C1".into()],
+            expected_revision: Some(SHA_A.into()),
+            ci_required: false,
+            ci_checks: Vec::new(),
+            depends_on: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_authored_request_round_trips_and_makes_the_verdict_verifiable() {
+        let engine = engine_with_run("working");
+        let out = author_request(&engine, "run-1", spec()).unwrap();
+        let request = Request::from_json(&out.to_string()).unwrap();
+        assert_eq!(request.schema, REQUEST_SCHEMA);
+        assert_eq!(request.request_id, "req-1");
+        assert_eq!(request.project, "waggledance");
+        assert_eq!(request.goal_id, "g-1");
+        assert_eq!(request.task_id, "t-1");
+        assert_eq!(request.event_id, "ev-1");
+        assert_eq!(request.profile, "code");
+        assert_eq!(request.expected_revision.as_deref(), Some(SHA_A));
+        assert_eq!(request.ci.checks, vec!["CI", "Windows"]);
+        assert!(!request.ci.required);
+        assert!(!request.issued_at.is_empty());
+        assert_eq!(
+            stored_request(&engine, &engine.get_run("run-1").unwrap().unwrap()).unwrap(),
+            Some(request)
+        );
+        let expectation = engine.run_expectation("run-1").unwrap();
+        assert_eq!(expectation.criteria, Some(vec!["C1".to_string()]));
+        assert_eq!(expectation.expected_revision.as_deref(), Some(SHA_A));
+        let verdict = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
+        assert_eq!(verdict["verification"], "verified", "{verdict}");
+    }
+
+    #[test]
+    fn an_authored_request_carries_the_ci_flags() {
+        let engine = engine_with_run("working");
+        let mut with_ci = spec();
+        with_ci.ci_required = true;
+        with_ci.ci_checks = vec!["Lint".into()];
+        with_ci.depends_on = vec!["req-0".into()];
+        let request = Request::from_json(
+            &author_request(&engine, "run-1", with_ci)
+                .unwrap()
+                .to_string(),
+        )
+        .unwrap();
+        assert!(request.ci.required);
+        assert_eq!(request.ci.checks, vec!["Lint"]);
+        assert_eq!(request.depends_on, vec!["req-0"]);
+    }
+
+    #[test]
+    fn authoring_the_same_request_again_is_a_no_op_and_a_different_one_refuses() {
+        let engine = engine_with_run("working");
+        let first = author_request(&engine, "run-1", spec()).unwrap();
+        let body = engine.run_request_body("run-1").unwrap().unwrap();
+        assert_eq!(author_request(&engine, "run-1", spec()).unwrap(), first);
+        assert_eq!(engine.run_request_body("run-1").unwrap().unwrap(), body);
+
+        let mut other = spec();
+        other.task_id = "t-other".into();
+        let err = author_request(&engine, "run-1", other)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("never replaced"), "{err}");
+        assert_eq!(engine.run_request_body("run-1").unwrap().unwrap(), body);
+    }
+
+    #[test]
+    fn authoring_refuses_bad_ids_and_an_empty_criteria_list_and_stores_nothing() {
+        let engine = engine_with_run("working");
+        let mut bad = spec();
+        bad.task_id = "t 1; rm".into();
+        assert!(author_request(&engine, "run-1", bad).is_err());
+        let mut none = spec();
+        none.criteria.clear();
+        assert!(author_request(&engine, "run-1", none).is_err());
+        let mut twice = spec();
+        twice.criteria = vec!["C1".into(), "C1".into()];
+        assert!(author_request(&engine, "run-1", twice).is_err());
+        assert_eq!(engine.run_request_body("run-1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_verdict_never_upgrades_what_bee_reported() {
+        let engine = engine_with_request("working");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["verification"] = json!("rejected");
+        let out = ingest_value(&engine, &verdict);
+        assert_eq!(out["verification"], "rejected");
+        assert_eq!(
+            engine
+                .latest_run_result("run-1")
+                .unwrap()
+                .unwrap()
+                .verification,
+            "rejected"
+        );
+    }
+
+    #[test]
+    fn the_same_request_and_event_stores_nothing_new() {
+        let engine = engine_with_request("working");
+        assert_eq!(
+            ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"))["duplicate"],
+            false
+        );
+        let again = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:09Z"));
         assert_eq!(again["duplicate"], true);
         assert_eq!(count_rows(&engine), 1);
     }
 
     #[test]
-    fn a_late_result_on_a_lost_run_is_stored_and_the_run_stays_lost() {
-        let engine = engine_with_run("lost");
-        let out = ingest(&engine, "run-1", &fixture("F09-late-result")).unwrap();
+    fn an_older_verdict_is_kept_stale_and_never_replaces_the_newest() {
+        let engine = engine_with_request("working");
+        ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:09Z"));
+        let mut older = verdict_json("ev-old", "2026-12-18T00:00:01Z");
+        older["verification"] = json!("rejected");
+        let out = ingest_value(&engine, &older);
+        assert_eq!(out["stale"], true);
+        assert_eq!(out["duplicate"], false);
+        assert_eq!(count_rows(&engine), 2);
+        let latest = engine.latest_run_result("run-1").unwrap().unwrap();
+        assert_eq!(latest.verification, "verified");
+        assert_eq!(facts(&engine, "run-1").unwrap().verification, "verified");
+        let stale_rows: i64 = engine.store.count_stale_run_results("run-1").unwrap();
+        assert_eq!(stale_rows, 1);
+    }
+
+    #[test]
+    fn a_newer_verdict_replaces_the_latest() {
+        let engine = engine_with_request("working");
+        ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:01Z"));
+        let mut newer = verdict_json("ev-2", "2026-12-18T00:00:09Z");
+        newer["criteria"][0]["outcome"] = json!("missing");
+        newer["verification"] = json!("unverified");
+        let out = ingest_value(&engine, &newer);
+        assert_eq!(out["stale"], false);
+        assert_eq!(facts(&engine, "run-1").unwrap().verification, "unverified");
+    }
+
+    #[test]
+    fn an_unknown_schema_major_is_stored_unverified_without_a_panic() {
+        let engine = engine_with_request("working");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["schema"] = json!("bee-verdict/2");
+        let out = ingest_value(&engine, &verdict);
+        assert_eq!(out["verification"], "unverified");
+        assert_eq!(reason_codes(&out), vec!["unknown_schema_version"]);
+        assert_eq!(count_rows(&engine), 1);
+    }
+
+    #[test]
+    fn a_malformed_verdict_is_an_error_and_stores_nothing() {
+        let engine = engine_with_request("working");
+        let err = ingest(
+            &engine,
+            "run-1",
+            r#"{"schema":"bee-verdict/1","criteria":"nope"}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("expected"), "{err}");
+        assert_eq!(count_rows(&engine), 0);
+    }
+
+    #[test]
+    fn a_late_verdict_on_a_lost_run_is_stored_and_the_run_stays_lost() {
+        let engine = engine_with_request("lost");
+        let out = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
         assert_eq!(out["late"], true);
         assert_eq!(count_rows(&engine), 1);
         assert_eq!(engine.get_run("run-1").unwrap().unwrap().status, "lost");
         assert_eq!(show(&engine, "run-1").unwrap()["result"]["late"], true);
+    }
+
+    #[test]
+    fn acceptance_in_the_verdict_counts_only_with_a_reference_and_the_exact_scope() {
+        let engine = engine_with_request("done");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["acceptance"] = json!({
+            "state": "accepted", "by": "human", "at": "2026-12-18T01:00:00Z",
+            "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
+            "confirmation_ref": confirmation_ref()
+        });
+        let out = ingest_value(&engine, &verdict);
+        assert_eq!(out["acceptance"], "accepted");
+        assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "accepted");
+
+        let engine = engine_with_request("done");
+        verdict["acceptance"]["scope"]["task_id"] = json!("t-other");
+        assert_eq!(ingest_value(&engine, &verdict)["acceptance"], "pending");
+        assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "pending");
+    }
+
+    #[test]
+    fn a_made_up_confirmation_or_an_agent_never_accepts_and_facts_agree() {
+        for (by, reference) in [
+            ("human", "made-up".to_string()),
+            ("agent", confirmation_ref()),
+        ] {
+            let engine = engine_with_request("done");
+            let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+            verdict["acceptance"] = json!({
+                "state": "accepted", "by": by, "at": "2026-12-18T01:00:00Z",
+                "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
+                "confirmation_ref": reference
+            });
+            assert_eq!(
+                ingest_value(&engine, &verdict)["acceptance"],
+                "pending",
+                "{by}"
+            );
+            assert_eq!(
+                facts(&engine, "run-1").unwrap().acceptance,
+                "pending",
+                "{by}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_verdict_whose_evidence_record_does_not_exist_is_unverified() {
+        let engine = engine_with_request("done");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["criteria"][0]["evidence_ref"] =
+            json!(format!("bee-test-record:.bee/does-not-exist.json#{SHA_A}"));
+        let out = ingest_value(&engine, &verdict);
+        assert_eq!(out["verification"], "unverified");
+        let codes = reason_codes(&out);
+        assert!(
+            codes.contains(&"dangling_evidence".to_string()),
+            "{codes:?}"
+        );
+        assert!(codes.contains(&"claim_mismatch".to_string()), "{codes:?}");
+    }
+
+    #[test]
+    fn a_legacy_bee_result_is_stored_as_unverified_and_labelled_legacy() {
+        let engine = engine_with_run("working");
+        let out = ingest(&engine, "run-1", &legacy_fixture("F01-code-pass")).unwrap();
+        assert_eq!(out["verification"], "unverified");
+        assert_eq!(out["legacy"], true);
+        assert_eq!(out["legacy_verdict"], "verified");
+        assert_eq!(out["reasons"][0], LEGACY_V1_REASON);
+        let facts = facts(&engine, "run-1").unwrap();
+        assert_eq!(facts.verification, "unverified");
+        assert_eq!(engine.get_run("run-1").unwrap().unwrap().status, "working");
+    }
+
+    #[test]
+    fn re_ingesting_the_same_legacy_result_adds_no_row() {
+        let engine = engine_with_run("working");
+        let raw = legacy_fixture("F01-code-pass");
+        assert_eq!(ingest(&engine, "run-1", &raw).unwrap()["duplicate"], false);
+        assert_eq!(ingest(&engine, "run-1", &raw).unwrap()["duplicate"], true);
+        assert_eq!(count_rows(&engine), 1);
+    }
+
+    #[test]
+    fn a_late_legacy_result_on_a_lost_run_is_stored_and_the_run_stays_lost() {
+        let engine = engine_with_run("lost");
+        let out = ingest(&engine, "run-1", &legacy_fixture("F09-late-result")).unwrap();
+        assert_eq!(out["late"], true);
+        assert_eq!(count_rows(&engine), 1);
+        assert_eq!(engine.get_run("run-1").unwrap().unwrap().status, "lost");
     }
 
     #[test]
@@ -402,8 +1207,8 @@ mod tests {
 
     #[test]
     fn accept_on_a_verified_run_needs_no_override() {
-        let engine = engine_with_run("done");
-        ingest(&engine, "run-1", &fixture("F01-code-pass")).unwrap();
+        let engine = engine_with_request("done");
+        ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
         let out = accept(&engine, "req-1", false).unwrap().unwrap();
         assert_eq!(out["override"], false);
         assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "accepted");
@@ -427,22 +1232,100 @@ mod tests {
     fn request_ids_outside_the_allowed_alphabet_are_refused_before_any_spawn() {
         for bad in ["", "a b", "a;b", "$(x)", "a/b", &"x".repeat(129)] {
             assert!(!valid_request_id(bad), "{bad}");
-            assert!(fetch_from_bee(Path::new("/nonexistent"), bad).is_err());
+            assert!(fetch_verdict(Path::new("/nonexistent"), bad).is_err());
         }
         assert!(valid_request_id("improve-261218-waggledance-v1:2"));
     }
 
     #[test]
-    fn fetch_runs_the_fixed_argv_in_the_project_root() {
+    fn the_bee_binary_defaults_to_the_project_bin_and_honours_an_override() {
+        let root = Path::new("/proj");
+        assert_eq!(
+            bee_binary_from(None, root),
+            PathBuf::from("/proj/.bee/bin/bee")
+        );
+        assert_eq!(
+            bee_binary_from(Some("".into()), root),
+            PathBuf::from("/proj/.bee/bin/bee")
+        );
+        assert_eq!(
+            bee_binary_from(Some("/opt/fake-bee".into()), root),
+            PathBuf::from("/opt/fake-bee")
+        );
+    }
+
+    #[cfg(unix)]
+    fn fake_bee(name: &str, body: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("wd-fetch-{}", std::process::id()));
-        let bin = dir.join(".bee/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let script = bin.join("bee");
-        std::fs::write(&script, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
+        let dir = std::env::temp_dir().join(format!("wd-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("bee");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = fetch_from_bee(&dir, "req-1").unwrap();
-        assert_eq!(out, "result|show|--request-id|req-1|--json|");
+        (dir, script)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn show_runs_the_fixed_argv_and_maps_exit_codes() {
+        let (dir, script) = fake_bee("show-ok", "printf '%s|' \"$@\"");
+        let out = fetch_show(&script, &dir, "req-1").unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("verdict|show|--request-id|req-1|--json|")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let (dir, script) = fake_bee("show-none", "exit 1");
+        assert_eq!(fetch_show(&script, &dir, "req-1").unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let (dir, script) = fake_bee("show-bad", "echo boom >&2; exit 3");
+        let err = fetch_show(&script, &dir, "req-1").unwrap_err().to_string();
+        assert!(err.contains("boom"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hostile_request_id_never_reaches_the_process() {
+        let (dir, script) = fake_bee("show-hostile", "touch ran-marker");
+        assert!(fetch_show(&script, &dir, "x; touch pwned").is_err());
+        assert!(!dir.join("ran-marker").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_writes_the_stored_request_to_a_file_and_runs_the_fixed_argv() {
+        let (dir, script) = fake_bee(
+            "check-ok",
+            "[ \"$1 $2 $3 $5\" = 'verdict check --request --json' ] || exit 9\ncat \"$4\"",
+        );
+        let request = Request::from_json(&request_json().to_string()).unwrap();
+        let out = run_check(&script, &dir, &request).unwrap();
+        let echoed: Request = Request::from_json(&out).unwrap();
+        assert_eq!(echoed, request);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_exit_two_still_yields_json_that_ingests_as_unverified() {
+        let engine = engine_with_request("working");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["schema"] = json!("bee-verdict/9");
+        verdict["verification"] = json!("unverified");
+        let (dir, script) = fake_bee("check-two", &format!("cat <<'EOF'\n{verdict}\nEOF\nexit 2"));
+        let request = Request::from_json(&request_json().to_string()).unwrap();
+        let raw = run_check(&script, &dir, &request).unwrap();
+        let out = ingest(&engine, "run-1", &raw).unwrap();
+        assert_eq!(out["verification"], "unverified");
+        assert_eq!(reason_codes(&out), vec!["unknown_schema_version"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let (dir, script) = fake_bee("check-three", "exit 3");
+        assert!(run_check(&script, &dir, &request).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

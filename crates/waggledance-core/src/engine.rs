@@ -601,6 +601,25 @@ impl Engine {
         self.store.run_expectation(id)
     }
 
+    pub fn set_run_request_body(&self, id: &str, request_json: &str) -> Result<()> {
+        self.store.set_run_request_body(id, request_json)
+    }
+
+    pub fn run_request_body(&self, id: &str) -> Result<Option<String>> {
+        self.store.run_request_body(id)
+    }
+
+    pub fn insert_verdict_result(
+        &self,
+        row: &RunResultRow,
+        event_id: &str,
+        generated_at: &str,
+        claimed_stale: bool,
+    ) -> Result<crate::repository::VerdictStored> {
+        self.store
+            .insert_verdict_result(row, event_id, generated_at, claimed_stale)
+    }
+
     pub fn insert_run_result(&self, row: &RunResultRow) -> Result<bool> {
         self.store.insert_run_result(row)
     }

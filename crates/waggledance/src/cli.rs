@@ -386,18 +386,59 @@ pub enum GoalAction {
 
 #[derive(Subcommand)]
 pub enum ResultAction {
-    #[command(about = "Parse, evaluate and store one bee result for a run; record-only.")]
+    #[command(about = "Parse, re-derive and store one bee verdict for a run; record-only.")]
     Ingest {
         #[arg(long, help = "Run id or request id")]
         run: String,
         #[arg(
             long,
-            conflicts_with = "fetch",
-            help = "Read the result JSON from this file"
+            conflicts_with_all = ["fetch", "check"],
+            help = "Read the bee-verdict/1 (or legacy bee.result/v1) JSON from this file"
         )]
         file: Option<PathBuf>,
-        #[arg(long, help = "Ask the project's bee for the result by request id")]
+        #[arg(
+            long,
+            conflicts_with = "check",
+            help = "Ask the project's bee for its stored verdict by request id"
+        )]
         fetch: bool,
+        #[arg(
+            long,
+            help = "Have the project's bee re-check the run's stored request"
+        )]
+        check: bool,
+    },
+    #[command(
+        about = "Author and store the bee-verify-request/1 for a run, then print it for `bee verdict check --request`; a stored request is never replaced."
+    )]
+    Request {
+        #[arg(long, help = "Run id or request id")]
+        run: String,
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        event: String,
+        #[arg(long)]
+        profile: String,
+        #[arg(
+            long = "criterion",
+            required = true,
+            help = "Criterion id; repeat per criterion"
+        )]
+        criteria: Vec<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+        #[arg(long)]
+        ci_required: bool,
+        #[arg(
+            long = "ci-check",
+            help = "CI check name; repeat; defaults to CI and Windows"
+        )]
+        ci_checks: Vec<String>,
+        #[arg(long = "depends-on")]
+        depends_on: Vec<String>,
     },
     #[command(about = "Print a run's stored verification, reasons and result.")]
     Show { run_id: String },

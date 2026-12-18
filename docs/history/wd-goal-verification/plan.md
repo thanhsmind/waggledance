@@ -17,680 +17,6 @@ Deviation, recorded: the multi-phase skeleton asks for ten live reviewer lanes p
 
 Added once the first wave lands, so their briefs cite the real code: WD-04 deps, WD-05 report, WD-07 continuation, WD-08 limits, WD-09 routing, WD-10 goals, WD-11 nightly review.
 
-## Cells — current slice (preview)
-
-Slice 2 (plan rev bump): wave 1 (wg-1..wg-6 with testers) is capped at 4f550d5. This slice adds wg-3b (claim-mismatch fix found by wg-3t) and the P1/P2 cells. Cells that add a migration run in one chain: wg-7 → wg-8 → wg-9 → wg-10 → wg-11 → wg-12 → wg-13, each after the previous tester.
-
-| id | title | deps |
-|---|---|---|
-| wg-3b | Record a claim mismatch in both directions | wg-3t |
-| wg-3bt | Independently test claim mismatch recording | wg-3b |
-| wg-7 | Hold dependent runs until their dependencies are verified | wg-5t |
-| wg-7t | Independently test run dependencies | wg-7 |
-| wg-8 | Print a seven-day verification report | wg-7t |
-| wg-8t | Independently test the seven-day report | wg-8 |
-| wg-9 | Choose how a run continues from its facts | wg-8t |
-| wg-9t | Independently test continuation choice | wg-9 |
-| wg-10 | Cap concurrent runs and daily budget, queue upkeep first | wg-9t |
-| wg-10t | Independently test concurrency caps under upkeep load | wg-10 |
-| wg-11 | Verify a cross-project goal by its tasks and artifacts | wg-10t |
-| wg-11t | Independently test cross-project goal verification | wg-11 |
-| wg-12 | Accept the nightly review trigger once per event | wg-11t |
-| wg-12t | Independently test the nightly review trigger | wg-12 |
-| wg-13 | Route by provider policy and fall back with a recorded reason | wg-12t |
-| wg-13t | Independently test provider routing and fallback | wg-13 |
-
-```json
-[
- {
-  "id": "wg-3b",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "code",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-3t"
-  ],
-  "title": "Record a claim mismatch in both directions",
-  "files": [
-   "crates/waggledance-core/src/bee_result.rs",
-   "crates/waggledance-core/tests/bee_result_fixtures.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "wg-3t found that evaluate records ClaimMismatch only when Bee claims verified and WD derives otherwise; protocol-v1.md section 5(a) says any mismatch between Bee's verification claim and WD's derived verdict is logged. Record it whenever the claim differs from the derived verdict (verified/unverified/rejected in any combination), and add tests for unverified->verified and rejected->verified. Wire any new verb the way an existing verb is wired: find one with `rg -n 'Runs\\b|fn runs' crates/waggledance/src/cli.rs crates/waggledance/src/main.rs crates/waggledance/src/agent_cli.rs crates/waggledance/src/mcp.rs` and mirror it (CLI subcommand, agent_cli JSON verb, MCP tool). A migration appends the next number to MIGRATIONS in repository.rs (list near SCHEMA_VERSION) and bumps SCHEMA_VERSION. No code comments. Commit with trailer `cell: wg-3b`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "any difference between Bee's claim and WD's verdict yields ClaimMismatch"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no code comments",
-    "no change to locked CONTEXT decisions",
-    "keep Pi Durable, spool retry and mail flow intact"
-   ],
-   "open_choices": [],
-   "why": "PRD protocol: WD re-derives, Bee's claim is compared and logged",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-3bt",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "test",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-3b"
-  ],
-  "title": "Independently test claim mismatch recording",
-  "files": [
-   "crates/waggledance-core/src/bee_result.rs",
-   "crates/waggledance-core/tests/bee_result_fixtures.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Without reading the implementer's reasoning, test the behaviour against CONTEXT.md and add tests: every pair of (Bee claim, WD verdict) over verified/unverified/rejected: equal pairs record no ClaimMismatch, each of the six unequal pairs records one; a missing Bee claim records none. Red-check one test (break the code, watch it fail, restore). No code comments. Commit with trailer `cell: wg-3bt`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "every listed check is covered by a test that passes"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no production code change except a bug, reported as a deviation",
-    "no code comments"
-   ],
-   "open_choices": [],
-   "why": "a code cell never certifies itself",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-7",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "code",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-5t"
-  ],
-  "title": "Hold dependent runs until their dependencies are verified",
-  "files": [
-   "crates/waggledance-core/src/repository.rs",
-   "crates/waggledance-core/src/engine.rs",
-   "crates/waggledance/src/orchestrate.rs",
-   "crates/waggledance/src/delivery.rs",
-   "crates/waggledance/src/cli.rs",
-   "crates/waggledance/src/main.rs",
-   "crates/waggledance/src/mcp.rs",
-   "crates/waggledance/src/agent_cli.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Implement CONTEXT D6. Migration: table run_deps(run_id TEXT NOT NULL, depends_on TEXT NOT NULL, PRIMARY KEY(run_id, depends_on)). Dispatch (orchestrate.rs dispatch_run, MCP run_dispatch, CLI dispatch) accepts depends_on: a list of run ids or request ids of the same project resolved to run ids; unknown id refused; a cycle (including self) refused with a clear error before any row is written. A run with an unmet dependency stays queued and delivery never sends it; it becomes deliverable only when every dependency's verification (from wg-4's store) is verified. A dependency that ends rejected, lost, dismissed or timeout marks the dependent run blocked with reason naming the dependency, never sends it. Replaying an existing request_id returns the existing run id (idx_runs_request) and never inserts a second row, deps included. Show deps and their state in `runs show`. Wire any new verb the way an existing verb is wired: find one with `rg -n 'Runs\\b|fn runs' crates/waggledance/src/cli.rs crates/waggledance/src/main.rs crates/waggledance/src/agent_cli.rs crates/waggledance/src/mcp.rs` and mirror it (CLI subcommand, agent_cli JSON verb, MCP tool). A migration appends the next number to MIGRATIONS in repository.rs (list near SCHEMA_VERSION) and bumps SCHEMA_VERSION. No code comments. Commit with trailer `cell: wg-7`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "a run is never sent while a dependency is not verified",
-    "cycles are refused at dispatch",
-    "replaying a request_id creates no second run"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no code comments",
-    "no change to locked CONTEXT decisions",
-    "keep Pi Durable, spool retry and mail flow intact"
-   ],
-   "open_choices": [],
-   "why": "PRD WD-04",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-7t",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "test",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-7"
-  ],
-  "title": "Independently test run dependencies",
-  "files": [
-   "crates/waggledance-core/src/repository.rs",
-   "crates/waggledance/src/delivery.rs",
-   "crates/waggledance/src/orchestrate.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Without reading the implementer's reasoning, test the behaviour against CONTEXT.md and add tests: A->B chain holds B queued until A verified; A verified releases B; A rejected blocks B with reason; self-dependency and A->B->A cycle refused with no rows written; unknown dependency refused; same request_id dispatched twice returns one run; record-only rollout (D14) still applies where it bears on blocking. Red-check one test (break the code, watch it fail, restore). No code comments. Commit with trailer `cell: wg-7t`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "every listed check is covered by a test that passes"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no production code change except a bug, reported as a deviation",
-    "no code comments"
-   ],
-   "open_choices": [],
-   "why": "a code cell never certifies itself",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-8",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "code",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-7t"
-  ],
-  "title": "Print a seven-day verification report",
-  "files": [
-   "crates/waggledance/src/report.rs",
-   "crates/waggledance-core/src/repository.rs",
-   "crates/waggledance-core/src/engine.rs",
-   "crates/waggledance/src/cli.rs",
-   "crates/waggledance/src/main.rs",
-   "crates/waggledance/src/mcp.rs",
-   "crates/waggledance/src/agent_cli.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Implement CONTEXT D7 as `waggledance report [--days N]` (default 7), CLI + agent JSON + MCP tool waggledance_report. Per project and total over the window: verified, unverified, rejected, lost, timeout, stale (open runs with last_signal_at or updated_at older than 24h), redo count (runs with follow_up_of set, or attempts>1; name the rule in the output), human wait time (sum and median of time runs spent blocked waiting on a human, from run_transitions into and out of blocked; unknown when no rows), cost (sum from any per-run usage that joins by run id; if no join exists print `unknown`, never 0), cost per verified goal (`undetermined` when verified is 0). Pure aggregation in report.rs over rows read by a new Store fn; test the aggregation with an in-memory fixture DB that seeds runs, transitions and verification rows and asserts every number. Wire any new verb the way an existing verb is wired: find one with `rg -n 'Runs\\b|fn runs' crates/waggledance/src/cli.rs crates/waggledance/src/main.rs crates/waggledance/src/agent_cli.rs crates/waggledance/src/mcp.rs` and mirror it (CLI subcommand, agent_cli JSON verb, MCP tool). A migration appends the next number to MIGRATIONS in repository.rs (list near SCHEMA_VERSION) and bumps SCHEMA_VERSION. No code comments. Commit with trailer `cell: wg-8`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "missing cost prints unknown",
-    "cost per verified prints undetermined when verified is 0",
-    "numbers match a seeded fixture DB"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no code comments",
-    "no change to locked CONTEXT decisions",
-    "keep Pi Durable, spool retry and mail flow intact"
-   ],
-   "open_choices": [],
-   "why": "PRD WD-05",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-8t",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "test",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-8"
-  ],
-  "title": "Independently test the seven-day report",
-  "files": [
-   "crates/waggledance/src/report.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Without reading the implementer's reasoning, test the behaviour against CONTEXT.md and add tests: seeded DB with a run outside the window is excluded; stale counts only open runs silent >24h; verified 0 gives undetermined; no usage gives unknown; a run moving blocked->working->done contributes its blocked span to human wait; --days 1 narrows the window; JSON output keys are stable. Red-check one test (break the code, watch it fail, restore). No code comments. Commit with trailer `cell: wg-8t`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "every listed check is covered by a test that passes"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no production code change except a bug, reported as a deviation",
-    "no code comments"
-   ],
-   "open_choices": [],
-   "why": "a code cell never certifies itself",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-9",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "code",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-8t"
-  ],
-  "title": "Choose how a run continues from its facts",
-  "files": [
-   "crates/waggledance/src/continuation.rs",
-   "crates/waggledance/src/orchestrate.rs",
-   "crates/waggledance/src/paseo.rs",
-   "crates/waggledance-core/src/repository.rs",
-   "crates/waggledance-core/src/engine.rs",
-   "crates/waggledance/src/mcp.rs",
-   "crates/waggledance/src/agent_cli.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Implement CONTEXT D9. continuation.rs: pure fn choose(facts) -> Continuation { Resume, Steer, Handoff, Recover, Fresh } with a reason, from facts: previous run status and verification, whether its session/pane is alive (session_id, set_run_session in repository.rs), whether the caller asked follow_up_of or steer (steer_task/is_steer in paseo.rs), profile (a reviewer/review profile always Fresh), context exhaustion flag when known. Criteria travel with the run: store the request's criteria with the run (reuse the wd.request/v1 request stored by wg-4 if present, else a run_requests table) so a Fresh or Handoff continuation re-sends the same criteria. Wire choose into the dispatch path where follow_up_of is handled (find with `rg -n follow_up_of crates/waggledance/src`), record the chosen continuation and reason on the run, and show it in `runs show`. Table-driven unit tests for choose. Wire any new verb the way an existing verb is wired: find one with `rg -n 'Runs\\b|fn runs' crates/waggledance/src/cli.rs crates/waggledance/src/main.rs crates/waggledance/src/agent_cli.rs crates/waggledance/src/mcp.rs` and mirror it (CLI subcommand, agent_cli JSON verb, MCP tool). A migration appends the next number to MIGRATIONS in repository.rs (list near SCHEMA_VERSION) and bumps SCHEMA_VERSION. No code comments. Commit with trailer `cell: wg-9`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "a reviewer run always gets a fresh session",
-    "criteria survive a fresh or handoff continuation",
-    "the chosen continuation and reason are recorded on the run"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no code comments",
-    "no change to locked CONTEXT decisions",
-    "keep Pi Durable, spool retry and mail flow intact"
-   ],
-   "open_choices": [],
-   "why": "PRD WD-07",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-9t",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "test",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-9"
-  ],
-  "title": "Independently test continuation choice",
-  "files": [
-   "crates/waggledance/src/continuation.rs",
-   "crates/waggledance/src/orchestrate.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Without reading the implementer's reasoning, test the behaviour against CONTEXT.md and add tests: interrupted run with live session -> Resume; live pane mid-task with steer -> Steer; dead session with unfinished criteria -> Recover or Handoff per CONTEXT D9 and the same criteria re-sent; reviewer profile with a live session still Fresh; a fresh continuation carries every criterion id of the original request. Red-check one test (break the code, watch it fail, restore). No code comments. Commit with trailer `cell: wg-9t`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "every listed check is covered by a test that passes"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no production code change except a bug, reported as a deviation",
-    "no code comments"
-   ],
-   "open_choices": [],
-   "why": "a code cell never certifies itself",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-10",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "code",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-9t"
-  ],
-  "title": "Cap concurrent runs and daily budget, queue upkeep first",
-  "files": [
-   "crates/waggledance-core/src/config.rs",
-   "crates/waggledance/src/delivery.rs",
-   "crates/waggledance/src/upkeep.rs",
-   "crates/waggledance-core/src/repository.rs",
-   "crates/waggledance-core/src/engine.rs",
-   "crates/waggledance/src/mcp.rs",
-   "crates/waggledance/src/agent_cli.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Implement CONTEXT D10. Config `[limits]` in config.rs: max_active_global, max_active_per_project, max_active_upkeep, daily_budget_usd; every key optional, absent means unlimited (behaviour unchanged). Delivery checks the caps before sending a queued run: over a cap the run stays queued with notice naming the cap. Owner-priority work (a dispatch with priority=owner, or any dispatch whose caller is not upkeep) may exceed max_active_upkeep but not the global cap; upkeep runs (upkeep.rs tick_project) queue first when over any cap. Daily budget uses the same cost source as the report (wg-8); unknown cost never counts as zero spent for blocking: when budget is set and cost is unknown, warn in status/doctor and do not block. Show current counts vs caps in `waggledance status`. Wire any new verb the way an existing verb is wired: find one with `rg -n 'Runs\\b|fn runs' crates/waggledance/src/cli.rs crates/waggledance/src/main.rs crates/waggledance/src/agent_cli.rs crates/waggledance/src/mcp.rs` and mirror it (CLI subcommand, agent_cli JSON verb, MCP tool). A migration appends the next number to MIGRATIONS in repository.rs (list near SCHEMA_VERSION) and bumps SCHEMA_VERSION. No code comments. Commit with trailer `cell: wg-10`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "over a cap upkeep queues and owner work still starts",
-    "absent [limits] changes nothing"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no code comments",
-    "no change to locked CONTEXT decisions",
-    "keep Pi Durable, spool retry and mail flow intact"
-   ],
-   "open_choices": [],
-   "why": "PRD WD-08",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-10t",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "test",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-10"
-  ],
-  "title": "Independently test concurrency caps under upkeep load",
-  "files": [
-   "crates/waggledance/src/delivery.rs",
-   "crates/waggledance/src/upkeep.rs",
-   "crates/waggledance-core/src/config.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Without reading the implementer's reasoning, test the behaviour against CONTEXT.md and add tests: load test: ten upkeep runs with max_active_upkeep=2 leaves 8 queued while an owner dispatch still sends; per-project cap holds one project without stalling another; no [limits] section sends everything as before; budget set with unknown cost does not block and warns. Red-check one test (break the code, watch it fail, restore). No code comments. Commit with trailer `cell: wg-10t`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "every listed check is covered by a test that passes"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no production code change except a bug, reported as a deviation",
-    "no code comments"
-   ],
-   "open_choices": [],
-   "why": "a code cell never certifies itself",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-11",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "code",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-10t"
-  ],
-  "title": "Verify a cross-project goal by its tasks and artifacts",
-  "files": [
-   "crates/waggledance/src/goals.rs",
-   "crates/waggledance-core/src/repository.rs",
-   "crates/waggledance-core/src/engine.rs",
-   "crates/waggledance/src/cli.rs",
-   "crates/waggledance/src/main.rs",
-   "crates/waggledance/src/mcp.rs",
-   "crates/waggledance/src/agent_cli.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Implement CONTEXT D12. Migration: goals(id TEXT PRIMARY KEY, title, created_at), goal_tasks(goal_id, project_id, task_id, run_id NULL, required INTEGER, UNIQUE(goal_id, project_id, task_id)), goal_artifacts(goal_id, kind, subject, project_id NULL, ref TEXT, recorded_at, UNIQUE(goal_id, kind, subject)), goal_requirements(goal_id, artifact_kind) listing required artifact kinds. Verbs: `waggledance goal create --id --title --task project:task_id ... --require-artifact raw_transcript --require-artifact summary`, `goal attach --id --project --task --run`, `goal artifact --id --kind --subject --ref`, `goal show --id`. Goal verdict (pure fn): verified only when every required task's run is verified (wg-4 verification) and, for some subject, every required artifact kind is present for that same subject; otherwise unverified with reasons listing what is missing. Retrying any verb with the same keys never creates a duplicate row. Goal acceptance stays human-only like run acceptance. Simulate the meeting pipeline in tests: three projects verified, summary missing for meeting m1 -> unverified naming summary; raw_transcript for m1 and summary for m2 -> unverified; both for m1 -> verified; retry attach/artifact -> no duplicates. Wire any new verb the way an existing verb is wired: find one with `rg -n 'Runs\\b|fn runs' crates/waggledance/src/cli.rs crates/waggledance/src/main.rs crates/waggledance/src/agent_cli.rs crates/waggledance/src/mcp.rs` and mirror it (CLI subcommand, agent_cli JSON verb, MCP tool). A migration appends the next number to MIGRATIONS in repository.rs (list near SCHEMA_VERSION) and bumps SCHEMA_VERSION. No code comments. Commit with trailer `cell: wg-11`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "a goal with a missing summary is not verified",
-    "artifacts must match the same subject",
-    "retries never duplicate"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no code comments",
-    "no change to locked CONTEXT decisions",
-    "keep Pi Durable, spool retry and mail flow intact"
-   ],
-   "open_choices": [],
-   "why": "PRD WD-10",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-11t",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "test",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-11"
-  ],
-  "title": "Independently test cross-project goal verification",
-  "files": [
-   "crates/waggledance/src/goals.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Without reading the implementer's reasoning, test the behaviour against CONTEXT.md and add tests: meeting pipeline: three task runs verified but summary missing blocks; artifacts for different meetings do not combine; one task run rejected makes the goal not verified; same goal create twice is idempotent; goal show lists missing items by name. Red-check one test (break the code, watch it fail, restore). No code comments. Commit with trailer `cell: wg-11t`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "every listed check is covered by a test that passes"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no production code change except a bug, reported as a deviation",
-    "no code comments"
-   ],
-   "open_choices": [],
-   "why": "a code cell never certifies itself",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-12",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "code",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-11t"
-  ],
-  "title": "Accept the nightly review trigger once per event",
-  "files": [
-   "crates/waggledance/src/nightly.rs",
-   "crates/waggledance-core/src/repository.rs",
-   "crates/waggledance-core/src/engine.rs",
-   "crates/waggledance/src/cli.rs",
-   "crates/waggledance/src/main.rs",
-   "crates/waggledance/src/mcp.rs",
-   "crates/waggledance/src/agent_cli.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Implement CONTEXT D13. `waggledance nightly-review --event-id <id> [--since <rfc3339>]` (CLI, agent JSON, MCP tool waggledance_nightly_review). Migration: nightly_reviews(event_id TEXT PRIMARY KEY, created_at, report_json). Same event id again returns the stored report, never a second one and never a second dispatch. The review aggregates since the previous review (or 24h): lost/timeout/rejected/unverified runs and stale runs per project, with reasons from run_transitions and verification. For each project with failures it hands a signal to that project's leader through the existing leader dispatch door with request_id `nightly:<event_id>:<project>` (so a replay dedups via idx_runs_request) and a short task listing the failures; it never edits any framework file and creates no schedule (no timer, no cron, no upkeep entry). The report lists per project: failures, the dispatched run id, and a re-measure section comparing counts with the previous review. Tests use a fake dispatcher. Wire any new verb the way an existing verb is wired: find one with `rg -n 'Runs\\b|fn runs' crates/waggledance/src/cli.rs crates/waggledance/src/main.rs crates/waggledance/src/agent_cli.rs crates/waggledance/src/mcp.rs` and mirror it (CLI subcommand, agent_cli JSON verb, MCP tool). A migration appends the next number to MIGRATIONS in repository.rs (list near SCHEMA_VERSION) and bumps SCHEMA_VERSION. No code comments. Commit with trailer `cell: wg-12`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "one event id yields one report and one dispatch per project",
-    "WD creates no schedule"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no code comments",
-    "no change to locked CONTEXT decisions",
-    "keep Pi Durable, spool retry and mail flow intact"
-   ],
-   "open_choices": [],
-   "why": "PRD WD-11",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-12t",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "test",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-12"
-  ],
-  "title": "Independently test the nightly review trigger",
-  "files": [
-   "crates/waggledance/src/nightly.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Without reading the implementer's reasoning, test the behaviour against CONTEXT.md and add tests: same event id twice -> one report, dispatch called once per project; a project with no failures gets no dispatch; request_id format is nightly:<event>:<project>; re-measure compares with the previous stored review; no code path writes a schedule or a framework file (assert by fake dispatcher and DB rows). Red-check one test (break the code, watch it fail, restore). No code comments. Commit with trailer `cell: wg-12t`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "every listed check is covered by a test that passes"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no production code change except a bug, reported as a deviation",
-    "no code comments"
-   ],
-   "open_choices": [],
-   "why": "a code cell never certifies itself",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-13",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "code",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-12t"
-  ],
-  "title": "Route by provider policy and fall back with a recorded reason",
-  "files": [
-   "crates/waggledance-core/src/config.rs",
-   "crates/waggledance/src/routing.rs",
-   "crates/waggledance/src/orchestrate.rs",
-   "crates/waggledance/src/paseo.rs",
-   "crates/waggledance-core/src/repository.rs",
-   "crates/waggledance-core/src/engine.rs",
-   "crates/waggledance/src/mcp.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Implement CONTEXT D11 (P2). Config `[routing]` with an ordered list of providers, each {provider, score, cost_per_run_usd, enabled}; absent means today's single provider ([paseo] provider, config.rs:42) unchanged. routing.rs: pure fn pick(policy, availability, excluded) -> Option<(provider, reason)> ordering by policy order then score desc then cost asc, skipping unavailable or excluded. On a provider error at spawn (find where paseo spawns the leader agent), retry with the next provider in policy, at most once per provider, and record on the run the provider used plus a fallback reason. Add provider and fallback_reason columns via migration. The report (wg-8) shows runs per provider and fallbacks vs the baseline of zero. Wire any new verb the way an existing verb is wired: find one with `rg -n 'Runs\\b|fn runs' crates/waggledance/src/cli.rs crates/waggledance/src/main.rs crates/waggledance/src/agent_cli.rs crates/waggledance/src/mcp.rs` and mirror it (CLI subcommand, agent_cli JSON verb, MCP tool). A migration appends the next number to MIGRATIONS in repository.rs (list near SCHEMA_VERSION) and bumps SCHEMA_VERSION. No code comments. Commit with trailer `cell: wg-13`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "fallback stays within policy",
-    "the fallback reason is recorded on the run",
-    "no [routing] changes nothing"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no code comments",
-    "no change to locked CONTEXT decisions",
-    "keep Pi Durable, spool retry and mail flow intact"
-   ],
-   "open_choices": [],
-   "why": "PRD WD-09",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- },
- {
-  "id": "wg-13t",
-  "feature": "wd-goal-verification",
-  "lane": "standard",
-  "role": "test",
-  "affects_skills": [],
-  "affects_specs": [],
-  "deps": [
-   "wg-13"
-  ],
-  "title": "Independently test provider routing and fallback",
-  "files": [
-   "crates/waggledance/src/routing.rs"
-  ],
-  "read_first": [
-   "docs/history/wd-goal-verification/CONTEXT.md"
-  ],
-  "action": "Without reading the implementer's reasoning, test the behaviour against CONTEXT.md and add tests: policy order respected; disabled provider skipped; tie on order broken by score then cost; first provider errors -> second used and reason recorded; all fail -> run lost or blocked with reason, never a provider outside policy; no [routing] section behaves as before. Red-check one test (break the code, watch it fail, restore). No code comments. Commit with trailer `cell: wg-13t`.",
-  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
-  "must_haves": {
-   "truths": [
-    "every listed check is covered by a test that passes"
-   ],
-   "artifacts": [],
-   "key_links": [],
-   "prohibitions": [
-    "no production code change except a bug, reported as a deviation",
-    "no code comments"
-   ],
-   "open_choices": [],
-   "why": "a code cell never certifies itself",
-   "out_of_scope": []
-  },
-  "tester_rule": true,
-  "decisions": []
- }
-]
-```
-
 ## Load-bearing claims
 
 | # | Claim | Label | Anchor | Verbatim evidence |
@@ -703,6 +29,228 @@ Slice 2 (plan rev bump): wave 1 (wg-1..wg-6 with testers) is capped at 4f550d5. 
 | 6 | ci workflow never ran | ran | gh api repos/{owner}/{repo}/actions/workflows/ci.yml/runs | `0` |
 | 7 | macOS release job rejected at queue | ran | gh api .../check-runs/149990822810/annotations | `The configuration 'macos-14-arm64-us-default' is not supported` |
 | 8 | Migrations are a numbered list ending at 20 | read | crates/waggledance-core/src/repository.rs:1456 | `(20, migration_20_inbox_answered),` |
+| 9 | The merged WD reader still parses the superseded bee.result/v1 draft | ran | rg -l "bee.result/v1" crates | `crates/waggledance-core/tests/bee_result_fixtures.rs` |
+
+## Cells — current slice (preview)
+
+Slice 3 (plan rev 4; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+
+| id | title | files | deps | you see | proof |
+|---|---|---|---|---|---|
+| wg-14 | Read bee-verdict/1 from the real Bee CLI and re-check it against the stored request | crates/waggledance-core/src/bee_verdict.rs (new), bee_result.rs, verification.rs, mcp.rs, agent_cli.rs, protocol-v1.md | — | WD reads Bee's real verdict and never upgrades it | cargo test + clippy |
+| wg-14b | Store the verify request WD issues and fail closed without one | verification.rs, bee_verdict.rs, mcp.rs, agent_cli.rs, cli.rs, goals.rs, repository.rs, protocol-v1.md | wg-14 | a swapped task or a run with no stored request is never verified | cargo test + clippy |
+| wg-14c | Resolve every evidence ref at the revision and accept only a resolved human confirmation | bee_verdict.rs, verification.rs, protocol-v1.md | wg-14, wg-14b | a ref that does not resolve to a real record at the SHA is never verified; an agent or unresolved confirmation is never accepted | cargo test + clippy |
+| wg-14t | Run Bee's real fixtures and CLI output through the WD reader | crates/waggledance-core/tests/fixtures/bee-verdict-v1/ (new), tests/bee_verdict_fixtures.rs (new), crates/waggledance/tests/bee_verdict_store.rs (new), reports/wg-14t.md | wg-14, wg-14b, wg-14c | 17 Bee samples, F08/F09 on a temporary DB, adversarial A–E with positive controls, live bin/bee | cargo test bee_verdict + live bin/bee table |
+
+Cell packets for the current slice:
+
+```json
+[
+ {
+  "id": "wg-14",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [],
+  "title": "Read bee-verdict/1 from the real Bee CLI and re-check it against the stored request",
+  "files": [
+   "crates/waggledance-core/src/bee_result.rs",
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "crates/waggledance-core/src/lib.rs",
+   "crates/waggledance/src/verification.rs",
+   "crates/waggledance/src/mcp.rs",
+   "crates/waggledance/src/agent_cli.rs",
+   "crates/waggledance/src/main.rs",
+   "crates/waggledance/src/cli.rs",
+   "crates/waggledance-core/src/repository.rs",
+   "crates/waggledance-core/src/engine.rs",
+   "docs/history/wd-goal-verification/protocol-v1.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md",
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "crates/waggledance-core/src/bee_result.rs",
+   "crates/waggledance/src/verification.rs"
+  ],
+  "action": "The Bee and WD leaders locked protocol v1 r3.1 (beehive SHA 08075e20c). It replaces WD's bee.result/v1 draft. Move the WD reader to it. (1) New module crates/waggledance-core/src/bee_verdict.rs with serde types. Request `bee-verify-request/1`: schema, request_id, event_id, project, goal_id, task_id, profile, expected_revision (nullable), criteria[{criterion_id, text, required, scope[], evidence_kind}], ci{required: bool, checks: [string], default [\"CI\",\"Windows\"]}, budget, depends_on[], issued_at. Verdict `bee-verdict/1`: schema, request_id, event_id, project, goal_id, task_id, profile, expected_revision (top-level echo), revision{kind, sha, matches_expected}, run_state (finished|running|failed|cancelled), verification (verified|unverified|rejected), acceptance{state: pending_human|accepted|declined|not_required, by, at, scope{goal_id, task_id, revision}, confirmation_ref}, criteria[{criterion_id, required, outcome: pass|fail|missing|stale|not_applicable, evidence_ref (string like bee-test-record:<path>#<sha> or ci:<run_id>@<sha> or artifact:<path>@<sha256>), executor: bee-test|ci:github|rerun:isolated-worktree|reviewer|self-reported|human, observed_at, tests{ran, passed, failed, skipped, exit_code}, reason}], remaining[], reasons[], report{done, proof, left, where}, generated_at, bee_version, duplicate (bool, default false), stale (bool, default false). Unknown fields are ignored. A schema whose major is not 1 is a typed UnknownSchema, never a panic; minor versions parse. (2) WD's own check, a pure fn rederive(verdict, stored_request) -> Derived { verification, reasons: Vec<Reason> }. WD never upgrades: its result is the stricter of Bee's verification and its own (rejected > unverified > verified). WD's own rules: the 7 identity fields (project, goal_id, task_id, request_id, event_id, profile, expected_revision) must equal the stored request verbatim, else unverified identity_mismatch; WD ignores revision.matches_expected and compares revision.sha with expected_revision itself (else wrong_revision); ci.required comes only from the stored request; when it is true a verdict whose CI criteria are missing or not passing cannot be verified (ci_missing / ci_cancelled / ci_failed, failure or timed_out is rejected); every required criterion_id in the stored request must appear with outcome pass and a trusted executor (bee-test, ci:github, rerun:isolated-worktree, reviewer), else unverified (evidence_missing, self_reported, untrusted_executor); skipped tests never count as pass; when Bee's verification differs from WD's, add claim_mismatch. Reason codes use the shared list: unknown_schema_version, dangling_evidence, evidence_missing, ci_requirement_lowered, criteria_changed_since_lock, identity_mismatch, self_reported, untrusted_executor, ci_failed, ci_cancelled, ci_missing, open_p1_review, wrong_revision, stale_result, plus WD-only claim_mismatch; Bee's own reasons are carried through unchanged. Acceptance counts as accepted only when acceptance.state is accepted AND confirmation_ref is non-empty AND scope equals the stored request's goal_id, task_id and expected_revision; human plus declined is declined. (3) Storage and ordering: keep run_results, add the verdict schema; a verdict older in generated_at than the stored newest one for the same request is kept with stale=1 and never replaces the newest; a duplicate (request_id, event_id) stores nothing new. (4) Fetch: the WD verification module runs exactly [<project_root>/.bee/bin/bee, verdict, show, --request-id, <id>, --json] (exit 0 found, 1 none) and for a check [<bee>, verdict, check, --request, <file WD wrote from the stored request>, --json] (exit 0 verdict, 2 usage or unknown schema, whose JSON still parses as unverified). No shell. The id is validated as [A-Za-z0-9._:-]{1,128}. Accept an optional bee binary path override (env WAGGLEDANCE_BEE_BIN) for tests. (5) Keep reading old bee.result/v1 rows as legacy, labelled unverified. CLI `waggledance result ingest` and MCP waggledance_result accept both. (6) Update docs/history/wd-goal-verification/protocol-v1.md to the r3.1 field names, verbs, exit codes and the WD re-check rules above; mark the old draft superseded. Unit tests for each rule above using inline JSON. No code comments. Commit with trailer `cell: wg-14`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
+  "must_haves": {
+   "truths": [
+    "WD never upgrades a Bee verdict",
+    "identity, revision and CI requirement are checked against the stored request",
+    "acceptance needs state, confirmation_ref and an exact scope"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/src/bee_verdict.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no shell, no argv from a payload",
+    "do not read the beehive repo"
+   ],
+   "open_choices": [],
+   "why": "PRD WD-02, locked protocol r3.1",
+   "out_of_scope": [
+    "copying the beehive fixture bundle (wg-14t)"
+   ]
+  },
+  "tester_rule": true,
+  "decisions": []
+ },
+ {
+  "id": "wg-14b",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-14"
+  ],
+  "title": "Store the verify request WD issues and fail closed without one",
+  "files": [
+   "crates/waggledance/src/verification.rs",
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "crates/waggledance/src/mcp.rs",
+   "crates/waggledance/src/agent_cli.rs",
+   "crates/waggledance/src/cli.rs",
+   "crates/waggledance/src/main.rs",
+   "crates/waggledance/src/goals.rs",
+   "crates/waggledance-core/src/engine.rs",
+   "crates/waggledance-core/src/repository.rs",
+   "docs/history/wd-goal-verification/protocol-v1.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "crates/waggledance/src/verification.rs",
+   "crates/waggledance-core/src/bee_verdict.rs"
+  ],
+  "action": "wg-14 left a hole: crates/waggledance/src/verification.rs stored_request() synthesizes a request when runs.request is empty and ADOPTS goal_id, task_id, event_id and profile from the verdict, so a verdict for a swapped task passes identity. Nothing in production writes runs.request. Fix both sides. (1) Authoring: add a CLI verb `waggledance result request --run <id> --goal <goal_id> --task <task_id> --event <event_id> --profile <profile> --criterion <id> (repeatable, required>=1) [--expected-revision <sha>] [--ci-required] [--ci-check <name> repeatable, default CI and Windows when --ci-required] [--depends-on <id> repeatable]` and the same fields on the MCP waggledance_result tool (action request). It builds a bee-verify-request/1 (request_id from the run, project from the run, issued_at now), validates ids as [A-Za-z0-9._:-]{1,128}, stores it with set_run_request_body and the expectation (criteria ids, expected_revision), refuses to overwrite a stored body unless it is byte-identical, and prints the request JSON so it can be handed to `bee verdict check --request`. When goals attach (goals.rs attach) and a body exists, goal_id/task_id must match or attach refuses. (2) Fail closed: with no stored body, stored_request never adopts identity from the verdict; rederive caps the result at unverified with reason identity_mismatch (reason text names no stored request). A legacy expectation-only run still reads criteria but can never be verified. (3) The `--check` path writes the request file from the stored body only; no stored body means the check refuses with an error naming `waggledance result request`. Unit tests: swapped task_id, swapped goal_id, swapped event_id, swapped profile each give unverified identity_mismatch against a stored body; no stored body gives unverified even when the verdict is fully passing; request authoring round-trips through Request::from_json; overwrite with a different body refuses. Update protocol-v1.md. No code comments. Commit with trailer `cell: wg-14b`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance -p waggledance-core --no-fail-fast && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings",
+  "must_haves": {
+   "truths": [
+    "a verdict is never verified without a stored request WD authored",
+    "every identity field is compared with the stored request, never adopted from the verdict",
+    "a stored request is never silently replaced"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/verification.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no shell, no argv from a payload",
+    "do not read the beehive repo"
+   ],
+   "open_choices": [],
+   "why": "PRD WD-02: WD re-checks Bee against the request it issued; the task-swap adversarial case must fail",
+   "out_of_scope": [
+    "copying the beehive fixture bundle (wg-14t)"
+   ]
+  },
+  "tester_rule": true,
+  "decisions": []
+ },
+ {
+  "id": "wg-14c",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-14",
+   "wg-14b"
+  ],
+  "title": "Resolve every evidence ref at the revision and accept only a resolved human confirmation",
+  "files": [
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "crates/waggledance/src/verification.rs",
+   "docs/history/wd-goal-verification/protocol-v1.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "crates/waggledance/src/verification.rs"
+  ],
+  "action": "Two holes reproduced on a42bf2c with Bee's real F01 output. (A) evidence_is_wellformed only checks the prefix, so a verdict whose every evidence_ref is `bee-test-record:.bee/does-not-exist.json#<sha>` while Bee says verified is read as verified. (B) acceptance_state returns Accepted for {state accepted, by \"agent\", confirmation_ref \"made-up\", exact scope}, and verification.rs facts() shows it when no WD human row exists. Fix both, fail closed.\n\n(1) In crates/waggledance-core/src/bee_verdict.rs add a trait EvidenceResolver { fn evidence(&self, evidence_ref: &str, revision: Option<&str>) -> Result<(), String>; fn confirmation(&self, confirmation_ref: &str, scope: &<the existing acceptance scope type>) -> Result<(), String>; }. rederive and acceptance_state take `resolver: &dyn EvidenceResolver` as a new last argument; rederive_without_request is unchanged. In criterion_reasons, a pass whose ref is wellformed but whose resolver.evidence returns Err gets DanglingEvidence with the criterion id as subject (the Err text may follow after a colon); a malformed ref keeps today's DanglingEvidence. The revision passed is verdict.revision.sha. When Bee said verified and WD did not, settle already adds claim_mismatch; keep that.\n\n(2) A production resolver ProjectResolver { root: PathBuf, ci: Box<dyn Fn(&str, &str) -> Result<(), String>> } in waggledance-core (the gh spawn closure may live in crates/waggledance/src/verification.rs). Rules: `bee-test-record:<path>#<sha>`: <path> relative, no `..`, no absolute or prefix component, and it must resolve under root (canonicalize both, require starts_with); the file parses as JSON with `head` equal to <sha>, <sha> equal to the revision, `green` true, and every `commands[].exit` equal 0 (no commands is Err). `artifact:<path>@<sha256>`: same path rules; the sha256 hex of the file bytes equals <sha256> (use sha2 if already a dependency, else add it at workspace level). `ci:<run_id>@<sha>`: <run_id> all ASCII digits, <sha> equal to the revision, then the injected ci check; in production it runs exactly [`gh`, `run`, `view`, <run_id>, `--json`, `headSha,status,conclusion`] with current_dir root and no shell, and accepts only headSha == <sha>, status completed, conclusion success; a spawn error, non-zero exit or parse error is Err. Any other prefix is Err.\n\n(3) Acceptance: Accepted only when by == Some(\"human\") AND confirmation_ref is non-empty AND scope equals the stored request's goal_id, task_id and expected_revision exactly AND resolver.confirmation(ref, scope) is Ok. ProjectResolver resolves only `confirmation:<path>@<sha256>`: same path rules and digest check as artifact; the file parses as JSON with state \"accepted\", by \"human\", and goal_id, task_id, revision each equal to the scope; anything else is Err. Declined stays human-only. A WD human row from `waggledance task accept` still wins as today.\n\n(4) verification.rs: build ProjectResolver from project_root_of(engine, run) in ingest_verdict and verdict_acceptance; when the project root cannot be found use a resolver that returns Err for everything. Store the reasons as today.\n\n(5) Unit tests with inline JSON and tempdir files: dangling bee-test-record path gives unverified with dangling_evidence and claim_mismatch; a record whose head is another sha gives unverified; a record with a non-zero exit or green false gives unverified; a `..` path and an absolute path give unverified; artifact digest mismatch gives unverified; a ci ref whose sha differs from the revision gives unverified without calling the ci check; a ci check Err gives unverified. POSITIVE CONTROLS: a real record with the right head, green and exit 0 gives verified with no reasons; a matching artifact gives verified; a ci check returning Ok gives verified. Acceptance: by agent with a resolvable confirmation gives pending; by human with confirmation_ref \"made-up\" gives pending; by human with a confirmation file whose task_id differs gives pending; POSITIVE CONTROL: by human with a matching confirmation file and digest gives accepted. Existing tests pass a resolver; an accept-everything test resolver is allowed only where the test is about something else.\n\n(6) protocol-v1.md: record the resolution rules and the `confirmation:<path>@<sha256>` form as a WD-side rule awaiting Bee agreement.\n\nNo code comments. Commit with trailer `cell: wg-14c`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core -p waggledance --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "a wellformed ref that does not resolve to a real record at the revision is never verified",
+    "accepted needs by human plus a resolved confirmation for the exact scope",
+    "a valid record and a valid human confirmation still verify and accept"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/src/bee_verdict.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no shell, no command text taken from the payload",
+    "never read the beehive repo",
+    "no change to Pi Durable, spool retry or mail flow"
+   ],
+   "open_choices": [],
+   "why": "PRD WD-02: never accept without proof; run-3a01e7572c1fca3d items A and B",
+   "out_of_scope": [
+    "Bee-side changes"
+   ]
+  },
+  "tester_rule": false,
+  "decisions": []
+ },
+ {
+  "id": "wg-14t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-14",
+   "wg-14b",
+   "wg-14c"
+  ],
+  "title": "Run Bee's real fixtures and CLI output through the WD reader",
+  "files": [
+   "crates/waggledance-core/tests/fixtures/bee-verdict-v1/",
+   "crates/waggledance-core/tests/bee_verdict_fixtures.rs",
+   "crates/waggledance/tests/bee_verdict_store.rs",
+   "docs/history/wd-goal-verification/reports/wg-14t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/protocol-v1.md"
+  ],
+  "action": "Without reading the implementer's reasoning. Bee's bundle is at /tmp/bee-wd-exchange/08075e20c/ (fixtures/, bin/bee, outputs/<ID>.json and <ID>.exit, outputs/RUN.md, MANIFEST.sha256). If it is absent, stop and report BLOCKED naming that path. First run `sha256sum -c MANIFEST.sha256` inside it and record the exit code, the sha256 of MANIFEST.sha256 (expected b58df20a8336e4664e5aa2f8f4c7a4bc8656722cfb7c12e09016296f570cf5f6) and of bin/bee (expected 09451727fae72a9b6f506ec2ae70428f26316b0ff7b1cccc109e582dfb55d2ac).\n\nCopy fixtures/ (with fixtures/store/) and outputs/ (not bin/) into crates/waggledance-core/tests/fixtures/bee-verdict-v1/ and add SOURCE.md naming beehive SHA 08075e20c, the manifest sha256 and `bee 2.135.0`.\n\nWrite crates/waggledance-core/tests/bee_verdict_fixtures.rs: for all 17 samples F01-F15, X1, X2, parse Bee's real stored output with the WD reader and re-derive it against the fixture's request (F10 and F12: the stored request is the .lock.request.json, since that is what WD issued) using the production resolver rooted at a fresh tempdir laid out as RUN.md describes (copy fixtures/store, rename dot-bee to .bee); inject the ci check from fixtures/store/ci/runs-*.json by databaseId. Assert: F01 and F02 verified; F03 unverified wrong_revision; F04 unverified self_reported; F05 rejected ci_failed; F06 unverified evidence_missing; F07 unknown schema, unverified; F10 unverified ci_requirement_lowered; F11 acceptance declined, never accepted; F12 unverified identity_mismatch; F13 unverified dangling_evidence; F14 unverified ci_cancelled; F15 rejected; X1 and X2 never verified and no command text from them is executed.\n\nStore-level in crates/waggledance/tests/bee_verdict_store.rs against a TEMPORARY sqlite DB in a tempdir HOME (never ~/.waggledance/registry.db): F08 ingesting F08.pre.json then F08.json stores exactly one row; F09 ingesting F09.json then the older F09.pre.json, and the reverse order, keeps the newer verdict latest and marks the older stale.\n\nFive adversarial cases A-E, each built by editing a copy of F01's real output, each NOT verified or accepted, each with a positive control beside it that IS verified or accepted: A CI lowered (the verdict drops or un-requires its CI criterion while the stored request says ci required) is not verified; B human declined is declined, never accepted; C task_id swapped in the verdict is unverified identity_mismatch; D every evidence_ref rewritten to `bee-test-record:.bee/does-not-exist.json#<same sha>`, plus a variant pointing at .bee/logs/test-results-other.json (a real file at another sha), with Bee still saying verified, is unverified with dangling_evidence and claim_mismatch; E acceptance {state accepted, by agent, confirmation_ref made-up, exact scope} and {by human, confirmation_ref made-up} are not accepted, and the positive control, a `confirmation:<path>@<sha256>` file with by human and exact scope, is accepted.\n\nThen a live run through Bee's real binary: with WAGGLEDANCE_BEE_BIN=/tmp/bee-wd-exchange/08075e20c/bin/bee, in fresh dirs from mktemp -d set up per RUN.md (env BEEHIVE_CONFIG_DIR=<P>/global), drive all 17 samples (with their pre/lock steps) through the WD fetch path (run_check/ingest_checked, or the `waggledance result` CLI with a temporary HOME) and compare each live Bee output with the stored one on exit, verification, reasons, duplicate, stale and acceptance.\n\nWrite docs/history/wd-goal-verification/reports/wg-14t.md with a table: fixture id, exact command, Bee exit, Bee verification, WD verification, WD reasons, WD acceptance, live matches stored (y/n); plus the WD SHA (git rev-parse HEAD), Bee SHA 08075e20c, and the pass/fail/ignored counts of every cargo command you ran.\n\nRed-check: temporarily bypass the wg-14c resolver call, show test D fails, restore. Skipped or ignored tests never count as passing. No code comments. Commit with trailer `cell: wg-14t`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core -p waggledance --no-fail-fast bee_verdict",
+  "must_haves": {
+   "truths": [
+    "every Bee fixture read through the WD reader",
+    "four adversarial cases never verified",
+    "live CLI output matches the stored output"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/tests/bee_verdict_fixtures.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no production code change except a bug, reported as a deviation",
+    "no code comments",
+    "never read the beehive repo directly"
+   ],
+   "open_choices": [],
+   "why": "a code cell never certifies itself; PRD asks WD to read Bee's real output",
+   "out_of_scope": []
+  },
+  "tester_rule": true,
+  "decisions": []
+ }
+]
+```
 
 ## Open Questions
 
