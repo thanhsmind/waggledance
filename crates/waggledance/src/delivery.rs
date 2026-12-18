@@ -5559,6 +5559,231 @@ mod tests {
         assert!(warning.contains("unknown"), "{warning}");
     }
 
+    const PAID_PROVIDER: &str = "claude";
+    const PAID_PER_RUN: f64 = 0.5;
+    const PAID_RUNS: [&str; 2] = ["run-paid-0", "run-paid-1"];
+    const PAID_SUM: f64 = 1.0;
+
+    struct BudgetTick {
+        r: Rig,
+        _home: tempfile::TempDir,
+        spend: Spend,
+        upkeep: Vec<String>,
+        owners: Vec<String>,
+    }
+
+    impl BudgetTick {
+        fn sent(&self) -> Vec<String> {
+            self.upkeep
+                .iter()
+                .chain(&self.owners)
+                .filter(|id| self.r.status(id) != "queued")
+                .cloned()
+                .collect()
+        }
+
+        fn queued(&self) -> Vec<(String, String)> {
+            self.upkeep
+                .iter()
+                .chain(&self.owners)
+                .filter(|id| self.r.status(id) == "queued")
+                .map(|id| (id.clone(), held_header(&self.r, id)))
+                .collect()
+        }
+
+        fn warning(&self) -> Option<String> {
+            crate::upkeep::status(&self.r.engine)
+                .unwrap()
+                .limits
+                .warning
+        }
+
+        fn print(&self, case: &str) {
+            println!(
+                "budget-case {case}: spend={:?} sent={:?} queued={:?} warning={:?} warned={}",
+                self.spend,
+                self.sent(),
+                self.queued(),
+                self.warning(),
+                self.r.delivery.state.lock().unwrap().budget_warned
+            );
+        }
+    }
+
+    fn seed_paid_runs(r: &Rig) {
+        let today = now_rfc3339();
+        for id in PAID_RUNS {
+            let run = Run {
+                id: id.into(),
+                project_id: "proj-1".into(),
+                pane_id: "paseo:gone".into(),
+                preset_label: None,
+                task: format!("paid {id}"),
+                baseline: today.clone(),
+                marker: String::new(),
+                status: "done".into(),
+                created_at: today.clone(),
+                updated_at: today.clone(),
+            };
+            r.engine
+                .insert_run_with_request(&run, None, Some(&format!("upkeep-proj-1-{id}-1")), None)
+                .unwrap();
+            r.engine.set_run_route(id, PAID_PROVIDER, None).unwrap();
+            r.engine
+                .insert_run_result(&waggledance_core::domain::RunResultRow {
+                    run_id: Some(id.into()),
+                    request_id: Some(format!("upkeep-proj-1-{id}-1")),
+                    project_id: "proj-1".into(),
+                    schema: Some("bee-verdict/1".into()),
+                    digest: format!("d-{id}"),
+                    raw: serde_json::json!({
+                        "cost_usd": PAID_PER_RUN,
+                        "usage": { "cost": { "total": PAID_PER_RUN } },
+                        "budget": { "spent_usd": PAID_PER_RUN }
+                    })
+                    .to_string(),
+                    verification: "verified".into(),
+                    reasons: "[]".into(),
+                    bee_claim: None,
+                    received_at: today.clone(),
+                    late: false,
+                })
+                .unwrap();
+        }
+    }
+
+    async fn budget_tick(limits: LimitsConfig, seeded: bool, busy_upkeep: bool) -> BudgetTick {
+        let home = tempfile::tempdir().unwrap();
+        let mut config = limited(limits);
+        if seeded {
+            config.routing.providers = vec![waggledance_core::config::RouteProvider {
+                provider: PAID_PROVIDER.into(),
+                score: 1.0,
+                cost_per_run_usd: PAID_PER_RUN,
+                ..Default::default()
+            }];
+        }
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), config);
+        r.delivery.state.lock().unwrap().recovered = true;
+        if seeded {
+            seed_paid_runs(&r);
+        }
+        if busy_upkeep {
+            occupy(&r, "proj-1", "run-busy", "upkeep-proj-1-z-1");
+        }
+        let upkeep: Vec<String> = (0..3).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-k{n}-1"));
+        }
+        r.queue("proj-1", "run-owner-lead", "owner goal one", Some("lead"));
+        r.queue("proj-2", "run-owner-cli", "owner goal two", None);
+        let owners = vec!["run-owner-lead".to_string(), "run-owner-cli".to_string()];
+        r.tick().await;
+        let spend = r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        BudgetTick {
+            r,
+            _home: home,
+            spend,
+            upkeep,
+            owners,
+        }
+    }
+
+    fn budget(usd: f64) -> LimitsConfig {
+        LimitsConfig {
+            daily_budget_usd: Some(usd),
+            ..LimitsConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_known_spend_at_or_over_the_budget_would_hold_upkeep() {
+        let none = ActiveLoad::default();
+        for (usd, held) in [
+            (PAID_SUM - PAID_PER_RUN, true),
+            (PAID_SUM, true),
+            (PAID_SUM * 2.0, false),
+        ] {
+            let refused = budget(usd).refusal(&none, "proj-1", true, Spend::Known(PAID_SUM));
+            assert_eq!(refused.map(|(cap, _)| cap), held.then_some(Cap::Budget));
+            assert_eq!(
+                budget(usd).refusal(&none, "proj-1", false, Spend::Known(PAID_SUM)),
+                None
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn seeded_cost_data_never_makes_spend_known_through_the_report_rows() {
+        let t = budget_tick(budget(PAID_SUM), true, false).await;
+        let rows = t.r.engine.store.report_rows(&day_start_rfc3339()).unwrap();
+        for id in PAID_RUNS {
+            let row = rows.iter().find(|row| row.id == id).unwrap();
+            assert_eq!(row.provider.as_deref(), Some(PAID_PROVIDER));
+            assert_eq!(row.verification.as_deref(), Some("verified"));
+            assert_eq!(row.cost, None, "{id}");
+        }
+        assert!(rows.iter().all(|row| row.cost.is_none()));
+        assert_eq!(t.spend, Spend::Unknown);
+    }
+
+    #[tokio::test]
+    async fn every_budget_against_seeded_or_absent_cost_sends_owner_and_upkeep_and_warns() {
+        let cases = [
+            ("under", PAID_SUM - PAID_PER_RUN, true),
+            ("equal", PAID_SUM, true),
+            ("over", PAID_SUM * 2.0, true),
+            ("no-data", PAID_SUM, false),
+        ];
+        for (case, usd, seeded) in cases {
+            let t = budget_tick(budget(usd), seeded, false).await;
+            t.print(case);
+            assert_eq!(t.spend, Spend::Unknown, "{case}");
+            assert_eq!(t.queued(), Vec::<(String, String)>::new(), "{case}");
+            assert_eq!(t.sent().len(), 5, "{case}");
+            assert!(t.r.delivery.state.lock().unwrap().budget_warned, "{case}");
+            let view = crate::upkeep::status(&t.r.engine).unwrap().limits;
+            assert_eq!(view.daily_budget_usd, Some(usd), "{case}");
+            assert_eq!(view.spent_today_usd, None, "{case}");
+            assert_eq!(
+                t.warning().as_deref(),
+                Some("daily_budget_usd is set but run cost is unknown: budget not enforced"),
+                "{case}"
+            );
+            assert_eq!(t.r.started_tasks().len(), 5, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn over_the_upkeep_cap_with_a_spent_budget_the_header_names_the_cap_and_owners_start() {
+        let t = budget_tick(
+            LimitsConfig {
+                max_active_upkeep: Some(1),
+                daily_budget_usd: Some(PAID_SUM - PAID_PER_RUN),
+                ..LimitsConfig::default()
+            },
+            true,
+            true,
+        )
+        .await;
+        t.print("over-cap");
+        assert_eq!(t.spend, Spend::Unknown);
+        let mut sent = t.sent();
+        sent.sort();
+        assert_eq!(sent, vec!["run-owner-cli", "run-owner-lead"]);
+        let queued = t.queued();
+        assert_eq!(queued.len(), 3);
+        for (id, header) in &queued {
+            assert!(id.starts_with("run-up-"), "{id}");
+            assert_eq!(
+                header, "[waggledance] queued: max_active_upkeep = 1 reached (1 active)",
+                "{id}"
+            );
+            assert!(!header.contains("daily_budget_usd"), "{id}");
+        }
+        assert!(t.warning().unwrap().contains("unknown"));
+    }
+
     const CORR_P: &str = "corr-P";
     const P_TASK: &str = "build the parent goal";
     const F_TEXT: &str = "follow up on the parent goal";
