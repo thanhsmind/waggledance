@@ -552,6 +552,14 @@ impl Engine {
         self.store.set_run_modes(id, requested, effective)
     }
 
+    pub fn set_run_continuation(&self, id: &str, continuation: &str, reason: &str) -> Result<()> {
+        self.store.set_run_continuation(id, continuation, reason)
+    }
+
+    pub fn run_continuation(&self, id: &str) -> Result<Option<(String, String)>> {
+        self.store.run_continuation(id)
+    }
+
     pub fn run_modes(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
         self.store.run_modes(id)
     }

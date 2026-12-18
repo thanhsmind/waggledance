@@ -13,6 +13,7 @@ use waggledance_core::notify_store::NotifyStore;
 use waggledance_core::repository::{Requeue, StatusWrite};
 use waggledance_core::Engine;
 
+use crate::continuation::{self, Continuation};
 use crate::discovery::{self, Bounds};
 use crate::orchestrate::{self, PASEO_PANE_PREFIX};
 use crate::paseo::{self, ModeCheck, Paseo, PaseoError, TurnEnd};
@@ -432,6 +433,73 @@ impl Delivery {
         Some((chain, family))
     }
 
+    fn continue_as(&self, run: &Run, session_alive: bool) -> Continuation {
+        let of = self.engine.run_follow_up_of(&run.id).ok().flatten();
+        let previous = of
+            .as_deref()
+            .and_then(|of| self.engine.get_run(of).ok().flatten());
+        let verification = previous.as_ref().and_then(|p| {
+            self.engine
+                .latest_run_result(&p.id)
+                .ok()
+                .flatten()
+                .map(|r| r.verification)
+        });
+        let facts = continuation::Facts {
+            follow_up_of: of.as_deref(),
+            steer: paseo::is_steer(&run.task),
+            handoff: self.engine.run_is_handoff(&run.id).unwrap_or(false),
+            profile: run.preset_label.as_deref(),
+            previous_status: previous.as_ref().map(|p| p.status.as_str()),
+            previous_verification: verification.as_deref(),
+            session_alive,
+            context_exhausted: false,
+        };
+        let choice = continuation::choose(&facts);
+        if let Err(e) =
+            self.engine
+                .set_run_continuation(&run.id, choice.continuation.as_str(), &choice.reason)
+        {
+            tracing::warn!(
+                "delivery could not record run {}'s continuation: {e}",
+                run.id
+            );
+        }
+        choice.continuation
+    }
+
+    fn carried_criteria(&self, run: &Run) -> Option<String> {
+        let kind = self.engine.run_continuation(&run.id).ok().flatten()?.0;
+        let opens = [
+            Continuation::Handoff,
+            Continuation::Recover,
+            Continuation::Fresh,
+        ]
+        .iter()
+        .any(|c| c.as_str() == kind);
+        if !opens {
+            return None;
+        }
+        let mut own = self.engine.run_expectation(&run.id).unwrap_or_default();
+        if own.criteria.is_none() {
+            let of = self.engine.run_follow_up_of(&run.id).ok().flatten()?;
+            let inherited = self.engine.run_expectation(&of).ok()?;
+            inherited.criteria.as_ref()?;
+            own.criteria = inherited.criteria;
+            own.expected_revision = own.expected_revision.or(inherited.expected_revision);
+            if let Err(e) = self.engine.set_run_expectation(&run.id, &own) {
+                tracing::warn!("delivery could not carry criteria to run {}: {e}", run.id);
+            }
+        }
+        let criteria = own.criteria?;
+        (!criteria.is_empty()).then(|| {
+            format!(
+                "[waggledance] criteria to report on: {}",
+                criteria.join(", ")
+            )
+        })
+    }
+
     fn handoff_of(&self, run: &Run, of: &str) -> (String, Vec<String>) {
         let mut olds: Vec<String> = Vec::new();
         if let Some((_, family)) = self.family(of) {
@@ -679,7 +747,9 @@ impl Delivery {
         let handoff = self.engine.run_is_handoff(&run.id).unwrap_or(false);
         let mut note = None;
         let mut olds = Vec::new();
+        let reviewer = continuation::is_reviewer(run.preset_label.as_deref());
         let route = match self.engine.run_follow_up_of(&run.id) {
+            Ok(Some(_)) if reviewer => None,
             Ok(Some(of)) if handoff => {
                 let (line, leaders) = self.handoff_of(run, &of);
                 note = Some(line);
@@ -687,7 +757,7 @@ impl Delivery {
                 None
             }
             Ok(Some(of)) => self.follow_up_of(run, &of),
-            Ok(None) => (wd && runtime.is_empty())
+            Ok(None) => (wd && runtime.is_empty() && !reviewer)
                 .then(|| self.follow_up(run))
                 .flatten()
                 .map(Route::Follow),
@@ -696,7 +766,7 @@ impl Delivery {
                     "delivery could not read run {}'s follow-up link: {e}",
                     run.id
                 );
-                (wd && runtime.is_empty())
+                (wd && runtime.is_empty() && !reviewer)
                     .then(|| self.follow_up(run))
                     .flatten()
                     .map(Route::Follow)
@@ -720,9 +790,11 @@ impl Delivery {
                         return;
                     }
                     (Some(leader), Some(Ok(state))) if !state.archived => {
+                        self.continue_as(run, true);
                         return self.follow_on(&name, run, leader, &mode, timeout, wd).await;
                     }
                     (leader, _) if paseo::is_steer(&run.task) => {
+                        self.continue_as(run, false);
                         let of = follow.of.as_deref().unwrap_or("its family");
                         let why = format!(
                             "steer note for run {of} not delivered: its leader {} is gone, and a \
@@ -733,11 +805,19 @@ impl Delivery {
                     }
                     (leader, _) => {
                         note = follow.of.as_deref().map(|of| gone_note(of, leader));
+                        self.continue_as(run, false);
                         format!("{}\n\n{}", follow.prior, run.task)
                     }
                 }
             }
-            None => run.task.clone(),
+            None => {
+                self.continue_as(run, false);
+                run.task.clone()
+            }
+        };
+        let prompt = match self.carried_criteria(run) {
+            Some(line) => format!("{prompt}\n\n{line}"),
+            None => prompt,
         };
         let prompt = paseo::with_hold_line(&prompt);
         let start = match paseo::resolve_leader(
@@ -2853,6 +2933,129 @@ mod tests {
         assert_eq!(r.status("run-2"), "done");
         assert_eq!(leader_of(&r, "run-2"), leader);
         assert!(!r.fake.archived(&leader));
+    }
+
+    fn labelled_follow(r: &Rig, id: &str, of: &str, text: &str, label: &str) {
+        let at = "2026-10-14T14:00:05Z";
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: Some(label.into()),
+            task: text.into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_follow_up_run(&run, None, Some("caller-1"), Some(of), false)
+            .unwrap();
+    }
+
+    fn criteria(ids: &[&str]) -> waggledance_core::domain::RunExpectation {
+        waggledance_core::domain::RunExpectation {
+            expected_revision: None,
+            criteria: Some(ids.iter().map(|c| c.to_string()).collect()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_leader_follow_up_records_resume_and_an_archived_one_records_recover() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "idle");
+        queue_follow(&r, "run-2", "run-1", "add a test", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        let (kind, reason) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "resume");
+        assert!(reason.contains("run-1"), "{reason}");
+        r.fake.archive(&leader).await.unwrap();
+        queue_follow(&r, "run-3", "run-2", "more", "2026-10-14T14:00:10Z");
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-3").unwrap().unwrap();
+        assert_eq!(kind, "recover");
+        assert!(r.engine.run_continuation("run-1").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_follow_up_of_a_live_leader_gets_a_fresh_session() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "idle");
+        labelled_follow(&r, "run-2", "run-1", "review it", "reviewer");
+        r.tick().await;
+        assert!(
+            send_waits(&r).is_empty(),
+            "a reviewer never joins a live session"
+        );
+        assert_eq!(r.started_tasks().len(), 2);
+        assert_ne!(leader_of(&r, "run-2"), leader);
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "fresh");
+    }
+
+    #[tokio::test]
+    async fn criteria_survive_a_recover_and_a_handoff_continuation() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.engine
+            .set_run_expectation("run-1", &criteria(&["C1", "C2"]))
+            .unwrap();
+        r.tick().await;
+        let old = leader_of(&r, "run-1");
+        r.fake.archive(&old).await.unwrap();
+        queue_follow(&r, "run-2", "run-1", "again", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        let kept = r.engine.run_expectation("run-2").unwrap();
+        assert_eq!(kept.criteria, criteria(&["C1", "C2"]).criteria);
+        let started = r.started_tasks();
+        assert!(
+            started
+                .last()
+                .unwrap()
+                .contains("criteria to report on: C1, C2"),
+            "{started:?}"
+        );
+
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.engine
+            .set_run_expectation("run-1", &criteria(&["C1", "C2"]))
+            .unwrap();
+        r.tick().await;
+        let run = Run {
+            id: "run-2".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "take over".into(),
+            baseline: "2026-10-14T14:00:05Z".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-10-14T14:00:05Z".into(),
+            updated_at: "2026-10-14T14:00:05Z".into(),
+        };
+        r.engine
+            .insert_follow_up_run(&run, None, Some("caller-1"), Some("run-1"), true)
+            .unwrap();
+        r.tick().await;
+        let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "handoff");
+        assert_eq!(
+            r.engine.run_expectation("run-2").unwrap().criteria,
+            criteria(&["C1", "C2"]).criteria
+        );
+        assert!(r.started_tasks().last().unwrap().contains("C1, C2"));
     }
 
     #[tokio::test]

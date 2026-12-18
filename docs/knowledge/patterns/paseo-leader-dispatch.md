@@ -7,7 +7,7 @@ bee:
   id: paseo-leader-dispatch
   lifecycle: active
   areas: [orchestration]
-  sources: [docs/history/supervisor-board/CONTEXT.md, docs/history/paseo-leader-dispatch/CONTEXT.md, docs/history/paseo-leader-dispatch/plan.md, docs/history/leader-delivery/CONTEXT.md, docs/history/leader-delivery/plan.md, docs/history/paseo-auto-wiring/CONTEXT.md, docs/history/paseo-auto-wiring/plan.md, docs/history/piggery-lessons/CONTEXT.md, docs/history/piggery-lessons/plan.md, docs/history/paseo-leader-mode/CONTEXT.md, docs/history/paseo-leader-mode/plan.md, docs/history/paseo-dispatch-default-on/CONTEXT.md, docs/history/paseo-dispatch-default-on/plan.md, docs/history/leader-per-task/CONTEXT.md, docs/history/leader-follow-up/CONTEXT.md, docs/history/leader-cluster-steer/CONTEXT.md]
+  sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/supervisor-board/CONTEXT.md, docs/history/paseo-leader-dispatch/CONTEXT.md, docs/history/paseo-leader-dispatch/plan.md, docs/history/leader-delivery/CONTEXT.md, docs/history/leader-delivery/plan.md, docs/history/paseo-auto-wiring/CONTEXT.md, docs/history/paseo-auto-wiring/plan.md, docs/history/piggery-lessons/CONTEXT.md, docs/history/piggery-lessons/plan.md, docs/history/paseo-leader-mode/CONTEXT.md, docs/history/paseo-leader-mode/plan.md, docs/history/paseo-dispatch-default-on/CONTEXT.md, docs/history/paseo-dispatch-default-on/plan.md, docs/history/leader-per-task/CONTEXT.md, docs/history/leader-follow-up/CONTEXT.md, docs/history/leader-cluster-steer/CONTEXT.md]
   polarity: practice
   signature: request for a project running in Paseo
 ---
@@ -547,6 +547,20 @@ Each source names the project itself. The Paseo sidebar plugin that used to be a
 - **wd.** `wd-bridge.py handoff` runs `waggledance mcp` with `WAGGLEDANCE_CALLER=wd` and
   passes the task's corr as `request_id`; see
   [wd hands a task straight to a project's leader](wd-direct-leader.md).
+
+## Continuation is chosen from run facts, not from the route
+
+Read when: a follow-up lands in the wrong session, or a re-sent task lost its criteria.
+
+`continuation::choose` picks resume, steer, handoff, recover or fresh from facts the
+delivery loop reads (follow link, steer marker, handoff flag, preset label, whether the
+named leader still lives) and delivery records the choice and reason on the run; `runs show`
+prints both. A preset label containing "review" is always fresh, because a reviewer that
+joins the worker's session inherits its conclusions. Criteria ride on the run
+(`runs.criteria`), so a session-opening continuation copies them from the run it follows
+and re-sends them in the prompt; a resume needs neither. The context-exhaustion fact exists
+in the chooser but delivery passes false until Paseo exposes it (a guess about the signal,
+not a captured one).
 
 ## Pointers
 

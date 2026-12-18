@@ -370,6 +370,31 @@ impl SqliteStore {
         }
     }
 
+    pub fn set_run_continuation(&self, id: &str, continuation: &str, reason: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE runs SET continuation=?2, continuation_reason=?3 WHERE id=?1",
+            params![id, continuation, reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_continuation(&self, id: &str) -> Result<Option<(String, String)>> {
+        let c = self.conn.lock().unwrap();
+        let found = c
+            .query_row(
+                "SELECT continuation, continuation_reason FROM runs WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(found.and_then(|(kind, reason)| Some((kind?, reason.unwrap_or_default()))))
+    }
+
     pub fn runs_on_pane(&self, pane_id: &str) -> Result<Vec<Run>> {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(
@@ -1847,10 +1872,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (22, migration_22_run_results),
     (23, migration_23_run_modes),
     (24, migration_24_run_deps),
+    (25, migration_25_run_continuation),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1867,6 +1893,22 @@ fn migrate(conn: &Connection) -> Result<()> {
         step(conn)?;
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
+    }
+    Ok(())
+}
+
+fn migration_25_run_continuation(conn: &Connection) -> Result<()> {
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs {
+        for column in ["continuation", "continuation_reason"] {
+            if !has_column(conn, "runs", column)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"), [])?;
+            }
+        }
     }
     Ok(())
 }

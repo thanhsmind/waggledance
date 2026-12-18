@@ -2818,6 +2818,9 @@ fn handle_runs(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
             row["mode_effective"] = json!(effective);
             if run_id.is_some() {
                 row["task"] = json!(r.task);
+                let (continuation, reason) = engine.run_continuation(&r.id).ok().flatten().unzip();
+                row["continuation"] = json!(continuation);
+                row["continuation_reason"] = json!(reason);
                 let deps = engine.run_dependencies(&r.id).unwrap_or_default();
                 row["depends_on"] = json!(deps
                     .iter()
@@ -4187,6 +4190,29 @@ mod tests {
             "{miss}"
         );
 
+        std::fs::remove_dir_all(&pa.root_path).ok();
+        std::fs::remove_dir_all(&pb.root_path).ok();
+    }
+
+    #[test]
+    fn runs_show_carries_the_recorded_continuation_and_reason() {
+        let (engine, pa, pb) = two_project_engine("runs-continuation");
+        engine
+            .insert_run(&seeded_run(&pa.id, "run-a"), None)
+            .unwrap();
+        let before = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-a" }));
+        let row = &before["result"]["structuredContent"]["runs"][0];
+        assert!(row["continuation"].is_null(), "{row}");
+        engine
+            .set_run_continuation("run-a", "recover", "the session of run run-0 is gone")
+            .unwrap();
+        let after = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-a" }));
+        let row = &after["result"]["structuredContent"]["runs"][0];
+        assert_eq!(row["continuation"], "recover");
+        assert_eq!(
+            row["continuation_reason"],
+            "the session of run run-0 is gone"
+        );
         std::fs::remove_dir_all(&pa.root_path).ok();
         std::fs::remove_dir_all(&pb.root_path).ok();
     }
