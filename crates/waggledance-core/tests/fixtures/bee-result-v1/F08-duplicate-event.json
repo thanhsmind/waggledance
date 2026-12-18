@@ -1,0 +1,58 @@
+{
+  "acceptance": {
+    "actor": null,
+    "at": null,
+    "state": "pending"
+  },
+  "bee_version": "2.0.0",
+  "ci": {
+    "conclusion": "success",
+    "provider": "github",
+    "required": true,
+    "run_id": "1",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "criteria": [
+    {
+      "criterion_id": "C1",
+      "evidence_ref": {
+        "at": "2026-12-18T05:00:00Z",
+        "command": "cargo test",
+        "exit_code": 0,
+        "kind": "test_run",
+        "ref": "r",
+        "source": "runner"
+      },
+      "outcome": "pass",
+      "reason": null
+    },
+    {
+      "criterion_id": "C2",
+      "evidence_ref": {
+        "at": "2026-12-18T05:00:00Z",
+        "command": "cargo test",
+        "exit_code": 0,
+        "kind": "test_run",
+        "ref": "r",
+        "source": "ci"
+      },
+      "outcome": "pass",
+      "reason": null
+    }
+  ],
+  "emitted_at": "2026-12-18T05:00:00Z",
+  "goal_id": "goal-1",
+  "left": [],
+  "project": "waggledance",
+  "reason": null,
+  "request_id": "req-1",
+  "revision": {
+    "branch": "main",
+    "kind": "git",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "run_state": "finished",
+  "schema": "bee.result/v1",
+  "task_id": "task-req-1",
+  "verification": "verified"
+}

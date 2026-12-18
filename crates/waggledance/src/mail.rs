@@ -137,6 +137,7 @@ fn send(
                     created_at: now.to_string(),
                 };
                 let accepted = engine.accept_reply_event(&event, now)?;
+                engine.touch_run_signal(corr, now)?;
                 Ok(Ok(MailOutcome::Route { event_id, accepted }))
             }
             _ => Ok(Err(problems)),
@@ -173,6 +174,7 @@ fn send(
         Some(project) if problems.is_empty() => {
             let seq = engine.insert_inbox_message(RECIPIENT, corr, &project, kind, body, now)?;
             engine.mark_task_mail(corr, now)?;
+            engine.touch_run_signal(corr, now)?;
             if kind == "result" {
                 if let Some(leader) = engine.get_task(corr)?.and_then(|t| t.leader_id) {
                     engine.release_hold(&leader)?;

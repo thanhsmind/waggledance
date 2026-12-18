@@ -12,6 +12,10 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: ci-test-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -30,14 +34,16 @@ jobs:
 
   test-windows:
     runs-on: windows-latest
+    timeout-minutes: 45
+    concurrency:
+      group: ci-test-windows-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       - name: Parse install.ps1
-        # The installer is rewritten by hand and pwsh is absent on the dev
-        # machine; a parse failure here is the only syntax check it gets.
         shell: pwsh
         run: |
           $src = Get-Content -Raw -Path install.ps1

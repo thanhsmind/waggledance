@@ -51,6 +51,8 @@ pub fn run(as_json: bool, dry_run: bool, fix: bool) -> Result<()> {
     let daemon = check_daemon();
     checks.push(daemon);
     checks.push(check_service());
+    checks.push(check_binary_drift());
+    checks.push(check_bee_hooks());
     checks.push(check_mcp_claude(dry_run, fix));
     checks.push(check_mcp_codex(dry_run, fix));
     checks.push(check_mcp_antigravity(dry_run, fix));
@@ -59,6 +61,7 @@ pub fn run(as_json: bool, dry_run: bool, fix: bool) -> Result<()> {
     checks.push(check_supervisor_skill(dry_run, fix));
     checks.push(check_leader_idle_close());
     checks.push(check_reply_outbox());
+    checks.push(check_stale_runs());
 
     if as_json {
         let arr: Vec<Value> = checks
@@ -87,6 +90,29 @@ pub fn run(as_json: bool, dry_run: bool, fix: bool) -> Result<()> {
 
 fn check_leader_idle_close() -> Check {
     leader_idle_close(&Config::load())
+}
+
+fn check_stale_runs() -> Check {
+    let name = "stale runs".to_string();
+    let counted = runtime::build_engine()
+        .and_then(|engine| crate::reconcile::stale_count(&engine, time::OffsetDateTime::now_utc()));
+    match counted {
+        Ok(0) => Check {
+            name,
+            status: Status::Ok,
+            detail: "no open run silent >24h".into(),
+        },
+        Ok(n) => Check {
+            name,
+            status: Status::Warn,
+            detail: format!("{n} open run(s) silent >24h; `waggledance runs reconcile` lists them"),
+        },
+        Err(e) => Check {
+            name,
+            status: Status::Warn,
+            detail: format!("could not count stale runs: {e}"),
+        },
+    }
 }
 
 fn check_reply_outbox() -> Check {
@@ -313,6 +339,247 @@ fn daemon_version_verdict(
                  v{expected} — run `waggledance restart`"
             ),
         ),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct BinFacts {
+    path: PathBuf,
+    version: Option<String>,
+    size: Option<u64>,
+    mtime: Option<u64>,
+}
+
+fn bin_facts(path: &Path, version: Option<String>) -> BinFacts {
+    let meta = std::fs::metadata(path).ok();
+    BinFacts {
+        path: path.to_path_buf(),
+        version,
+        size: meta.as_ref().map(|m| m.len()),
+        mtime: meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()),
+    }
+}
+
+fn path_binary() -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .flat_map(|d| [d.join("waggledance"), d.join("waggledance.exe")])
+        .find(|p| p.is_file())
+}
+
+fn binary_reported_version(path: &Path) -> Option<String> {
+    let out = std::process::Command::new(path)
+        .arg("--version")
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .last()
+        .map(str::to_string)
+}
+
+fn daemon_exe(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+fn check_binary_drift() -> Check {
+    let Ok(exe) = std::env::current_exe() else {
+        return Check {
+            name: "binary drift".into(),
+            status: Status::Skip,
+            detail: "current executable path unknown — skipped".into(),
+        };
+    };
+    let current = bin_facts(&exe, Some(env!("CARGO_PKG_VERSION").to_string()));
+    let on_path = path_binary().map(|p| {
+        let version = binary_reported_version(&p);
+        bin_facts(&p, version)
+    });
+    let daemon = runtime::running_daemon().map(|d| {
+        let exe = daemon_exe(d.pid).map(|p| bin_facts(&p, None));
+        (d, exe)
+    });
+    binary_drift_verdict(
+        daemon.as_ref().map(|(d, e)| (d, e.as_ref())),
+        on_path.as_ref(),
+        &current,
+    )
+}
+
+fn same_file_content(a: &BinFacts, b: &BinFacts) -> bool {
+    a.size == b.size && a.mtime == b.mtime
+}
+
+fn binary_drift_verdict(
+    daemon: Option<(&runtime::DaemonInfo, Option<&BinFacts>)>,
+    on_path: Option<&BinFacts>,
+    current: &BinFacts,
+) -> Check {
+    let mut drift: Vec<String> = Vec::new();
+    let current_version = current.version.as_deref().unwrap_or("unknown");
+    if let Some((info, exe)) = daemon {
+        match info.version.as_deref() {
+            Some(v) if v == current_version => {}
+            Some(v) => drift.push(format!(
+                "daemon is v{v} but this binary is v{current_version}"
+            )),
+            None => drift.push(format!(
+                "daemon predates version reporting, this binary is v{current_version}"
+            )),
+        }
+        if let Some(e) = exe {
+            if e.path != current.path && !same_file_content(e, current) {
+                drift.push(format!(
+                    "daemon runs {} but this binary is {}",
+                    e.path.display(),
+                    current.path.display()
+                ));
+            }
+        }
+    }
+    if let Some(p) = on_path {
+        if let Some(v) = p.version.as_deref() {
+            if v != current_version {
+                drift.push(format!(
+                    "{} reports v{v} but this binary is v{current_version}",
+                    p.path.display()
+                ));
+            }
+        }
+        if p.path != current.path && !same_file_content(p, current) {
+            drift.push(format!(
+                "first waggledance on PATH ({}) differs from this binary ({}) in size or mtime",
+                p.path.display(),
+                current.path.display()
+            ));
+        }
+    }
+    if drift.is_empty() {
+        return Check {
+            name: "binary drift".into(),
+            status: Status::Ok,
+            detail: format!("daemon, PATH binary and this binary agree (v{current_version})"),
+        };
+    }
+    Check {
+        name: "binary drift".into(),
+        status: Status::Warn,
+        detail: format!(
+            "{} — rebuild or reinstall, then `waggledance restart`",
+            drift.join("; ")
+        ),
+    }
+}
+
+const BEE_HOOK_MARKERS: [&str; 3] = [
+    "hook session-init",
+    "hook write-guard",
+    "hook session-close",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HookBin {
+    Missing,
+    NotExecutable,
+    Ready,
+}
+
+struct ProjectHooks {
+    name: String,
+    bin: HookBin,
+    settings: Option<String>,
+}
+
+fn hook_bin_state(path: &Path) -> HookBin {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return HookBin::Missing;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return HookBin::NotExecutable;
+        }
+    }
+    let _ = meta;
+    HookBin::Ready
+}
+
+fn check_bee_hooks() -> Check {
+    let engine = match runtime::build_engine() {
+        Ok(e) => e,
+        Err(e) => {
+            return Check {
+                name: "bee hooks".into(),
+                status: Status::Warn,
+                detail: format!("could not open registry: {e}"),
+            };
+        }
+    };
+    let projects = engine.list_projects().unwrap_or_default();
+    let facts: Vec<ProjectHooks> = projects
+        .iter()
+        .filter(|p| p.root_path.join(".bee").is_dir())
+        .map(|p| ProjectHooks {
+            name: p.name.clone(),
+            bin: hook_bin_state(&p.root_path.join(".bee/bin/bee")),
+            settings: std::fs::read_to_string(p.root_path.join(".claude/settings.json")).ok(),
+        })
+        .collect();
+    bee_hooks_verdict(&facts)
+}
+
+fn bee_hooks_verdict(projects: &[ProjectHooks]) -> Check {
+    let name = "bee hooks".to_string();
+    if projects.is_empty() {
+        return Check {
+            name,
+            status: Status::Skip,
+            detail: "no registered project has a .bee dir — skipped".into(),
+        };
+    }
+    let mut problems: Vec<String> = Vec::new();
+    for p in projects {
+        match p.bin {
+            HookBin::Missing => problems.push(format!("{}: .bee/bin/bee is missing", p.name)),
+            HookBin::NotExecutable => {
+                problems.push(format!("{}: .bee/bin/bee is not executable", p.name))
+            }
+            HookBin::Ready => {}
+        }
+        let absent: Vec<&str> = match p.settings.as_deref() {
+            Some(text) => BEE_HOOK_MARKERS
+                .iter()
+                .copied()
+                .filter(|m| !text.contains(m))
+                .collect(),
+            None => BEE_HOOK_MARKERS.to_vec(),
+        };
+        if !absent.is_empty() {
+            problems.push(format!(
+                "{}: .claude/settings.json lacks bee hook entries ({})",
+                p.name,
+                absent.join(", ")
+            ));
+        }
+    }
+    if problems.is_empty() {
+        return Check {
+            name,
+            status: Status::Ok,
+            detail: format!(
+                "{} project(s) have the bee binary and hook entries",
+                projects.len()
+            ),
+        };
+    }
+    Check {
+        name,
+        status: Status::Warn,
+        detail: format!("{} — run `waggledance bee upgrade`", problems.join("; ")),
     }
 }
 
@@ -1575,5 +1842,312 @@ mod mcp_register_tests {
         assert!(warn.detail.contains("r1:completed"), "{}", warn.detail);
         assert!(warn.detail.contains("r2:completed"), "{}", warn.detail);
         assert!(!warn.detail.contains("waggledance runs"), "{}", warn.detail);
+    }
+}
+
+#[cfg(test)]
+mod drift_and_hooks_tests {
+    use super::*;
+
+    fn facts(path: &str, version: Option<&str>, size: u64, mtime: u64) -> BinFacts {
+        BinFacts {
+            path: PathBuf::from(path),
+            version: version.map(str::to_string),
+            size: Some(size),
+            mtime: Some(mtime),
+        }
+    }
+
+    fn info(version: Option<&str>) -> runtime::DaemonInfo {
+        runtime::DaemonInfo {
+            pid: 7,
+            started_at: "t".into(),
+            version: version.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn agreeing_binaries_are_ok() {
+        let cur = facts("/a/waggledance", Some("0.6.0"), 10, 5);
+        let exe = facts("/a/waggledance", None, 10, 5);
+        let c = binary_drift_verdict(Some((&info(Some("0.6.0")), Some(&exe))), Some(&cur), &cur);
+        assert_eq!(c.status, Status::Ok);
+    }
+
+    #[test]
+    fn a_stale_daemon_version_warns() {
+        let cur = facts("/a/waggledance", Some("0.6.0"), 10, 5);
+        let c = binary_drift_verdict(Some((&info(Some("0.5.0")), None)), None, &cur);
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("daemon is v0.5.0"), "{}", c.detail);
+    }
+
+    #[test]
+    fn a_daemon_without_version_warns() {
+        let cur = facts("/a/waggledance", Some("0.6.0"), 10, 5);
+        let c = binary_drift_verdict(Some((&info(None), None)), None, &cur);
+        assert_eq!(c.status, Status::Warn);
+    }
+
+    #[test]
+    fn a_daemon_running_another_binary_warns() {
+        let cur = facts("/a/waggledance", Some("0.6.0"), 10, 5);
+        let exe = facts("/b/waggledance", None, 99, 1);
+        let c = binary_drift_verdict(Some((&info(Some("0.6.0")), Some(&exe))), None, &cur);
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("/b/waggledance"), "{}", c.detail);
+    }
+
+    #[test]
+    fn a_different_path_binary_warns_on_version_or_file() {
+        let cur = facts("/a/waggledance", Some("0.6.0"), 10, 5);
+        let old = facts("/c/waggledance", Some("0.4.0"), 10, 5);
+        let c = binary_drift_verdict(None, Some(&old), &cur);
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("reports v0.4.0"), "{}", c.detail);
+        let other = facts("/c/waggledance", Some("0.6.0"), 11, 5);
+        let c = binary_drift_verdict(None, Some(&other), &cur);
+        assert_eq!(c.status, Status::Warn);
+        let same = facts("/c/waggledance", Some("0.6.0"), 10, 5);
+        assert_eq!(
+            binary_drift_verdict(None, Some(&same), &cur).status,
+            Status::Ok
+        );
+    }
+
+    fn full_settings() -> String {
+        BEE_HOOK_MARKERS.join(" ; ")
+    }
+
+    #[test]
+    fn complete_projects_are_ok() {
+        let p = ProjectHooks {
+            name: "a".into(),
+            bin: HookBin::Ready,
+            settings: Some(full_settings()),
+        };
+        assert_eq!(bee_hooks_verdict(&[p]).status, Status::Ok);
+    }
+
+    #[test]
+    fn no_bee_projects_skips() {
+        assert_eq!(bee_hooks_verdict(&[]).status, Status::Skip);
+    }
+
+    #[test]
+    fn missing_or_unexecutable_binary_warns() {
+        for bin in [HookBin::Missing, HookBin::NotExecutable] {
+            let p = ProjectHooks {
+                name: "a".into(),
+                bin,
+                settings: Some(full_settings()),
+            };
+            let c = bee_hooks_verdict(&[p]);
+            assert_eq!(c.status, Status::Warn);
+            assert!(c.detail.contains("a: .bee/bin/bee"), "{}", c.detail);
+        }
+    }
+
+    #[test]
+    fn missing_or_partial_settings_warn() {
+        let none = ProjectHooks {
+            name: "a".into(),
+            bin: HookBin::Ready,
+            settings: None,
+        };
+        let partial = ProjectHooks {
+            name: "b".into(),
+            bin: HookBin::Ready,
+            settings: Some("hook session-init".into()),
+        };
+        let c = bee_hooks_verdict(&[none, partial]);
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail.contains("a: .claude/settings.json"),
+            "{}",
+            c.detail
+        );
+        assert!(c.detail.contains("hook write-guard"), "{}", c.detail);
+    }
+
+    #[test]
+    fn hook_bin_state_reads_the_file_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("bee");
+        assert_eq!(hook_bin_state(&f), HookBin::Missing);
+        std::fs::write(&f, "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(hook_bin_state(&f), HookBin::NotExecutable);
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(hook_bin_state(&f), HookBin::Ready);
+    }
+}
+
+#[cfg(test)]
+mod drift_and_hooks_independent_tests {
+    use super::*;
+
+    fn bin(path: &str, version: Option<&str>, size: u64, mtime: u64) -> BinFacts {
+        BinFacts {
+            path: PathBuf::from(path),
+            version: version.map(str::to_string),
+            size: Some(size),
+            mtime: Some(mtime),
+        }
+    }
+
+    fn daemon(version: &str) -> runtime::DaemonInfo {
+        runtime::DaemonInfo {
+            pid: 1,
+            started_at: "2026-12-18T00:00:00Z".into(),
+            version: Some(version.into()),
+        }
+    }
+
+    fn installed_settings() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/settings.json");
+        std::fs::read_to_string(path).expect("repo .claude/settings.json written by bee")
+    }
+
+    fn project_with_bee_dir(with_bin: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".bee/bin")).unwrap();
+        if with_bin {
+            let bee = dir.path().join(".bee/bin/bee");
+            std::fs::write(&bee, "#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bee, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        dir
+    }
+
+    #[test]
+    fn matching_versions_everywhere_are_ok() {
+        let current = bin("/home/u/.cargo/bin/waggledance", Some("1.2.3"), 4096, 100);
+        let on_path = bin("/home/u/.cargo/bin/waggledance", Some("1.2.3"), 4096, 100);
+        let c = binary_drift_verdict(
+            Some((&daemon("1.2.3"), Some(&current))),
+            Some(&on_path),
+            &current,
+        );
+        assert_eq!(c.status, Status::Ok, "{}", c.detail);
+        assert!(c.detail.contains("1.2.3"), "{}", c.detail);
+        assert_eq!(
+            daemon_version_verdict("daemon", Some("1.2.3"), "1.2.3").0,
+            Status::Ok
+        );
+    }
+
+    #[test]
+    fn a_copy_with_the_same_size_and_mtime_is_not_drift() {
+        let current = bin("/opt/wd/waggledance", Some("1.2.3"), 4096, 100);
+        let copy = bin("/usr/local/bin/waggledance", Some("1.2.3"), 4096, 100);
+        let c = binary_drift_verdict(Some((&daemon("1.2.3"), Some(&copy))), Some(&copy), &current);
+        assert_eq!(c.status, Status::Ok, "{}", c.detail);
+    }
+
+    #[test]
+    fn a_daemon_on_another_version_warns_and_names_both() {
+        let current = bin("/a/waggledance", Some("1.2.3"), 4096, 100);
+        let c = binary_drift_verdict(Some((&daemon("1.2.0"), None)), None, &current);
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail.contains("1.2.0") && c.detail.contains("1.2.3"),
+            "{}",
+            c.detail
+        );
+        assert!(c.detail.contains("waggledance restart"), "{}", c.detail);
+        assert_eq!(
+            daemon_version_verdict("daemon", Some("1.2.0"), "1.2.3").0,
+            Status::Manual
+        );
+    }
+
+    #[test]
+    fn a_path_binary_on_another_version_warns() {
+        let current = bin("/a/waggledance", Some("1.2.3"), 4096, 100);
+        let stale = bin("/b/waggledance", Some("1.1.0"), 2048, 50);
+        let c = binary_drift_verdict(None, Some(&stale), &current);
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail.contains("/b/waggledance") && c.detail.contains("1.1.0"),
+            "{}",
+            c.detail
+        );
+    }
+
+    #[test]
+    fn installed_bin_and_settings_are_ok() {
+        let dir = project_with_bee_dir(true);
+        let facts = [ProjectHooks {
+            name: "alpha".into(),
+            bin: hook_bin_state(&dir.path().join(".bee/bin/bee")),
+            settings: Some(installed_settings()),
+        }];
+        let c = bee_hooks_verdict(&facts);
+        assert_eq!(c.status, Status::Ok, "{}", c.detail);
+    }
+
+    #[test]
+    fn a_missing_bee_binary_warns_for_that_project() {
+        let dir = project_with_bee_dir(false);
+        let state = hook_bin_state(&dir.path().join(".bee/bin/bee"));
+        assert_eq!(state, HookBin::Missing);
+        let facts = [ProjectHooks {
+            name: "alpha".into(),
+            bin: state,
+            settings: Some(installed_settings()),
+        }];
+        let c = bee_hooks_verdict(&facts);
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail.contains("alpha: .bee/bin/bee is missing"),
+            "{}",
+            c.detail
+        );
+        assert!(!c.detail.contains("lacks"), "{}", c.detail);
+    }
+
+    #[test]
+    fn settings_without_hooks_warn() {
+        let dir = project_with_bee_dir(true);
+        let ready = hook_bin_state(&dir.path().join(".bee/bin/bee"));
+        let facts = [
+            ProjectHooks {
+                name: "bare".into(),
+                bin: ready,
+                settings: Some(r#"{"permissions":{"allow":[]},"hooks":{}}"#.into()),
+            },
+            ProjectHooks {
+                name: "nofile".into(),
+                bin: ready,
+                settings: None,
+            },
+            ProjectHooks {
+                name: "good".into(),
+                bin: ready,
+                settings: Some(installed_settings()),
+            },
+        ];
+        let c = bee_hooks_verdict(&facts);
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail.contains("bare: .claude/settings.json lacks"),
+            "{}",
+            c.detail
+        );
+        assert!(
+            c.detail.contains("nofile: .claude/settings.json lacks"),
+            "{}",
+            c.detail
+        );
+        assert!(!c.detail.contains("good:"), "{}", c.detail);
     }
 }

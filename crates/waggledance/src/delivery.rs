@@ -8,6 +8,7 @@ use tokio::time::Instant;
 use waggledance_core::domain::{reply_event_id, ReplyEvent, ReplyKind, Run};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
+use waggledance_core::repository::{Requeue, StatusWrite};
 use waggledance_core::Engine;
 
 use crate::discovery::{self, Bounds};
@@ -15,7 +16,6 @@ use crate::orchestrate::{self, PASEO_PANE_PREFIX};
 use crate::paseo::{self, ModeCheck, Paseo, PaseoError, TurnEnd};
 
 pub const TICK: Duration = Duration::from_secs(2);
-const MAX_ATTEMPTS: i64 = 5;
 const NOTICE_WINDOW: Duration = Duration::from_secs(3600);
 const NOTICE_GAP: Duration = Duration::from_secs(30);
 const MAY_STILL_FINISH: &str = "the leader may still be finishing";
@@ -341,16 +341,29 @@ impl Delivery {
                 (text, notice_until())
             });
         let transcript = format!("{known}\n\n{LATE_REPLY}\n{reply}");
-        if let Err(e) = self.engine.finish_run(
+        match self.engine.finish_run(
             &run.id,
             &run.status,
             &run.updated_at,
             Some(&transcript),
             notice.as_ref().map(|(t, u)| (t.as_str(), u.as_str())),
+            "delivery",
+            Some("late reply"),
         ) {
-            tracing::warn!("delivery could not record run {}'s late reply: {e}", run.id);
-            return;
+            Ok(StatusWrite::Applied) => {}
+            Ok(refused) => {
+                tracing::warn!(
+                    "delivery could not record run {}'s late reply: {refused:?}",
+                    run.id
+                );
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("delivery could not record run {}'s late reply: {e}", run.id);
+                return;
+            }
         }
+        self.touch_signal(&run.id);
         if let Err(e) = self.engine.stamp_late_reply(&run.id, &now_rfc3339()) {
             tracing::warn!("delivery could not stamp run {}'s late reply: {e}", run.id);
         }
@@ -522,7 +535,14 @@ impl Delivery {
                 continue;
             }
             let Some(agent) = agent.map(str::to_string) else {
-                self.end(&self.name_of(&run), &run, "lost", Some(RESTARTED), None);
+                self.end(
+                    &self.name_of(&run),
+                    &run,
+                    "lost",
+                    Some(RESTARTED),
+                    None,
+                    None,
+                );
                 continue;
             };
             if !self.state.lock().unwrap().inflight.insert(run.id.clone()) {
@@ -907,7 +927,7 @@ impl Delivery {
     }
 
     async fn hold_for_permission(&self, name: &str, run: &Run, agent: &str) -> Option<String> {
-        self.end(name, run, "blocked", None, Some(agent));
+        self.end(name, run, "blocked", None, Some(agent), None);
         let mut unread = 0;
         loop {
             tokio::time::sleep(self.permission_poll).await;
@@ -1077,17 +1097,17 @@ impl Delivery {
         } else {
             reply
         };
-        self.end(name, run, "done", Some(&reply), agent);
+        self.end(name, run, "done", Some(&reply), agent, None);
     }
 
     fn gone(&self, name: &str, run: &Run, agent: &str, why: &str) {
         let transcript = format!("the leader {agent} is gone without a result ({why})");
-        self.end(name, run, "lost", Some(&transcript), Some(agent));
+        self.end(name, run, "lost", Some(&transcript), Some(agent), None);
     }
 
     fn lose(&self, name: &str, run: &Run, agent: Option<&str>, why: &str) {
         let transcript = format!("{MAY_STILL_FINISH} ({why})");
-        self.end(name, run, "lost", Some(&transcript), agent);
+        self.end(name, run, "lost", Some(&transcript), agent, None);
     }
 
     fn presend_failed(&self, name: &str, run: &Run, error: &str) {
@@ -1103,12 +1123,21 @@ impl Delivery {
             .flatten()
             .unwrap_or(0)
             + 1;
-        if attempts >= MAX_ATTEMPTS {
-            return self.end(name, &run, "lost", Some(error), None);
-        }
         tracing::warn!("delivery of run {} failed before the send: {error}", run.id);
-        if let Err(e) = self.engine.requeue_run(&run.id) {
-            tracing::warn!("delivery could not requeue run {}: {e}", run.id);
+        match self.engine.requeue_run(&run.id) {
+            Ok(Requeue::Capped) => {
+                tracing::warn!("delivery stopped requeueing run {}: cap reached", run.id);
+                return self.end(
+                    name,
+                    &run,
+                    "lost",
+                    Some(error),
+                    None,
+                    Some("requeue cap reached"),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("delivery could not requeue run {}: {e}", run.id),
         }
         let wait = self.backoff[(attempts as usize - 1).min(self.backoff.len() - 1)];
         self.state
@@ -1125,6 +1154,7 @@ impl Delivery {
         status: &str,
         transcript: Option<&str>,
         leader: Option<&str>,
+        reason: Option<&str>,
     ) {
         let first = transcript
             .and_then(|t| t.lines().next())
@@ -1213,11 +1243,26 @@ impl Delivery {
         let notice = notice
             .as_ref()
             .map(|(text, until)| (text.as_str(), until.as_str()));
-        if let Err(e) = self
-            .engine
-            .finish_run(&run.id, status, &now, transcript.as_deref(), notice)
-        {
-            tracing::warn!("delivery could not end run {}: {e}", run.id);
+        match self.engine.finish_run(
+            &run.id,
+            status,
+            &now,
+            transcript.as_deref(),
+            notice,
+            "delivery",
+            reason,
+        ) {
+            Ok(StatusWrite::Applied) => {}
+            Ok(refused) => {
+                tracing::warn!("delivery could not end run {}: {refused:?}", run.id);
+            }
+            Err(e) => tracing::warn!("delivery could not end run {}: {e}", run.id),
+        }
+    }
+
+    fn touch_signal(&self, run_id: &str) {
+        if let Err(e) = self.engine.touch_run_signal(run_id, &now_rfc3339()) {
+            tracing::warn!("delivery could not stamp run {run_id}'s signal: {e}");
         }
     }
 
@@ -1283,16 +1328,26 @@ impl Delivery {
     }
 
     fn set_status(&self, run_id: &str, status: &str) {
-        if let Err(e) = self
-            .engine
-            .update_run_status(run_id, status, &now_rfc3339(), None, None)
-        {
-            tracing::warn!("delivery could not mark run {run_id} {status}: {e}");
+        match self.engine.update_run_status(
+            run_id,
+            status,
+            &now_rfc3339(),
+            None,
+            None,
+            "delivery",
+            None,
+        ) {
+            Ok(StatusWrite::Applied) => {}
+            Ok(refused) => {
+                tracing::warn!("delivery could not mark run {run_id} {status}: {refused:?}");
+            }
+            Err(e) => tracing::warn!("delivery could not mark run {run_id} {status}: {e}"),
         }
     }
 
     fn sent(&self, run: &Run, agent: &str, wd: bool, at: &str) {
         self.set_pane(&run.id, Some(agent));
+        self.touch_signal(&run.id);
         let Some(corr) = wd.then(|| paseo::wd_corr(&run.task)).flatten() else {
             return;
         };
@@ -1313,6 +1368,7 @@ mod tests {
     use super::*;
     use crate::paseo::fake::{Call, FakePaseo};
     use waggledance_core::domain::Project;
+    use waggledance_core::repository::MAX_RUN_ATTEMPTS;
     use waggledance_core::{Config, SqliteStore};
 
     struct Rig {
@@ -1917,18 +1973,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delivery_requeues_a_pre_send_failure_and_loses_it_on_the_fifth() {
+    async fn delivery_requeues_a_pre_send_failure_and_loses_it_at_the_requeue_cap() {
         let r = rig();
         r.fake.state.lock().unwrap().workspaces_fail = true;
         r.queue("proj-1", "run-1", "one", Some("caller"));
         r.fake.add_leader("caller", "idle", false);
-        for attempt in 1..5 {
+        for attempt in 1..=MAX_RUN_ATTEMPTS {
             r.tick().await;
             assert_eq!(r.status("run-1"), "queued");
             assert_eq!(r.engine.run_attempts("run-1").unwrap(), Some(attempt));
         }
         r.tick().await;
         assert_eq!(r.status("run-1"), "lost");
+        let last = r.engine.run_transitions("run-1").unwrap().pop().unwrap();
+        assert_eq!(last.reason.as_deref(), Some("requeue cap reached"));
         assert!(r.transcript("run-1").contains("`fake workspace` exited"));
         assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
         r.tick().await;
@@ -1936,6 +1994,33 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert!(notices[0].1.contains("(lost)"));
         assert_eq!(r.notice_state("run-1").as_deref(), Some("sent"));
+    }
+
+    #[tokio::test]
+    async fn a_run_lost_at_the_requeue_cap_is_never_sent_once_the_workspace_recovers() {
+        let r = rig();
+        r.fake.state.lock().unwrap().workspaces_fail = true;
+        r.queue("proj-1", "run-1", "one", None);
+        for _ in 0..=MAX_RUN_ATTEMPTS {
+            r.tick().await;
+        }
+        assert_eq!(r.status("run-1"), "lost");
+        assert_eq!(
+            r.engine.run_attempts("run-1").unwrap(),
+            Some(MAX_RUN_ATTEMPTS)
+        );
+        let last = r.engine.run_transitions("run-1").unwrap().pop().unwrap();
+        assert_eq!(last.from_status.as_deref(), Some("working"));
+        assert_eq!(last.to_status, "lost");
+        assert_eq!(last.actor, "delivery");
+        assert!(last.applied);
+        assert_eq!(last.reason.as_deref(), Some("requeue cap reached"));
+        r.fake.state.lock().unwrap().workspaces_fail = false;
+        root_workspace(&r);
+        r.tick().await;
+        r.tick().await;
+        assert_eq!(r.status("run-1"), "lost");
+        assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
     }
 
     #[tokio::test]
@@ -2087,6 +2172,8 @@ mod tests {
                 "2026-10-16T11:00:00Z",
                 Some("the reply"),
                 Some(("a stale notice", "2020-01-01T00:00:00Z")),
+                "test",
+                None,
             )
             .unwrap();
         r.tick().await;
@@ -2393,14 +2480,22 @@ mod tests {
         r.fake.set_status(&leader, "idle");
         queue_follow(&r, "run-2", "run-1", "add a test", "2026-10-14T14:00:05Z");
         r.engine
-            .update_run_status("run-2", "working", &now_rfc3339(), None, None)
+            .update_run_status("run-2", "working", &now_rfc3339(), None, None, "test", None)
             .unwrap();
         queue_follow(&r, "run-3", "run-2", "and a doc", "2026-10-14T14:00:09Z");
         r.tick().await;
         assert_eq!(r.status("run-3"), "queued");
         assert!(send_waits(&r).is_empty(), "no send while run-2 is open");
         r.engine
-            .finish_run("run-2", "done", &now_rfc3339(), Some("ok"), None)
+            .finish_run(
+                "run-2",
+                "done",
+                &now_rfc3339(),
+                Some("ok"),
+                None,
+                "test",
+                None,
+            )
             .unwrap();
         r.tick().await;
         assert_eq!(r.status("run-3"), "done");
@@ -2413,7 +2508,15 @@ mod tests {
         root_workspace(&r);
         r.queue("proj-1", "run-1", "build it", Some("caller-1"));
         r.engine
-            .finish_run("run-1", "lost", &now_rfc3339(), Some("never sent"), None)
+            .finish_run(
+                "run-1",
+                "lost",
+                &now_rfc3339(),
+                Some("never sent"),
+                None,
+                "test",
+                None,
+            )
             .unwrap();
         queue_follow(&r, "run-2", "run-1", "add a test", "2026-10-14T14:00:05Z");
         r.tick().await;
@@ -2429,7 +2532,15 @@ mod tests {
         root_workspace(&r);
         r.queue("proj-1", "run-1", "build it", Some("caller-1"));
         r.engine
-            .finish_run("run-1", "lost", &now_rfc3339(), Some("never sent"), None)
+            .finish_run(
+                "run-1",
+                "lost",
+                &now_rfc3339(),
+                Some("never sent"),
+                None,
+                "test",
+                None,
+            )
             .unwrap();
         r.set_logs(
             "agent-1",
@@ -2674,7 +2785,7 @@ mod tests {
             .unwrap();
         r.engine.claim_queued_run("run-1").unwrap();
         r.engine
-            .update_run_status("run-1", "blocked", &now_rfc3339(), None, None)
+            .update_run_status("run-1", "blocked", &now_rfc3339(), None, None, "test", None)
             .unwrap();
         r.sweep_at(clock(NOW)).await;
         assert!(!r.fake.archived("blocked-lead"));
@@ -2693,7 +2804,15 @@ mod tests {
         r.sweep_at(clock(NOW)).await;
         assert!(!r.fake.archived(&leader));
         r.engine
-            .finish_run("run-2", "done", &now_rfc3339(), Some("ok"), None)
+            .finish_run(
+                "run-2",
+                "done",
+                &now_rfc3339(),
+                Some("ok"),
+                None,
+                "test",
+                None,
+            )
             .unwrap();
         r.sweep_at(clock(NOW)).await;
         assert!(r.fake.archived(&leader));
@@ -2762,7 +2881,7 @@ mod tests {
         queue_follow(&r, "run-2", "run-1", "add a test", "2026-10-14T14:00:05Z");
         queue_handoff(&r, "run-3", "run-1", "carry on", "2026-10-14T14:00:06Z");
         r.engine
-            .update_run_status("run-3", "working", &now_rfc3339(), None, None)
+            .update_run_status("run-3", "working", &now_rfc3339(), None, None, "test", None)
             .unwrap();
         r.tick().await;
         assert_eq!(r.status("run-2"), "queued", "waits for the open handoff");
@@ -2771,7 +2890,15 @@ mod tests {
             .unwrap();
         r.fake.add_leader("successor", "idle", false);
         r.engine
-            .finish_run("run-3", "done", &now_rfc3339(), Some("ok"), None)
+            .finish_run(
+                "run-3",
+                "done",
+                &now_rfc3339(),
+                Some("ok"),
+                None,
+                "test",
+                None,
+            )
             .unwrap();
         r.tick().await;
         assert_eq!(
@@ -3216,7 +3343,15 @@ mod tests {
         r.queue("proj-1", id, &paseo::wd_task(corr, "one"), Some(caller));
         r.engine.set_run_pane(id, "paseo:late-lead").unwrap();
         r.engine
-            .finish_run(id, status, "2026-11-02T10:00:00Z", Some("first"), None)
+            .finish_run(
+                id,
+                status,
+                "2026-11-02T10:00:00Z",
+                Some("first"),
+                None,
+                "test",
+                None,
+            )
             .unwrap();
     }
 
@@ -3284,6 +3419,25 @@ mod tests {
         assert_eq!(sent[0].0, "caller-1");
         assert!(sent[0].1.contains("late reply"), "{sent:?}");
         assert!(sent[0].1.contains("run-1"), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_on_a_lost_run_keeps_it_lost_and_stores_the_transcript() {
+        let r = rig();
+        ended_run(&r, "run-1", "corr-9", "openclaw:cl-1", "lost");
+        late_leader(&r, "the build finished\n");
+        r.sweep_at(clock(NOW)).await;
+        assert_eq!(r.status("run-1"), "lost");
+        let transcript = r.transcript("run-1");
+        assert!(transcript.starts_with("first"), "{transcript}");
+        assert!(transcript.contains(LATE_REPLY), "{transcript}");
+        assert!(transcript.contains("the build finished"), "{transcript}");
+        let last = r.engine.run_transitions("run-1").unwrap().pop().unwrap();
+        assert_eq!(last.from_status.as_deref(), Some("lost"));
+        assert_eq!(last.to_status, "lost");
+        assert_eq!(last.actor, "delivery");
+        assert_eq!(last.reason.as_deref(), Some("late reply"));
+        assert!(last.applied);
     }
 
     #[tokio::test]
@@ -3523,7 +3677,7 @@ mod tests {
             r.engine.set_run_reply_route(run_id, &route_a).unwrap();
             let run = r.engine.get_run(run_id).unwrap().unwrap();
             r.delivery
-                .end("proj-1", &run, status, Some("secret transcript line"), Some("lead-1"));
+                .end("proj-1", &run, status, Some("secret transcript line"), Some("lead-1"), None);
 
             let events = r.engine.reply_events_for_run(run_id).unwrap();
             assert_eq!(events.len(), 1, "{run_id}");
@@ -3543,7 +3697,7 @@ mod tests {
         r.queue("proj-1", "run-unrouted", "task", Some("caller-1"));
         let run = r.engine.get_run("run-unrouted").unwrap().unwrap();
         r.delivery
-            .end("proj-1", &run, "done", Some("ok"), Some("lead-1"));
+            .end("proj-1", &run, "done", Some("ok"), Some("lead-1"), None);
         assert!(r
             .engine
             .reply_events_for_run("run-unrouted")
@@ -3594,8 +3748,14 @@ mod tests {
         for status in ["blocked", "done"] {
             for run_id in ["run-dot-a", "run-dot-b"] {
                 let run = r.engine.get_run(run_id).unwrap().unwrap();
-                r.delivery
-                    .end("proj-1", &run, status, Some("transcript"), Some("lead-1"));
+                r.delivery.end(
+                    "proj-1",
+                    &run,
+                    status,
+                    Some("transcript"),
+                    Some("lead-1"),
+                    None,
+                );
             }
         }
 
@@ -3645,8 +3805,14 @@ mod tests {
                 let corr = corr.map(|c| format!("{c}-{status}"));
                 let run = queue_origin(&r, &run_id, corr.as_deref(), caller, origin);
                 assert_eq!(r.engine.run_reply_route(&run_id).unwrap(), None);
-                r.delivery
-                    .end("proj-1", &run, status, Some("transcript"), Some("lead-1"));
+                r.delivery.end(
+                    "proj-1",
+                    &run,
+                    status,
+                    Some("transcript"),
+                    Some("lead-1"),
+                    None,
+                );
                 run_ids.push(run_id);
             }
         }

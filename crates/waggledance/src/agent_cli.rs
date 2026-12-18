@@ -1,4 +1,6 @@
-use crate::cli::{Cli, Command, IntakeAction, OutputArgs, RunsAction, TaskVerb, UpkeepAction};
+use crate::cli::{
+    Cli, Command, IntakeAction, OutputArgs, ResultAction, RunsAction, TaskVerb, UpkeepAction,
+};
 use anyhow::{anyhow, Context, Result};
 use clap::{CommandFactory, ValueEnum};
 use serde_json::{json, Map, Value};
@@ -7,9 +9,9 @@ use waggledance_core::config::registry_db_path;
 use waggledance_core::intake::IntakeVerdict;
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const VERBS: [&str; 10] = [
-    "projects", "state", "dispatch", "await", "runs", "task", "intake", "upkeep", "schema",
-    "search",
+const VERBS: [&str; 11] = [
+    "projects", "state", "dispatch", "await", "runs", "task", "result", "intake", "upkeep",
+    "schema", "search",
 ];
 const DELTA_TAIL_LINES: usize = 20;
 const RECENT_DECISIONS_KEPT: usize = 3;
@@ -40,6 +42,18 @@ pub fn run(command: Command) -> Result<()> {
         Command::Search { text } => search(&text.join(" ")),
         Command::Intake { action } => intake(action)?,
         Command::Upkeep { action } => upkeep(action)?,
+        Command::Runs {
+            project,
+            action:
+                Some(RunsAction::Reconcile {
+                    apply,
+                    project: own,
+                }),
+            ..
+        } => crate::reconcile::run_cli(
+            own.as_ref().or(project.as_ref()).map(String::as_str),
+            *apply,
+        )?,
         other => {
             let call = build(other)?;
             let response = crate::mcp::call_tool(call.tool, call.args.clone())?;
@@ -234,6 +248,9 @@ fn build(command: &Command) -> Result<Call> {
                     args["run_id"] = json!(run_id);
                     Shape::Plain
                 }
+                Some(RunsAction::Reconcile { .. }) => {
+                    return Err(anyhow!("reconcile runs locally, not through the daemon"))
+                }
                 None => Shape::Runs,
             };
             Call {
@@ -248,13 +265,40 @@ fn build(command: &Command) -> Result<Call> {
             action,
             text,
             req_id,
+            override_unverified,
             out,
         } => {
             let mut args = json!({ "corr": corr, "action": task_verb_name(*action) });
             put(&mut args, "text", text.as_ref().map(|v| json!(v)));
             put(&mut args, "req_id", req_id.as_ref().map(|v| json!(v)));
+            put(
+                &mut args,
+                "override_unverified",
+                override_unverified.then(|| json!(true)),
+            );
             Call {
                 tool: "waggledance_task",
+                args,
+                shape: Shape::Plain,
+                out: out.clone(),
+            }
+        }
+        Command::Result { action, out } => {
+            let args = match action {
+                ResultAction::Ingest { run, file, fetch } => {
+                    let mut args = json!({ "action": "ingest", "run_id": run });
+                    put(
+                        &mut args,
+                        "file",
+                        file.as_ref().map(|p| json!(p.display().to_string())),
+                    );
+                    put(&mut args, "fetch", fetch.then(|| json!(true)));
+                    args
+                }
+                ResultAction::Show { run_id } => json!({ "action": "show", "run_id": run_id }),
+            };
+            Call {
+                tool: "waggledance_result",
                 args,
                 shape: Shape::Plain,
                 out: out.clone(),
@@ -381,7 +425,16 @@ fn summarize_runs(structured: Value) -> Value {
     map_rows(structured, "runs", |r| {
         pick(
             r,
-            &["id", "project_id", "status", "task_summary", "updated_at"],
+            &[
+                "id",
+                "project_id",
+                "status",
+                "run_state",
+                "verification",
+                "acceptance",
+                "task_summary",
+                "updated_at",
+            ],
         )
     })
 }
@@ -946,6 +999,43 @@ mod tests {
         assert_eq!(
             rollup["projects"][0]["worktrees"],
             json!({ "unpromoted": 1, "orphaned": 0, "in_flight": 0 })
+        );
+    }
+
+    #[test]
+    fn cli_runs_summary_shows_a_legacy_done_run_as_done_unverified_pending() {
+        let (engine, _dirs) = engine_with_runs(1);
+        engine
+            .update_run_status(
+                "run-0",
+                "done",
+                &waggledance_core::engine::now_rfc3339(),
+                None,
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        let out = exec(&engine, &["runs"]).unwrap();
+        let row = &out["runs"][0];
+        assert_eq!(row["id"], "run-0");
+        assert_eq!(row["run_state"], "done");
+        assert_eq!(row["verification"], "unverified");
+        assert_eq!(row["acceptance"], "pending");
+    }
+
+    #[test]
+    fn cli_result_verbs_map_to_the_result_tool() {
+        let call = build(&parse(&["result", "ingest", "--run", "run-1", "--fetch"])).unwrap();
+        assert_eq!(call.tool, "waggledance_result");
+        assert_eq!(
+            call.args,
+            json!({ "action": "ingest", "run_id": "run-1", "fetch": true })
+        );
+        let call = build(&parse(&["task", "c1", "accept", "--override-unverified"])).unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "corr": "c1", "action": "accept", "override_unverified": true })
         );
     }
 }

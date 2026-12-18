@@ -205,6 +205,20 @@ pub enum Command {
         text: Option<String>,
         #[arg(long, help = "Permission request id for allow and deny")]
         req_id: Option<String>,
+        #[arg(
+            long,
+            help = "Accept even though the run is not verified; recorded in the acceptance note"
+        )]
+        override_unverified: bool,
+        #[command(flatten)]
+        out: OutputArgs,
+    },
+    #[command(
+        about = "Store a bee.result/v1 for a run and show its verdict: `result ingest` reads a file or fetches from bee, `result show` prints what is stored."
+    )]
+    Result {
+        #[command(subcommand)]
+        action: ResultAction,
         #[command(flatten)]
         out: OutputArgs,
     },
@@ -267,6 +281,37 @@ pub struct OutputArgs {
 #[derive(Subcommand)]
 pub enum RunsAction {
     #[command(about = "Print one run in full, including its whole task.")]
+    Show { run_id: String },
+    #[command(
+        about = "List open runs silent for 24 hours with a verdict each; --apply closes the ones whose agent is gone as lost."
+    )]
+    Reconcile {
+        #[arg(
+            long,
+            help = "Close the runs judged lost; without it nothing is written"
+        )]
+        apply: bool,
+        #[arg(long, help = "Only this project's runs")]
+        project: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ResultAction {
+    #[command(about = "Parse, evaluate and store one bee result for a run; record-only.")]
+    Ingest {
+        #[arg(long, help = "Run id or request id")]
+        run: String,
+        #[arg(
+            long,
+            conflicts_with = "fetch",
+            help = "Read the result JSON from this file"
+        )]
+        file: Option<PathBuf>,
+        #[arg(long, help = "Ask the project's bee for the result by request id")]
+        fetch: bool,
+    },
+    #[command(about = "Print a run's stored verification, reasons and result.")]
     Show { run_id: String },
 }
 
@@ -867,6 +912,7 @@ fn cmd_status(json: bool) -> Result<()> {
     let projects = engine.list_projects()?;
     let upkeep = crate::upkeep::status(&engine)?;
     let reply_routes = crate::reply::status(&engine)?;
+    let stale_runs = crate::reconcile::stale_count(&engine, time::OffsetDateTime::now_utc())?;
     if json {
         println!(
             "{}",
@@ -877,6 +923,7 @@ fn cmd_status(json: bool) -> Result<()> {
                 "project_count": projects.len(),
                 "upkeep": upkeep,
                 "reply_routes": reply_routes,
+                "stale_runs": stale_runs,
             })
         );
     } else {
@@ -889,6 +936,7 @@ fn cmd_status(json: bool) -> Result<()> {
             println!("{line}");
         }
         println!("{}", crate::reply::format_status_line(&reply_routes));
+        println!("{}", crate::reconcile::stale_line(stale_runs));
     }
     Ok(())
 }
