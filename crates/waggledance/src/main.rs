@@ -1178,13 +1178,13 @@ mod terminal_background_tests {
 
         // 2. Blocked run still owns the pane (suppressed in favour of run-aware alert)
         engine
-            .update_run_status("run-own-1", "blocked", &now, None, None)
+            .update_run_status("run-own-1", "blocked", &now, None, None, "test", None)
             .unwrap();
         assert!(is_pane_owned_by_run(&engine, "w2:p4"));
 
         // 3. Done run has reached terminal state -> no longer owns the pane
         engine
-            .update_run_status("run-own-1", "done", &now, None, None)
+            .update_run_status("run-own-1", "done", &now, None, None, "test", None)
             .unwrap();
         assert!(!is_pane_owned_by_run(&engine, "w2:p4"));
     }

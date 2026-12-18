@@ -47,6 +47,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use waggledance_core::domain::Run;
 use waggledance_core::engine::now_rfc3339;
+use waggledance_core::repository::StatusWrite;
 use waggledance_core::Engine;
 
 use crate::herdr::{AgentStatus, Herdr, ReadSource, Snapshot};
@@ -219,15 +220,24 @@ impl Reaper {
             // D2: row-only. No `read_pane` (there is no pane to read), no
             // transcript, and never through `finish` — which would try to
             // close a pane that no longer exists.
-            if let Err(e) = self.engine.update_run_status(
+            match self.engine.update_run_status(
                 &run.id,
                 RunStatus::Lost.as_str(),
                 &now_rfc3339(),
                 None,
                 None,
+                "reaper",
+                Some("pane gone"),
             ) {
-                tracing::warn!("reaper could not cap run {} as lost: {e}", run.id);
-                return Verdict::LeftAlone;
+                Ok(StatusWrite::Applied) => {}
+                Ok(refused) => {
+                    tracing::warn!("reaper could not cap run {} as lost: {refused:?}", run.id);
+                    return Verdict::LeftAlone;
+                }
+                Err(e) => {
+                    tracing::warn!("reaper could not cap run {} as lost: {e}", run.id);
+                    return Verdict::LeftAlone;
+                }
             }
             tracing::info!(
                 run = %run.id,

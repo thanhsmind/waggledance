@@ -28,6 +28,7 @@ use waggledance_core::domain::Run;
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
 use waggledance_core::paths_boundary::Boundary;
+use waggledance_core::repository::StatusWrite;
 use waggledance_core::Engine;
 
 use crate::herdr::wire::Agent;
@@ -925,7 +926,22 @@ async fn finish(
     } else {
         false
     };
-    engine.update_run_status(&run.id, status.as_str(), &now_rfc3339(), None, None)?;
+    let written = engine.update_run_status(
+        &run.id,
+        status.as_str(),
+        &now_rfc3339(),
+        None,
+        None,
+        "await",
+        None,
+    )?;
+    if written != StatusWrite::Applied {
+        tracing::warn!(
+            "await could not mark run {} {}: {written:?}",
+            run.id,
+            status.as_str()
+        );
+    }
     if let Some(store) = notify_store {
         if notify::is_run_notifiable(status) {
             enqueue_run_notice(store, run, status.as_str());
