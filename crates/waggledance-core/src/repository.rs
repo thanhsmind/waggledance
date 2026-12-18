@@ -52,6 +52,7 @@ pub struct ReportRun {
     pub provider: Option<String>,
     pub fallback_reason: Option<String>,
     pub cost: Option<f64>,
+    pub sent: bool,
     pub transitions: Vec<(String, String)>,
 }
 
@@ -1398,11 +1399,62 @@ impl SqliteStore {
         Ok(changed == 1)
     }
 
+    pub fn record_run_cost(
+        &self,
+        run_id: &str,
+        key: &str,
+        from_ms: i64,
+        to_ms: i64,
+        total: Option<f64>,
+    ) -> Result<Option<f64>> {
+        let c = self.conn.lock().unwrap();
+        let prefix = format!("{key}@");
+        let mut stmt = c.prepare(
+            "SELECT cost_source FROM runs
+             WHERE id != ?1 AND cost_source IS NOT NULL AND substr(cost_source, 1, ?2) = ?3",
+        )?;
+        let taken: Vec<String> = stmt
+            .query_map(
+                params![run_id, prefix.chars().count() as i64, prefix],
+                |r| r.get(0),
+            )?
+            .collect::<std::result::Result<_, _>>()?;
+        let overlaps = taken.iter().any(|source| {
+            source
+                .strip_prefix(&prefix)
+                .and_then(|w| w.split_once(".."))
+                .and_then(|(a, b)| Some((a.parse::<i64>().ok()?, b.parse::<i64>().ok()?)))
+                .is_none_or(|(a, b)| from_ms <= b && a <= to_ms)
+        });
+        let counted = total.filter(|_| !overlaps);
+        let source = counted.map(|_| format!("{prefix}{from_ms}..{to_ms}"));
+        c.execute(
+            "UPDATE runs SET cost_usd = ?2, cost_source = ?3 WHERE id = ?1",
+            params![run_id, counted, source],
+        )?;
+        Ok(counted)
+    }
+
+    pub fn sent_run_costs(&self, since: &str) -> Result<Vec<Option<f64>>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT cost_usd FROM runs
+             WHERE (created_at >= ?1 OR updated_at >= ?1)
+               AND pane_id LIKE 'paseo:%' AND pane_id != 'paseo:pending'
+               AND status NOT IN ('queued','working','blocked')",
+        )?;
+        let costs = stmt
+            .query_map(params![since], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(costs)
+    }
+
     pub fn report_rows(&self, since: &str) -> Result<Vec<ReportRun>> {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(
             "SELECT r.id, r.project_id, r.status, r.updated_at, r.last_signal_at, r.attempts,
                     r.follow_up_of, r.provider, r.fallback_reason,
+                    r.cost_usd, (r.pane_id LIKE 'paseo:%' AND r.pane_id != 'paseo:pending'),
                     (SELECT verification FROM run_results WHERE run_id=r.id AND stale=0 ORDER BY id DESC LIMIT 1)
              FROM runs r
              WHERE r.created_at >= ?1 OR r.updated_at >= ?1
@@ -1421,8 +1473,9 @@ impl SqliteStore {
                     follow_up_of: r.get(6)?,
                     provider: r.get(7)?,
                     fallback_reason: r.get(8)?,
-                    verification: r.get(9)?,
-                    cost: None,
+                    cost: r.get(9)?,
+                    sent: r.get(10)?,
+                    verification: r.get(11)?,
                     transitions: Vec::new(),
                 })
             })?
@@ -2201,10 +2254,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (27, migration_27_nightly_reviews),
     (28, migration_28_run_routing),
     (29, migration_29_verdicts),
+    (30, migration_30_run_cost),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -2346,6 +2400,22 @@ fn migration_29_verdicts(conn: &Connection) -> Result<()> {
     }
     if table("runs")? && !has_column(conn, "runs", "request")? {
         conn.execute("ALTER TABLE runs ADD COLUMN request TEXT", [])?;
+    }
+    Ok(())
+}
+
+fn migration_30_run_cost(conn: &Connection) -> Result<()> {
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs {
+        for (column, ddl) in [("cost_usd", "REAL"), ("cost_source", "TEXT")] {
+            if !has_column(conn, "runs", column)? {
+                conn.execute(&format!("ALTER TABLE runs ADD COLUMN {column} {ddl}"), [])?;
+            }
+        }
     }
     Ok(())
 }
@@ -2869,6 +2939,71 @@ mod tests {
             created_at: "2026-08-16T00:00:00Z".into(),
             updated_at: "2026-08-16T00:00:00Z".into(),
         }
+    }
+
+    fn cost_of(s: &SqliteStore, id: &str) -> Option<f64> {
+        s.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT cost_usd FROM runs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_run_cost_overlapping_a_recorded_window_on_the_same_session_is_never_counted_twice() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        for id in ["r1", "r2", "r3", "r4"] {
+            s.insert_run(
+                &Run {
+                    id: id.into(),
+                    ..sample_run()
+                },
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            s.record_run_cost("r1", "pi:a", 100, 200, Some(1.0))
+                .unwrap(),
+            Some(1.0)
+        );
+        assert_eq!(
+            s.record_run_cost("r2", "pi:a", 150, 250, Some(2.0))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            s.record_run_cost("r3", "pi:b", 150, 250, Some(3.0))
+                .unwrap(),
+            Some(3.0)
+        );
+        assert_eq!(
+            s.record_run_cost("r4", "pi:a", 201, 300, Some(4.0))
+                .unwrap(),
+            Some(4.0)
+        );
+        assert_eq!(
+            s.record_run_cost("r1", "pi:a", 100, 200, Some(1.0))
+                .unwrap(),
+            Some(1.0)
+        );
+        let costs: Vec<Option<f64>> = ["r1", "r2", "r3", "r4"]
+            .iter()
+            .map(|id| cost_of(&s, id))
+            .collect();
+        assert_eq!(costs, [Some(1.0), None, Some(3.0), Some(4.0)]);
+    }
+
+    #[test]
+    fn the_run_cost_migration_adds_both_columns_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE runs (id TEXT PRIMARY KEY);")
+            .unwrap();
+        migration_30_run_cost(&conn).unwrap();
+        migration_30_run_cost(&conn).unwrap();
+        assert!(has_column(&conn, "runs", "cost_usd").unwrap());
+        assert!(has_column(&conn, "runs", "cost_source").unwrap());
     }
 
     fn row_count(s: &SqliteStore, sql: &str) -> i64 {

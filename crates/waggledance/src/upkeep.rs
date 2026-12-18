@@ -1053,7 +1053,10 @@ fn limits_view(engine: &Engine) -> Result<LimitsView> {
             .unwrap_or(Spend::Unknown),
         None => Spend::Unknown,
     };
-    let warning = (limits.daily_budget_usd.is_some() && spend == Spend::Unknown).then(|| {
+    let unenforced = limits
+        .daily_budget_usd
+        .is_some_and(|budget| !spend.enforced(budget));
+    let warning = unenforced.then(|| {
         "daily_budget_usd is set but run cost is unknown: budget not enforced".to_string()
     });
     Ok(LimitsView {
@@ -1066,7 +1069,7 @@ fn limits_view(engine: &Engine) -> Result<LimitsView> {
         daily_budget_usd: limits.daily_budget_usd,
         spent_today_usd: match spend {
             Spend::Known(v) => Some(v),
-            Spend::Unknown => None,
+            Spend::AtLeast(_) | Spend::Unknown => None,
         },
         warning,
     })

@@ -589,6 +589,63 @@ pub fn parse_paseo(text: &str) -> Option<PaseoAgent> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowCost {
+    pub key: String,
+    pub total: Option<f64>,
+}
+
+fn paseo_agent(homes: &AgentHomes, agent_id: &str) -> Result<PaseoAgent, String> {
+    if agent_id.is_empty() || agent_id.contains(['/', '\\']) || agent_id == ".." {
+        return Err(format!("{agent_id:?} is not a Paseo agent id"));
+    }
+    let file = format!("{agent_id}.json");
+    let path = subdirs(&homes.paseo.join("agents"))
+        .into_iter()
+        .map(|dir| dir.join(&file))
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("no Paseo agent record for {agent_id}"))?;
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_paseo(&text)
+        .filter(|a| a.id == agent_id)
+        .ok_or_else(|| format!("{} is not a readable Paseo agent record", path.display()))
+}
+
+pub fn paseo_window_cost(
+    homes: &AgentHomes,
+    agent_id: &str,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<Option<WindowCost>, String> {
+    let agent = paseo_agent(homes, agent_id)?;
+    if !matches!(agent.provider.as_str(), "pi" | "opencode") {
+        return Ok(None);
+    }
+    let key = agent.run_key();
+    let absent = homes.paseo.join("no-such-home");
+    let narrow = AgentHomes {
+        claude: absent.clone(),
+        pi: homes.pi.clone(),
+        codex: absent.clone(),
+        paseo: absent.clone(),
+        opencode: if agent.provider == "opencode" {
+            homes.opencode.clone()
+        } else {
+            absent
+        },
+    };
+    let runs = AgentLogCache::new().runs(&narrow, from_ms);
+    let events: Vec<&UsageEvent> = runs
+        .iter()
+        .filter(|r| r.key == key)
+        .flat_map(|r| &r.events)
+        .filter(|e| (from_ms..=to_ms).contains(&e.ts_ms))
+        .collect();
+    let total = (!events.is_empty() && events.iter().all(|e| e.cost.is_some()))
+        .then(|| events.iter().filter_map(|e| e.cost).map(|c| c.total).sum());
+    Ok(Some(WindowCost { key, total }))
+}
+
 pub fn apply_paseo(runs: &mut [Arc<AgentRun>], agents: &[PaseoAgent]) {
     let by_id: HashMap<&str, &PaseoAgent> = agents.iter().map(|a| (a.id.as_str(), a)).collect();
     let index: HashMap<String, usize> = runs
@@ -951,6 +1008,76 @@ mod tests {
 {"type":"turn_context","timestamp":"2026-10-23T01:00:05Z","payload":{"model":"gpt-other"}}
 {"type":"event_msg","timestamp":"2026-10-23T01:00:06Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":100,"cache_write_input_tokens":5,"output_tokens":10}}}}
 "#;
+
+    fn homes_with_pi(dir: &Path, provider: &str, pi_text: &str) -> AgentHomes {
+        let homes = AgentHomes {
+            claude: dir.join("claude"),
+            pi: dir.join("pi"),
+            codex: dir.join("codex"),
+            paseo: dir.join("paseo"),
+            opencode: dir.join("opencode"),
+        };
+        let agents = homes.paseo.join("agents").join("proj");
+        fs::create_dir_all(&agents).unwrap();
+        let record = format!(
+            r#"{{"id":"ag-1","provider":"{provider}","persistence":{{"provider":"{provider}","sessionId":"p1"}}}}"#
+        );
+        fs::write(agents.join("ag-1.json"), record).unwrap();
+        let sessions = homes.pi.join("agent").join("sessions").join("proj");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(sessions.join("p1.jsonl"), pi_text).unwrap();
+        homes
+    }
+
+    fn pi_priced(extra: &str) -> String {
+        format!(
+            r#"{{"type":"session","version":3,"id":"p1","timestamp":"2026-10-23T02:58:34.663Z","cwd":"/work/proj"}}
+{{"type":"message","timestamp":"2026-10-23T03:00:00Z","message":{{"role":"assistant","usage":{{"input":1,"output":1,"cost":{{"total":0.25}}}}}}}}
+{{"type":"message","timestamp":"2026-10-23T03:01:00Z","message":{{"role":"assistant","usage":{{"input":1,"output":1,"cost":{{"total":0.5}}}}}}}}
+{{"type":"message","timestamp":"2026-10-23T03:02:00Z","message":{{"role":"assistant","usage":{{"input":1,"output":1,"cost":{{"total":8.0}}}}}}}}
+{extra}"#
+        )
+    }
+
+    #[test]
+    fn window_cost_sums_only_priced_events_inside_the_window_by_exact_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = homes_with_pi(dir.path(), "pi", &pi_priced(""));
+        let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
+        let got = paseo_window_cost(&homes, "ag-1", from, to)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.key, "pi:p1");
+        assert_eq!(got.total, Some(0.75));
+        let empty = paseo_window_cost(
+            &homes,
+            "ag-1",
+            ms("2026-10-23T04:00:00Z"),
+            ms("2026-10-23T05:00:00Z"),
+        );
+        assert_eq!(empty.unwrap().unwrap().total, None);
+        let unpriced = r#"{"type":"message","timestamp":"2026-10-23T03:01:10Z","message":{"role":"assistant","usage":{"input":1,"output":1}}}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let homes = homes_with_pi(dir.path(), "pi", &pi_priced(unpriced));
+        assert_eq!(
+            paseo_window_cost(&homes, "ag-1", from, to)
+                .unwrap()
+                .unwrap()
+                .total,
+            None
+        );
+    }
+
+    #[test]
+    fn window_cost_reads_nothing_for_other_runners_or_a_missing_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = homes_with_pi(dir.path(), "claude", &pi_priced(""));
+        let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
+        assert_eq!(paseo_window_cost(&homes, "ag-1", from, to), Ok(None));
+        assert!(paseo_window_cost(&homes, "ag-9", from, to).is_err());
+        assert!(paseo_window_cost(&homes, "../ag-1", from, to).is_err());
+        assert!(paseo_window_cost(&homes, "pending", from, to).is_err());
+    }
 
     fn ms(s: &str) -> i64 {
         (OffsetDateTime::parse(s, &Rfc3339)

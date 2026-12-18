@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use waggledance_core::agent_usage::{self, AgentHomes};
 use waggledance_core::config::{ActiveLoad, Cap, LimitsConfig, RoutingConfig, Spend};
 use waggledance_core::domain::{
     dependency_gate, reply_event_id, DependencyGate, ReplyEvent, ReplyKind, Run,
@@ -45,6 +46,7 @@ pub struct Delivery {
     mode_settle: Duration,
     mode_poll: Duration,
     bounds: Bounds,
+    homes: AgentHomes,
 }
 
 #[derive(Default)]
@@ -58,6 +60,7 @@ struct State {
     quiet_until: HashMap<String, Instant>,
     held: HashMap<String, Cap>,
     budget_warned: bool,
+    sent_ms: HashMap<String, i64>,
 }
 
 struct Notice {
@@ -198,6 +201,12 @@ pub(crate) fn day_start_rfc3339() -> String {
         .unwrap_or_default()
 }
 
+fn rfc3339_ms(at: &str) -> Option<i64> {
+    let at =
+        time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()?;
+    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
+}
+
 fn minutes_between(from: &str, to: &str) -> i64 {
     let parse = |t: &str| {
         time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).ok()
@@ -248,7 +257,14 @@ impl Delivery {
             mode_settle: Duration::from_secs(10),
             mode_poll: Duration::from_secs(1),
             bounds: Bounds::host(),
+            homes: AgentHomes::default(),
         }
+    }
+
+    #[cfg(test)]
+    fn with_homes(mut self, homes: AgentHomes) -> Self {
+        self.homes = homes;
+        self
     }
 
     pub async fn run(self) {
@@ -672,7 +688,9 @@ impl Delivery {
         let spend = if limits.daily_budget_usd.is_some() {
             let since = day_start_rfc3339();
             let spend = self.engine.spend_since(&since).unwrap_or(Spend::Unknown);
-            if spend == Spend::Unknown
+            if limits
+                .daily_budget_usd
+                .is_some_and(|budget| !spend.enforced(budget))
                 && !std::mem::replace(&mut self.state.lock().unwrap().budget_warned, true)
             {
                 tracing::warn!("daily_budget_usd is set but run cost is unknown: not enforced");
@@ -1582,11 +1600,35 @@ impl Delivery {
             "delivery",
             reason,
         ) {
-            Ok(StatusWrite::Applied) => {}
+            Ok(StatusWrite::Applied) => self.record_cost(run, status, leader, &now),
             Ok(refused) => {
                 tracing::warn!("delivery could not end run {}: {refused:?}", run.id);
             }
             Err(e) => tracing::warn!("delivery could not end run {}: {e}", run.id),
+        }
+    }
+
+    fn record_cost(&self, run: &Run, status: &str, leader: Option<&str>, ended_at: &str) {
+        if FAMILY_OPEN.contains(&status) {
+            return;
+        }
+        let from = self.state.lock().unwrap().sent_ms.remove(&run.id);
+        let (Some(agent), Some(from), Some(to)) = (leader, from, rfc3339_ms(ended_at)) else {
+            return;
+        };
+        let window = match agent_usage::paseo_window_cost(&self.homes, agent, from, to) {
+            Ok(Some(window)) => window,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!("delivery could not read run {}'s runner cost: {e}", run.id);
+                return;
+            }
+        };
+        if let Err(e) = self
+            .engine
+            .record_run_cost(&run.id, &window.key, from, to, window.total)
+        {
+            tracing::warn!("delivery could not record run {}'s cost: {e}", run.id);
         }
     }
 
@@ -1676,6 +1718,13 @@ impl Delivery {
     }
 
     fn sent(&self, run: &Run, agent: &str, wd: bool, at: &str) {
+        if let Some(ms) = rfc3339_ms(at) {
+            self.state
+                .lock()
+                .unwrap()
+                .sent_ms
+                .insert(run.id.clone(), ms);
+        }
         self.set_pane(&run.id, Some(agent));
         self.touch_signal(&run.id);
         let Some(corr) = wd.then(|| paseo::wd_corr(&run.task)).flatten() else {
@@ -1706,6 +1755,17 @@ mod tests {
         engine: Arc<Engine>,
         delivery: Delivery,
         _dir: tempfile::TempDir,
+    }
+
+    fn homes_in(root: &std::path::Path) -> AgentHomes {
+        let home = root.join("agent-homes");
+        AgentHomes {
+            claude: home.join("claude"),
+            pi: home.join("pi"),
+            codex: home.join("codex"),
+            paseo: home.join("paseo"),
+            opencode: home.join("opencode"),
+        }
     }
 
     fn rig() -> Rig {
@@ -1741,7 +1801,8 @@ mod tests {
             engine.clone(),
             dir.path().join("data"),
             Arc::default(),
-        );
+        )
+        .with_homes(homes_in(dir.path()));
         delivery.backoff = [Duration::ZERO; 4];
         delivery.permission_poll = Duration::from_millis(1);
         delivery.mode_settle = Duration::from_millis(10);
@@ -5949,6 +6010,207 @@ mod tests {
         assert!(t.warning().unwrap().contains("unknown"));
     }
 
+    fn now_ms() -> i64 {
+        (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+    }
+
+    fn rfc3339_ms(ms: i64) -> String {
+        time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    }
+
+    fn write_agent(r: &Rig, agent: &str, provider: &str, session: &str) {
+        let dir = r.delivery.homes.paseo.join("agents").join("proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = serde_json::json!({
+            "id": agent,
+            "provider": provider,
+            "persistence": { "provider": provider, "sessionId": session }
+        });
+        std::fs::write(dir.join(format!("{agent}.json")), record.to_string()).unwrap();
+    }
+
+    fn write_pi(r: &Rig, session: &str, events: &[(i64, Option<f64>)]) {
+        let dir = r
+            .delivery
+            .homes
+            .pi
+            .join("agent")
+            .join("sessions")
+            .join("proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut text = format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "session", "version": 3, "id": session,
+                "timestamp": rfc3339_ms(0), "cwd": "/work/proj"
+            })
+        );
+        for (at, cost) in events {
+            let mut usage = serde_json::json!({
+                "input": 10, "output": 5, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 15
+            });
+            if let Some(total) = cost {
+                usage["cost"] = serde_json::json!({ "total": total });
+            }
+            let line = serde_json::json!({
+                "type": "message", "id": format!("e{at}"), "timestamp": rfc3339_ms(*at),
+                "message": { "role": "assistant", "provider": "hive", "model": "m", "usage": usage }
+            });
+            text.push_str(&format!("{line}\n"));
+        }
+        std::fs::write(dir.join(format!("{session}.jsonl")), text).unwrap();
+    }
+
+    async fn tick_while_the_runner_writes(r: &Rig, session: &str, inside: &[Option<f64>]) {
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(400);
+        let hour = 3_600_000;
+        let writer = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let at = now_ms();
+            let mut events = vec![(at - hour, Some(5.0)), (at + hour, Some(7.0))];
+            events.extend(inside.iter().enumerate().map(|(n, c)| (at + n as i64, *c)));
+            write_pi(r, session, &events);
+        };
+        tokio::join!(r.tick(), writer);
+    }
+
+    fn stored_cost(r: &Rig, id: &str) -> Option<f64> {
+        let rows = r.engine.store.report_rows("2000-01-01T00:00:00Z").unwrap();
+        rows.iter().find(|row| row.id == id).unwrap().cost
+    }
+
+    #[tokio::test]
+    async fn a_pi_run_costs_the_sum_of_its_own_events_inside_its_window() {
+        let r = settled_rig(Config::default());
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), Some(0.6)]).await;
+        assert_eq!(r.status("run-a"), "done");
+        let cost = stored_cost(&r, "run-a").expect("a known cost");
+        assert!((cost - 1.0).abs() < 1e-9, "{cost}");
+    }
+
+    #[tokio::test]
+    async fn an_event_without_a_cost_in_the_window_makes_the_run_cost_unknown() {
+        let r = settled_rig(Config::default());
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), None]).await;
+        assert_eq!(r.status("run-a"), "done");
+        assert_eq!(stored_cost(&r, "run-a"), None);
+    }
+
+    #[tokio::test]
+    async fn a_claude_leader_has_no_run_cost_even_beside_a_pi_session_with_costs() {
+        let r = settled_rig(Config::default());
+        write_agent(&r, "agent-1", "claude", "sess-1");
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), Some(0.6)]).await;
+        assert_eq!(r.status("run-a"), "done");
+        assert_eq!(stored_cost(&r, "run-a"), None);
+    }
+
+    #[tokio::test]
+    async fn two_runs_on_one_session_with_overlapping_windows_count_the_events_once() {
+        let r = settled_rig(Config::default());
+        for agent in ["agent-1", "agent-2"] {
+            write_agent(&r, agent, "pi", "sess-1");
+        }
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        r.queue("proj-2", "run-b", "task b", Some("lead"));
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), Some(0.6)]).await;
+        let costs = [stored_cost(&r, "run-a"), stored_cost(&r, "run-b")];
+        let known: Vec<f64> = costs.iter().flatten().copied().collect();
+        assert_eq!(known.len(), 1, "{costs:?}");
+        assert!((known[0] - 1.0).abs() < 1e-9, "{costs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_cost_in_a_result_payload_or_a_mail_body_never_becomes_a_run_cost() {
+        let r = settled_rig(Config::default());
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        r.engine
+            .insert_run_result(&waggledance_core::domain::RunResultRow {
+                run_id: Some("run-a".into()),
+                request_id: Some("req-a".into()),
+                project_id: "proj-1".into(),
+                schema: Some("bee-verdict/1".into()),
+                digest: "d-a".into(),
+                raw: serde_json::json!({ "cost_usd": 3.2, "usage": { "cost": { "total": 3.2 } } })
+                    .to_string(),
+                verification: "verified".into(),
+                reasons: "[]".into(),
+                bee_claim: None,
+                received_at: now_rfc3339(),
+                late: false,
+            })
+            .unwrap();
+        r.engine
+            .insert_inbox_message(
+                "lead",
+                "run-a",
+                "proj-1",
+                "result",
+                "cost_usd: 3.2 total cost 3.2 USD",
+                &now_rfc3339(),
+            )
+            .unwrap();
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(50);
+        r.tick().await;
+        assert_eq!(r.status("run-a"), "done");
+        assert_eq!(stored_cost(&r, "run-a"), None);
+        assert_eq!(
+            r.engine.spend_since(&day_start_rfc3339()).unwrap(),
+            Spend::Unknown
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spend_at_the_budget_from_stored_run_cost_holds_upkeep_and_never_owner_work() {
+        let r = settled_rig(limited(budget(1.0)));
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        queue_upkeep(&r, "proj-1", "run-up-1", "upkeep-proj-1-k1-1");
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), Some(0.6)]).await;
+        assert_eq!(r.status("run-up-1"), "done");
+        let spend = r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert!(
+            matches!(spend, Spend::Known(v) if (v - 1.0).abs() < 1e-9),
+            "{spend:?}"
+        );
+        queue_upkeep(&r, "proj-1", "run-up-2", "upkeep-proj-1-k2-1");
+        r.queue("proj-1", "run-owner", "owner task", Some("lead"));
+        r.fake.state.lock().unwrap().run_after = Duration::ZERO;
+        r.tick().await;
+        assert_eq!(r.status("run-up-2"), "queued");
+        assert_ne!(r.status("run-owner"), "queued");
+        assert!(held_header(&r, "run-up-2").contains("daily_budget_usd = 1 reached"));
+    }
+
+    #[tokio::test]
+    async fn a_partly_unknown_spend_below_the_budget_sends_upkeep_and_warns() {
+        let r = settled_rig(limited(budget(5.0)));
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        queue_upkeep(&r, "proj-1", "run-up-1", "upkeep-proj-1-k1-1");
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(1.0)]).await;
+        queue_upkeep(&r, "proj-1", "run-up-2", "upkeep-proj-1-k2-1");
+        r.fake.state.lock().unwrap().run_after = Duration::ZERO;
+        r.tick().await;
+        assert_eq!(r.status("run-up-2"), "done");
+        let spend = r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert!(
+            matches!(spend, Spend::AtLeast(v) if (v - 1.0).abs() < 1e-9),
+            "{spend:?}"
+        );
+        queue_upkeep(&r, "proj-1", "run-up-3", "upkeep-proj-1-k3-1");
+        r.tick().await;
+        assert_eq!(r.status("run-up-3"), "done");
+        assert!(r.delivery.state.lock().unwrap().budget_warned);
+    }
+
     const CORR_P: &str = "corr-P";
     const P_TASK: &str = "build the parent goal";
     const F_TEXT: &str = "follow up on the parent goal";
@@ -5975,7 +6237,8 @@ mod tests {
             engine.clone(),
             r._dir.path().join("data"),
             Arc::default(),
-        );
+        )
+        .with_homes(homes_in(r._dir.path()));
         delivery.backoff = [Duration::ZERO; 4];
         delivery.permission_poll = Duration::from_millis(1);
         delivery.mode_settle = Duration::from_millis(10);

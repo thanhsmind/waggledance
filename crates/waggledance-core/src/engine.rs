@@ -811,17 +811,28 @@ impl Engine {
     }
 
     pub fn spend_since(&self, since: &str) -> Result<crate::config::Spend> {
-        let costs: Vec<f64> = self
-            .store
-            .report_rows(since)?
-            .iter()
-            .filter_map(|r| r.cost)
-            .collect();
-        Ok(if costs.is_empty() {
-            crate::config::Spend::Unknown
+        use crate::config::Spend;
+        let costs = self.store.sent_run_costs(since)?;
+        let known: Vec<f64> = costs.iter().flatten().copied().collect();
+        Ok(if known.is_empty() {
+            Spend::Unknown
+        } else if known.len() == costs.len() {
+            Spend::Known(known.iter().sum())
         } else {
-            crate::config::Spend::Known(costs.iter().sum())
+            Spend::AtLeast(known.iter().sum())
         })
+    }
+
+    pub fn record_run_cost(
+        &self,
+        run_id: &str,
+        key: &str,
+        from_ms: i64,
+        to_ms: i64,
+        total: Option<f64>,
+    ) -> Result<Option<f64>> {
+        self.store
+            .record_run_cost(run_id, key, from_ms, to_ms, total)
     }
 
     pub fn list_inflight_paseo_runs(&self) -> Result<Vec<Run>> {
