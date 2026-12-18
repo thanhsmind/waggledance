@@ -30,7 +30,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace
 
   test-windows:
     runs-on: windows-latest

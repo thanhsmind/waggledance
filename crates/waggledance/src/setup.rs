@@ -740,7 +740,11 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         assert_eq!(agent_workspace(&home, ""), home.join("workspace-main"));
         assert_eq!(agent_workspace(&home, "wd"), home.join("workspace-wd"));
-        let main_ws = tmp.path().join("srv").join("main");
+        let main_ws = if cfg!(windows) {
+            tmp.path().join("srv").join("main")
+        } else {
+            PathBuf::from("/srv/main")
+        };
         let config = serde_json::json!({"agents":{"list":[
             {"id":"main","workspace":main_ws.to_string_lossy()},
             {"id":"wd","workspace":"boxes/wd"},
