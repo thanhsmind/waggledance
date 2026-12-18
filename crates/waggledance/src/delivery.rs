@@ -2855,6 +2855,319 @@ mod tests {
         assert_eq!(reason, None);
     }
 
+    struct Offered {
+        inner: Arc<FakePaseo>,
+        list: Vec<String>,
+        spawn_down: std::collections::HashSet<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl Paseo for Offered {
+        async fn run_leaders(&self, project_id: &str, run_id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.run_leaders(project_id, run_id).await
+        }
+        async fn all_leaders(&self) -> paseo::Result<Vec<String>> {
+            self.inner.all_leaders().await
+        }
+        async fn inspect(&self, id: &str) -> paseo::Result<paseo::AgentState> {
+            self.inner.inspect(id).await
+        }
+        async fn children(&self, id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.children(id).await
+        }
+        async fn workspaces(&self) -> paseo::Result<Vec<paseo::Workspace>> {
+            self.inner.workspaces().await
+        }
+        async fn providers(&self) -> paseo::Result<Vec<String>> {
+            self.inner.providers().await?;
+            Ok(self.list.clone())
+        }
+        fn stored_workspaces(&self) -> Vec<paseo::StoredWorkspace> {
+            self.inner.stored_workspaces()
+        }
+        async fn create_workspace(&self, path: &std::path::Path) -> paseo::Result<String> {
+            self.inner.create_workspace(path).await
+        }
+        async fn run_and_wait(
+            &self,
+            spec: &paseo::RunSpec,
+            timeout: Duration,
+        ) -> paseo::Result<(String, TurnEnd)> {
+            if self.spawn_down.contains(&spec.provider) {
+                self.inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .calls
+                    .push(Call::Run(spec.clone()));
+                return Err(PaseoError::Spawn {
+                    binary: "fake".into(),
+                    message: format!("{} binary missing", spec.provider),
+                });
+            }
+            self.inner.run_and_wait(spec, timeout).await
+        }
+        async fn send_and_wait(
+            &self,
+            id: &str,
+            text: &str,
+            timeout: Duration,
+        ) -> paseo::Result<TurnEnd> {
+            self.inner.send_and_wait(id, text, timeout).await
+        }
+        async fn send(&self, id: &str, text: &str) -> paseo::Result<()> {
+            self.inner.send(id, text).await
+        }
+        async fn wait(&self, id: &str, timeout: Duration) -> paseo::Result<TurnEnd> {
+            self.inner.wait(id, timeout).await
+        }
+        async fn logs_since(&self, id: &str, since: &str) -> paseo::Result<String> {
+            self.inner.logs_since(id, since).await
+        }
+        async fn archive(&self, id: &str) -> paseo::Result<()> {
+            self.inner.archive(id).await
+        }
+        async fn permit(&self, id: &str, req_id: &str, allow: bool) -> paseo::Result<()> {
+            self.inner.permit(id, req_id, allow).await
+        }
+        async fn permits(&self) -> paseo::Result<Vec<paseo::Permit>> {
+            self.inner.permits().await
+        }
+        async fn runtime_mode(&self, id: &str) -> paseo::Result<Option<String>> {
+            self.inner.runtime_mode(id).await
+        }
+        async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
+            self.inner.set_mode(id, mode).await
+        }
+    }
+
+    const OUTSIDER: &str = "outsider";
+
+    fn bench_entry(
+        name: &str,
+        score: f64,
+        order: Option<u32>,
+        enabled: bool,
+    ) -> waggledance_core::config::RouteProvider {
+        waggledance_core::config::RouteProvider {
+            provider: name.into(),
+            order,
+            score,
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    fn benchmark_policy() -> Vec<waggledance_core::config::RouteProvider> {
+        vec![
+            bench_entry("p90", 0.9, None, true),
+            bench_entry("p70", 0.7, None, true),
+            bench_entry("p50", 0.5, None, true),
+            bench_entry("p20", 0.2, None, true),
+        ]
+    }
+
+    fn expected_order(policy: &[waggledance_core::config::RouteProvider]) -> Vec<String> {
+        let mut rows: Vec<(u64, f64, f64, usize, String)> = Vec::new();
+        for (position, p) in policy.iter().enumerate() {
+            if p.enabled {
+                let rank = match p.order {
+                    Some(order) => u64::from(order),
+                    None => position as u64,
+                };
+                rows.push((
+                    rank,
+                    p.score,
+                    p.cost_per_run_usd,
+                    position,
+                    p.provider.clone(),
+                ));
+            }
+        }
+        rows.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(b.1.partial_cmp(&a.1).unwrap())
+                .then(a.2.partial_cmp(&b.2).unwrap())
+                .then(a.3.cmp(&b.3))
+        });
+        rows.into_iter().map(|row| row.4).collect()
+    }
+
+    fn sandbox(
+        home: &tempfile::TempDir,
+        policy: Vec<waggledance_core::config::RouteProvider>,
+        spawn_down: &[&str],
+        turn_down: &[&str],
+    ) -> Rig {
+        let mut config = Config::default();
+        config.routing.providers = policy.clone();
+        let mut r = rig_on(SqliteStore::open(&db_of(home)).unwrap(), config);
+        root_workspace(&r);
+        let mut list: Vec<String> = policy.iter().map(|p| p.provider.clone()).collect();
+        list.push(OUTSIDER.into());
+        r.delivery.paseo = Arc::new(Offered {
+            inner: r.fake.clone(),
+            list,
+            spawn_down: spawn_down.iter().map(|s| s.to_string()).collect(),
+        });
+        {
+            let mut state = r.fake.state.lock().unwrap();
+            for provider in turn_down {
+                state.failing_providers.insert((*provider).into());
+            }
+        }
+        r.queue_at("proj-1", "run-1", "one", None, &now_rfc3339());
+        r
+    }
+
+    async fn picked_by_benchmark(
+        policy: Vec<waggledance_core::config::RouteProvider>,
+        expected: &[&str],
+    ) {
+        let derived = expected_order(&policy);
+        assert_eq!(derived, expected, "policy table derivation");
+        let (last, failing) = derived.split_last().unwrap();
+        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+        let home = tempfile::tempdir().unwrap();
+        let r = sandbox(&home, policy, &[], &failing);
+        r.tick().await;
+        assert_eq!(run_providers(&r), derived);
+        assert_eq!(r.status("run-1"), "done");
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some(last.as_str()));
+        let reason = reason.unwrap();
+        for (failed, next) in derived.iter().zip(derived.iter().skip(1)) {
+            assert!(
+                reason.contains(&format!("{failed} failed to start the leader"))
+                    && reason.contains(&format!("{failed} is down"))
+                    && reason.contains(&format!("fell back to {next}")),
+                "{reason}"
+            );
+        }
+        assert!(!reason.contains(OUTSIDER), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn benchmark_without_an_order_listed_by_score_picks_descending_score() {
+        picked_by_benchmark(benchmark_policy(), &["p90", "p70", "p50", "p20"]).await;
+    }
+
+    #[tokio::test]
+    async fn benchmark_without_an_order_ranks_list_position_before_score() {
+        let policy = vec![
+            bench_entry("p20", 0.2, None, true),
+            bench_entry("p70", 0.7, None, true),
+            bench_entry("p90", 0.9, None, true),
+            bench_entry("p50", 0.5, None, true),
+        ];
+        picked_by_benchmark(policy, &["p20", "p70", "p90", "p50"]).await;
+    }
+
+    #[tokio::test]
+    async fn benchmark_a_set_order_overrides_score() {
+        let policy = vec![
+            bench_entry("p90", 0.9, Some(4), true),
+            bench_entry("p70", 0.7, Some(3), true),
+            bench_entry("p50", 0.5, Some(1), true),
+            bench_entry("p20", 0.2, Some(2), true),
+        ];
+        picked_by_benchmark(policy, &["p50", "p20", "p70", "p90"]).await;
+    }
+
+    #[tokio::test]
+    async fn benchmark_a_disabled_provider_is_skipped() {
+        let mut policy = benchmark_policy();
+        policy[1].enabled = false;
+        picked_by_benchmark(policy, &["p90", "p50", "p20"]).await;
+    }
+
+    #[tokio::test]
+    async fn first_provider_down_is_delivered_by_the_next_and_the_report_shows_both() {
+        let home = tempfile::tempdir().unwrap();
+        let r = sandbox(&home, benchmark_policy(), &["p90"], &[]);
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["p90", "p70"]);
+        assert_eq!(r.status("run-1"), "done");
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("p70"));
+        let reason = reason.unwrap();
+        assert!(
+            reason.starts_with("p90 failed to start the leader")
+                && reason.contains("p90 binary missing")
+                && reason.contains("fell back to p70"),
+            "{reason}"
+        );
+        let rows = r.engine.store.report_rows("2000-01-01T00:00:00Z").unwrap();
+        let row = rows.iter().find(|row| row.id == "run-1").unwrap();
+        assert_eq!(row.provider.as_deref(), Some("p70"));
+        assert_eq!(row.fallback_reason.as_deref(), Some(reason.as_str()));
+        let report = crate::report::build(&r.engine, 7, time::OffsetDateTime::now_utc()).unwrap();
+        assert_eq!(
+            report["total"]["providers"],
+            serde_json::json!({ "p70": 1 })
+        );
+        assert_eq!(report["total"]["fallbacks"], 1);
+    }
+
+    #[tokio::test]
+    async fn every_provider_down_tries_each_once_per_attempt_and_ends_lost_naming_the_last() {
+        let home = tempfile::tempdir().unwrap();
+        let all = ["p90", "p70", "p50", "p20"];
+        let r = sandbox(&home, benchmark_policy(), &all, &[]);
+        for attempt in 1..=MAX_RUN_ATTEMPTS {
+            r.tick().await;
+            assert_eq!(r.status("run-1"), "queued");
+            let tried = run_providers(&r);
+            assert_eq!(tried.len(), all.len() * attempt as usize);
+            for round in tried.chunks(all.len()) {
+                assert_eq!(round, all);
+            }
+        }
+        r.tick().await;
+        assert_eq!(r.status("run-1"), "lost");
+        let tried = run_providers(&r);
+        assert_eq!(tried.len(), all.len() * (MAX_RUN_ATTEMPTS as usize + 1));
+        assert!(tried.iter().all(|p| all.contains(&p.as_str())));
+        let last = r.engine.run_transitions("run-1").unwrap().pop().unwrap();
+        assert_eq!(last.reason.as_deref(), Some("requeue cap reached"));
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("p20"));
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains("p20 failed to start the leader: ")
+                && reason.contains("p20 binary missing")
+                && reason.ends_with("no provider left in the policy")
+                && !reason.contains(OUTSIDER),
+            "{reason}"
+        );
+        let rows = r.engine.store.report_rows("2000-01-01T00:00:00Z").unwrap();
+        let row = rows.iter().find(|row| row.id == "run-1").unwrap();
+        assert_eq!(row.status, "lost");
+        assert_eq!(row.provider.as_deref(), Some("p20"));
+        assert_eq!(row.fallback_reason.as_deref(), Some(reason.as_str()));
+    }
+
+    #[tokio::test]
+    async fn baseline_without_routing_keeps_the_configured_provider_and_reports_no_fallback() {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.queue_at("proj-1", "run-1", "one", None, &now_rfc3339());
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["claude"]);
+        assert_eq!(r.status("run-1"), "done");
+        let rows = r.engine.store.report_rows("2000-01-01T00:00:00Z").unwrap();
+        let row = rows.iter().find(|row| row.id == "run-1").unwrap();
+        assert_eq!(row.provider.as_deref(), Some("claude"));
+        assert_eq!(row.fallback_reason, None);
+        let report = crate::report::build(&r.engine, 7, time::OffsetDateTime::now_utc()).unwrap();
+        assert_eq!(
+            report["total"]["providers"],
+            serde_json::json!({ "claude": 1 })
+        );
+        assert_eq!(report["total"]["fallbacks"], 0);
+    }
+
     fn record_verdict(r: &Rig, run: &str, verdict: &str) {
         r.engine
             .insert_run_result(&waggledance_core::domain::RunResultRow {
