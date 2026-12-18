@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 16; rev 16 adds wg-32/wg-32t, wg-33/wg-33t and wg-34t after the owner's review of 0b46c88: the daily budget never holds upkeep because report_rows hardcodes run cost unknown, so wg-32 records each pi or opencode run's cost from its own runner transcript by exact Paseo id join and wg-32t drives known, equal, over and unknown budgets through the real tick; D-1 (a result mail for one corr ends another corr's wait on a shared leader) gets a minimal cross-corr hold ownership check with the repro kept as a negative test (wg-33); case 3 coverage returns on the PRD branch through neutral probes that a mail never stands in for a human decision (wg-33t); and WD-09 is compared against the benchmark order in a sandbox instead of the old DB's zero fallbacks (wg-34t); rev 15 rev 15 adds wg-30/wg-30t/wg-31t after the owner's review of 44a2b3b: the handoff note of run-7bc1e7509186b17d named leader 5c90bd55 (the grandparent's) instead of 5eb37190, because a fresh leader's pane stays `paseo:pending` until its first turn ends; the wider result-mail release of wg-29 needs an independent edge-case probe; and the daily budget must be driven through the real delivery tick; rev 14 rev 14 adds wg-29/wg-29t after a read-only copy of the live DB showed run-6ebbbaecd1f7a25e queued 31 minutes after its family's work was reported: the result mail for an owner-dispatched corr (no wd task row) never releases the hold the handed-off leader set, so the parent run stays working until the 120-minute hold expires and its follow-ups wait; rev 13 adds wg-28/wg-28t after ci 50355992531 at cb2ad7e showed test-windows hang 41 minutes in the e2e_daemon restart test: the detached daemon inherits the `waggledance restart` stdout pipe on Windows, so a caller reading it never sees EOF; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 17; rev 17 adds wg-35/wg-35t after the independent review of rev 16: a requeued run of another corr kept a leader's hold until expiry (P2-1), so only a working or blocked run counts as waiting, and mail and run times are compared as instants instead of text (P3-1); rev 16 rev 16 adds wg-32/wg-32t, wg-33/wg-33t and wg-34t after the owner's review of 0b46c88: the daily budget never holds upkeep because report_rows hardcodes run cost unknown, so wg-32 records each pi or opencode run's cost from its own runner transcript by exact Paseo id join and wg-32t drives known, equal, over and unknown budgets through the real tick; D-1 (a result mail for one corr ends another corr's wait on a shared leader) gets a minimal cross-corr hold ownership check with the repro kept as a negative test (wg-33); case 3 coverage returns on the PRD branch through neutral probes that a mail never stands in for a human decision (wg-33t); and WD-09 is compared against the benchmark order in a sandbox instead of the old DB's zero fallbacks (wg-34t); rev 15 rev 15 adds wg-30/wg-30t/wg-31t after the owner's review of 44a2b3b: the handoff note of run-7bc1e7509186b17d named leader 5c90bd55 (the grandparent's) instead of 5eb37190, because a fresh leader's pane stays `paseo:pending` until its first turn ends; the wider result-mail release of wg-29 needs an independent edge-case probe; and the daily budget must be driven through the real delivery tick; rev 14 rev 14 adds wg-29/wg-29t after a read-only copy of the live DB showed run-6ebbbaecd1f7a25e queued 31 minutes after its family's work was reported: the result mail for an owner-dispatched corr (no wd task row) never releases the hold the handed-off leader set, so the parent run stays working until the 120-minute hold expires and its follow-ups wait; rev 13 adds wg-28/wg-28t after ci 50355992531 at cb2ad7e showed test-windows hang 41 minutes in the e2e_daemon restart test: the detached daemon inherits the `waggledance restart` stdout pipe on Windows, so a caller reading it never sees EOF; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -72,6 +72,8 @@ Slice 3 (plan rev 16; rev 16 adds wg-32/wg-32t, wg-33/wg-33t and wg-34t after th
 | wg-33 | Release a leader's hold on a result mail only when no other corr's open run still waits on that leader | mail.rs, delivery.rs, engine.rs, repository.rs, paseo-leader-dispatch.md | wg-32t | D-1 repro red then green and kept | fmt + clippy + delivery:: + mail:: |
 | wg-33t | Probe that a result mail never stands in for a human decision on a blocked run, on both branches | delivery.rs, reports/wg-33t.md | wg-33 | per-probe verdict, branch-neutral | fmt + clippy + delivery:: + mail:: |
 | wg-34t | Compare routed delivery against the benchmark order and prove each fallback carries its reason | delivery.rs, reports/wg-34t.md | wg-33t | per-scenario table | fmt + clippy + delivery:: + routing:: + report:: |
+| wg-35 | Count only a working or blocked run of another corr as waiting on a leader, and order mail and run times as instants | mail.rs, repository.rs, delivery.rs | wg-34t | requeued-run repro and fraction-length order red then green | fmt + clippy + core result_mail + delivery:: + mail:: |
+| wg-35t | Probe the requeued-run hold release and the instant ordering of mail and run times | delivery.rs, reports/wg-35t.md | wg-35 | per-probe table | fmt + clippy + delivery:: + mail:: |
 
 Cell packets for the current slice:
 
@@ -1933,6 +1935,79 @@ Cell packets for the current slice:
    "why": "the owner rejected the old DB's zero fallbacks as proof of WD-09",
    "out_of_scope": [
     "real model benchmarks"
+   ]
+  }
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-35",
+  "role": "code",
+  "deps": [
+   "wg-34t"
+  ],
+  "title": "Count only a working or blocked run of another corr as waiting on a leader, and order mail and run times as instants",
+  "files": [
+   "crates/waggledance/src/mail.rs",
+   "crates/waggledance-core/src/repository.rs",
+   "crates/waggledance/src/delivery.rs"
+  ],
+  "read_first": [
+   ".bee/mailbox/job-1797637127429-619061-1/report-1.md",
+   "docs/history/wd-goal-verification/reports/wg-33t.md"
+  ],
+  "action": "Independent review of rev16 (report .bee/mailbox/job-1797637127429-619061-1/report-1.md) P2-1 and P3-1. (1) mail.rs result branch (~194-222, the `waiting` set added by wg-33 from engine.list_open_runs()) counts a `queued` run of another corr sitting on `paseo:<leader>` as waiting; requeue_run (repository.rs ~1096) keeps pane_id, so a requeued run that the leader is not working on keeps the leader's hold until expiry and may block its own resend. Restrict the waiting set to runs whose status is `working` or `blocked`; do not change list_open_runs. (2) repository.rs result_mail_since (~562) compares RFC 3339 text whose fractional seconds vary in length (`...:05Z` sorts after `...:05.3Z`); compare as instants (for example `julianday(created_at) >= julianday(?2)`, which SQLite parses for `Z` timestamps with any fraction length). Red before green: add a delivery.rs test where another corr's run on the shared pane was requeued (status queued, pane kept) and a result mail for corr-Y arrives: before the fix the hold stays, after it the hold is released and the requeued run can be resent; and a waggledance-core test (name containing result_mail) where the mail is stamped `T:05Z` and the run `T:05.3Z` (mail earlier as an instant is wrong-ordered as text, and the reverse), showing text order was wrong and the new comparison is right. Keep every wg-29/wg-30t/wg-33/wg-33t test unchanged and green. No schema change, no code comments. Commit with trailer `cell: wg-35`. When you cap, pass --deviation (\"followed the plan\" or \"<what> — <why> — <kind>\").",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core result_mail && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance mail::",
+  "must_haves": {
+   "truths": [
+    "a requeued run of another corr no longer keeps a leader's hold",
+    "a working or blocked run of another corr still keeps it",
+    "mail and run times compare as instants regardless of fraction length",
+    "the new tests fail on the pre-fix code"
+   ],
+   "why": "A requeued run kept a leader's hold until expiry after an unrelated corr reported, which can stall delivery up to hold_max_minutes; text comparison of RFC 3339 times can misorder a mail and a run inside one second (rev 16 review P2-1, P3-1).",
+   "out_of_scope": [
+    "retrying a skipped hold release when the other run ends without mail (P3-4)",
+    "run cost across a daemon restart (P3-3)",
+    "opencode history caching (P3-2)",
+    "renaming wg32t test identifiers (P3-5)",
+    "any schema change"
+   ]
+  }
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-35t",
+  "role": "test",
+  "deps": [
+   "wg-35"
+  ],
+  "title": "Probe the requeued-run hold release and the instant ordering of mail and run times",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-35t.md"
+  ],
+  "read_first": [
+   ".bee/mailbox/job-1797637127429-619061-1/report-1.md"
+  ],
+  "action": "Independent tester for wg-35 (do not trust its tests; write your own). On a file-backed temp DB through real Delivery ticks with the fake Paseo: (a) leader A holds; corr-P's run on paseo:A is requeued after a failed turn; a result mail for corr-Y releases A's hold and P's run is resent and ends done, with no duplicate send and no lost criteria; (b) same with P's run working or blocked: the hold stays until P's own result mail, then releases; (c) a restart (fresh Delivery, recover) between the requeue and the mail gives the same outcome as (a); (d) mail and run created_at that differ only in fraction length order correctly in both directions. Also record whether delivery withholds a requeued run's resend while its leader is held (the reviewer's open unknown) with a test that shows it. Write reports/wg-35t.md with a per-probe table and any defect found. No production code change; if you find a defect, report it, do not fix it. Commit with trailer `cell: wg-35t`. When you cap, pass --deviation (\"followed the plan\" or \"<what> — <why> — <kind>\").",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance mail::",
+  "must_haves": {
+   "truths": [
+    "a requeued run is resent after an unrelated corr's mail releases the hold",
+    "a working or blocked run keeps the hold until its own mail",
+    "restart gives the same outcome",
+    "fraction-length timestamps order correctly both ways"
+   ],
+   "why": "wg-35 cannot certify itself; an independent tester shows the requeued run is resent, a live run keeps the hold, restart behaves the same, and times order as instants.",
+   "out_of_scope": [
+    "production code changes",
+    "real daemon, registry, queue or Paseo"
    ]
   }
  }
