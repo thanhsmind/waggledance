@@ -15,6 +15,7 @@ mod hold;
 mod intake;
 mod mail;
 mod mcp;
+mod nightly;
 mod notify;
 mod orchestrate;
 mod panes;

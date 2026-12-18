@@ -8,7 +8,7 @@ bee:
   id: goal-verification
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance/src/goals.rs, crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
+  anchors: [crates/waggledance/src/goals.rs, crates/waggledance/src/nightly.rs, crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance/src/report.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs, crates/waggledance/src/upkeep.rs]
   sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/wd-goal-verification/protocol-v1.md]
 ---
 
@@ -71,3 +71,11 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - Artifacts verify by subject: some one subject must hold every required kind. Kinds spread over different subjects never combine; the reasons name each subject and what it lacks. A goal with no required kinds asks nothing of artifacts.
 - Idempotence is the table keys, not code: `UNIQUE(goal_id, project_id, task_id)` and `UNIQUE(goal_id, kind, subject)` with upserts. A repeated `create` ignores a changed title; a repeated `artifact` replaces the ref. `attach` to a task not listed at create adds it as required, which is a guess at what an owner wants.
 - No verb accepts a goal. Acceptance stays human-only like run acceptance; a future accept path must go through the same actor check rather than a new one.
+
+## Nightly review (D13)
+
+- Read when: a nightly review dispatched twice, a project got no signal, or the trigger seems to need a schedule.
+- The event id is the idempotency key: its stored report is returned verbatim and nothing dispatches. A dispatch error aborts before the report is stored, so a replay finishes the rest; the per-project request id `nightly:<event>:<project>` makes the projects already sent dedup to their existing run. The id may not contain a colon, which keeps that derivation unambiguous and keeps the dispatch out of the WD hand-off path.
+- WD never schedules this: the assistant's own 23:30 trigger calls the verb. No timer, cron or upkeep entry was added, and none should be to make it self-run.
+- The window starts at the previous review's `created_at` (else 24 hours, or `--since`). A `done` run counts as a failure when its latest result is not verified; an open run when it is stale. The stale rule duplicates `report.rs`; share it if either changes.
+- The re-measure compares failure counts per project with the previous stored report, so a project with no failures now still shows `current: 0`.

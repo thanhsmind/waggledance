@@ -53,11 +53,26 @@ pub struct ReportRun {
     pub transitions: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NightlyReview {
+    pub event_id: String,
+    pub created_at: String,
+    pub report_json: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requeue {
     Queued,
     Capped,
     NotWorking,
+}
+
+fn nightly_review_row(r: &rusqlite::Row) -> rusqlite::Result<NightlyReview> {
+    Ok(NightlyReview {
+        event_id: r.get(0)?,
+        created_at: r.get(1)?,
+        report_json: r.get(2)?,
+    })
 }
 
 impl SqliteStore {
@@ -1233,6 +1248,37 @@ impl SqliteStore {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    pub fn nightly_review(&self, event_id: &str) -> Result<Option<NightlyReview>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT event_id, created_at, report_json FROM nightly_reviews WHERE event_id=?1",
+            params![event_id],
+            nightly_review_row,
+        )
+        .optional()?)
+    }
+
+    pub fn latest_nightly_review(&self) -> Result<Option<NightlyReview>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT event_id, created_at, report_json FROM nightly_reviews
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            [],
+            nightly_review_row,
+        )
+        .optional()?)
+    }
+
+    pub fn insert_nightly_review(&self, review: &NightlyReview) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        let changed = c.execute(
+            "INSERT OR IGNORE INTO nightly_reviews (event_id, created_at, report_json)
+             VALUES (?1, ?2, ?3)",
+            params![review.event_id, review.created_at, review.report_json],
+        )?;
+        Ok(changed == 1)
+    }
+
     pub fn report_rows(&self, since: &str) -> Result<Vec<ReportRun>> {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(
@@ -2031,10 +2077,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (24, migration_24_run_deps),
     (25, migration_25_run_continuation),
     (26, migration_26_goals),
+    (27, migration_27_nightly_reviews),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -2052,6 +2099,17 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
     }
+    Ok(())
+}
+
+fn migration_27_nightly_reviews(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS nightly_reviews (
+            event_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            report_json TEXT NOT NULL
+         );",
+    )?;
     Ok(())
 }
 

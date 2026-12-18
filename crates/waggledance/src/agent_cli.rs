@@ -10,9 +10,21 @@ use waggledance_core::config::registry_db_path;
 use waggledance_core::intake::IntakeVerdict;
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const VERBS: [&str; 13] = [
-    "projects", "state", "dispatch", "await", "runs", "task", "result", "report", "goal", "intake",
-    "upkeep", "schema", "search",
+const VERBS: [&str; 14] = [
+    "projects",
+    "state",
+    "dispatch",
+    "await",
+    "runs",
+    "task",
+    "result",
+    "report",
+    "goal",
+    "nightly-review",
+    "intake",
+    "upkeep",
+    "schema",
+    "search",
 ];
 const DELTA_TAIL_LINES: usize = 20;
 const RECENT_DECISIONS_KEPT: usize = 3;
@@ -369,6 +381,20 @@ fn build(command: &Command) -> Result<Call> {
             shape: Shape::Plain,
             out: out.clone(),
         },
+        Command::NightlyReview {
+            event_id,
+            since,
+            out,
+        } => {
+            let mut args = json!({ "event_id": event_id });
+            put(&mut args, "since", since.as_ref().map(|s| json!(s)));
+            Call {
+                tool: "waggledance_nightly_review",
+                args,
+                shape: Shape::Plain,
+                out: out.clone(),
+            }
+        }
         _ => return Err(anyhow!("not an agent verb")),
     };
     Ok(call)
@@ -1241,6 +1267,25 @@ mod tests {
         assert_eq!(out["total"]["runs"], 1);
         assert_eq!(out["total"]["cost"], "unknown");
         assert_eq!(out["total"]["cost_per_verified"], "undetermined");
+    }
+
+    #[test]
+    fn cli_nightly_review_verb_maps_to_its_tool() {
+        let call = build(&parse(&["nightly-review", "--event-id", "e1"])).unwrap();
+        assert_eq!(call.tool, "waggledance_nightly_review");
+        assert_eq!(call.args, json!({ "event_id": "e1" }));
+        let call = build(&parse(&[
+            "nightly-review",
+            "--event-id",
+            "e1",
+            "--since",
+            "2026-12-18T00:00:00Z",
+        ]))
+        .unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "event_id": "e1", "since": "2026-12-18T00:00:00Z" })
+        );
     }
 
     #[test]

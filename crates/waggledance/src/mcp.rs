@@ -171,6 +171,7 @@ fn tool_schemas() -> Vec<Value> {
         result_schema(),
         report_schema(),
         goal_schema(),
+        nightly_review_schema(),
         upkeep_sweep_schema(),
     ]
 }
@@ -461,6 +462,57 @@ fn result_schema() -> Value {
     })
 }
 
+fn nightly_review_schema() -> Value {
+    json!({
+        "name": "waggledance_nightly_review",
+        "description": "Nightly review for one external trigger event. Aggregates lost, timeout, rejected, \
+    unverified and stale runs per project since the previous review (or `since`, or 24 hours), hands each \
+    project with failures a signal through its leader with request id `nightly:<event_id>:<project>`, and \
+    returns the report with the dispatched run and a re-measure against the previous review. The same \
+    `event_id` again returns the stored report and dispatches nothing. It creates no schedule and edits no \
+    framework file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "event_id": { "type": "string", "description": "Id of the trigger event; letters, digits, . _ - only" },
+                "since": { "type": "string", "description": "RFC 3339 start of the window; default the previous review, else 24 hours" }
+            },
+            "required": ["event_id"]
+        }
+    })
+}
+
+fn handle_nightly_review(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
+    let Some(event_id) = args
+        .get("event_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return tool_error(id, "\"event_id\" is required");
+    };
+    let since = args
+        .get("since")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let dispatcher = crate::intake::McpDispatcher { engine };
+    match crate::nightly::review(
+        engine,
+        &dispatcher,
+        event_id,
+        since,
+        time::OffsetDateTime::now_utc(),
+    ) {
+        Ok(value) => ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": format!("nightly review {event_id}") }],
+                "structuredContent": value
+            }),
+        ),
+        Err(e) => tool_error(id, &e.to_string()),
+    }
+}
+
 fn goal_schema() -> Value {
     json!({
         "name": "waggledance_goal",
@@ -640,6 +692,7 @@ fn handle_tool_call(
         "waggledance_result" => handle_result(id, engine, &args),
         "waggledance_report" => handle_report(id, engine, &args),
         "waggledance_goal" => handle_goal(id, engine, &args),
+        "waggledance_nightly_review" => handle_nightly_review(id, engine, &args),
         "waggledance_upkeep_sweep" => handle_upkeep_sweep(id, engine, &args),
         _ => err(id, -32602, "unknown tool"),
     }
@@ -3061,6 +3114,7 @@ mod tests {
                 "waggledance_result",
                 "waggledance_report",
                 "waggledance_goal",
+                "waggledance_nightly_review",
                 "waggledance_upkeep_sweep"
             ]
         );

@@ -588,6 +588,21 @@ impl Engine {
         self.store.insert_run_result(row)
     }
 
+    pub fn nightly_review(
+        &self,
+        event_id: &str,
+    ) -> Result<Option<crate::repository::NightlyReview>> {
+        self.store.nightly_review(event_id)
+    }
+
+    pub fn latest_nightly_review(&self) -> Result<Option<crate::repository::NightlyReview>> {
+        self.store.latest_nightly_review()
+    }
+
+    pub fn insert_nightly_review(&self, review: &crate::repository::NightlyReview) -> Result<bool> {
+        self.store.insert_nightly_review(review)
+    }
+
     pub fn latest_run_result(&self, run_id: &str) -> Result<Option<RunResultRow>> {
         self.store.latest_run_result(run_id)
     }

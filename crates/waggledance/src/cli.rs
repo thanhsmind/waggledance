@@ -247,6 +247,24 @@ pub enum Command {
         out: OutputArgs,
     },
     #[command(
+        name = "nightly-review",
+        about = "Run the nightly review for one trigger event: aggregate failed runs since the previous review, hand each project with failures a signal through its leader, and print the report. The same event id again prints the stored report and dispatches nothing. Creates no schedule."
+    )]
+    NightlyReview {
+        #[arg(
+            long,
+            help = "Id of the trigger event; one report and one dispatch per project for each id"
+        )]
+        event_id: String,
+        #[arg(
+            long,
+            help = "RFC 3339 start of the window; default the previous review, else 24 hours"
+        )]
+        since: Option<String>,
+        #[command(flatten)]
+        out: OutputArgs,
+    },
+    #[command(
         about = "Pull code work from anphabe: `intake run` makes one pass and prints the report; `intake list` prints ledger rows."
     )]
     Intake {
