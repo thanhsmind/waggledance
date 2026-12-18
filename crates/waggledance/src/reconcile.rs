@@ -550,4 +550,105 @@ mod tests {
             .all(|t| !t.applied || t.to_status != "done"));
         assert_eq!(stale_count(&engine, now).unwrap(), 0);
     }
+
+    #[tokio::test]
+    async fn mixed_liveness_runs_hold_steady_across_two_reopens_and_three_applies() {
+        let now = OffsetDateTime::now_utc();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("wg21t.db");
+        let open = || {
+            Engine::new(
+                SqliteStore::open(&db).unwrap(),
+                waggledance_core::Config::default(),
+            )
+        };
+        let liveness: [Option<bool>; 9] = [
+            Some(false),
+            None,
+            Some(false),
+            Some(true),
+            Some(false),
+            None,
+            Some(false),
+            Some(false),
+            Some(false),
+        ];
+        let stamp = at(24 * 90, now);
+        let engine = open();
+        let mut panes = HashMap::new();
+        let ids: Vec<String> = (0..9).map(|i| format!("aged-{i}")).collect();
+        for (i, id) in ids.iter().enumerate() {
+            let pane = format!("pane-{i}");
+            engine
+                .insert_run(&run(id, &pane, "working", &stamp), None)
+                .unwrap();
+            if let Some(alive) = liveness[i] {
+                panes.insert(pane, Some(alive));
+            }
+        }
+        let live = Fake(panes);
+        let snapshot = |engine: &Engine| -> Vec<(String, usize, usize)> {
+            ids.iter()
+                .map(|id| {
+                    let t = engine.run_transitions(id).unwrap();
+                    (
+                        engine.get_run(id).unwrap().unwrap().status,
+                        t.len(),
+                        t.iter().filter(|t| t.applied).count(),
+                    )
+                })
+                .collect()
+        };
+
+        let first = reconcile(&engine, &live, None, true, now).await.unwrap();
+        assert_eq!(first["closed"], 6);
+        let baseline = snapshot(&engine);
+        for (i, (status, total, applied)) in baseline.iter().enumerate() {
+            if liveness[i] == Some(false) {
+                assert_eq!(status, "lost");
+                assert_eq!((*total, *applied), (1, 1));
+            } else {
+                assert_eq!(status, "working");
+                assert_eq!((*total, *applied), (0, 0));
+            }
+        }
+        drop(engine);
+
+        for _ in 0..2 {
+            let engine = open();
+            assert_eq!(snapshot(&engine), baseline);
+            let again = reconcile(&engine, &live, None, true, now).await.unwrap();
+            assert_eq!(again["closed"], 0);
+            let rows = again["runs"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert!(rows.iter().all(|r| r.get("result").is_none()));
+            assert_eq!(snapshot(&engine), baseline);
+        }
+
+        let engine = open();
+        let closed = &ids[0];
+        let cross = engine
+            .update_run_status(closed, "done", &now_rfc3339(), None, None, "tester", None)
+            .unwrap();
+        assert_eq!(
+            cross,
+            StatusWrite::Refused {
+                current: "lost".into()
+            }
+        );
+        let refused = engine.run_transitions(closed).unwrap().pop().unwrap();
+        assert!(!refused.applied);
+        assert_eq!(refused.to_status, "done");
+        let after_refusal = snapshot(&engine);
+        assert_eq!(after_refusal[0], ("lost".to_string(), 2, 1));
+        assert_eq!(&after_refusal[1..], &baseline[1..]);
+
+        let repeat = engine
+            .update_run_status(closed, "lost", &now_rfc3339(), None, None, "tester", None)
+            .unwrap();
+        assert_eq!(repeat, StatusWrite::Applied);
+        let after_repeat = snapshot(&engine);
+        assert_eq!(after_repeat[0], ("lost".to_string(), 3, 2));
+        assert_ne!(after_repeat, after_refusal);
+    }
 }
