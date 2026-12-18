@@ -229,7 +229,18 @@ impl Cap {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Spend {
     Known(f64),
+    AtLeast(f64),
     Unknown,
+}
+
+impl Spend {
+    pub fn enforced(self, budget: f64) -> bool {
+        match self {
+            Spend::Known(_) => true,
+            Spend::AtLeast(spent) => spent >= budget,
+            Spend::Unknown => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -300,13 +311,17 @@ impl LimitsConfig {
                     .flatten()
             })
             .or_else(|| match (upkeep, self.daily_budget_usd, spend) {
-                (true, Some(budget), Spend::Known(spent)) if spent >= budget => Some((
-                    Cap::Budget,
-                    format!(
-                        "{} = {budget} reached ({spent} spent today)",
-                        Cap::Budget.key()
-                    ),
-                )),
+                (true, Some(budget), Spend::Known(spent) | Spend::AtLeast(spent))
+                    if spent >= budget =>
+                {
+                    Some((
+                        Cap::Budget,
+                        format!(
+                            "{} = {budget} reached ({spent} spent today)",
+                            Cap::Budget.key()
+                        ),
+                    ))
+                }
                 _ => None,
             })
     }
@@ -1951,5 +1966,16 @@ mod tests {
             Some(Cap::Budget)
         );
         assert_eq!(limits.refusal(&none, "a", false, Spend::Known(50.0)), None);
+        assert_eq!(limits.refusal(&none, "a", true, Spend::AtLeast(9.0)), None);
+        assert_eq!(
+            limits
+                .refusal(&none, "a", true, Spend::AtLeast(10.0))
+                .map(|(cap, _)| cap),
+            Some(Cap::Budget)
+        );
+        assert_eq!(
+            limits.refusal(&none, "a", false, Spend::AtLeast(50.0)),
+            None
+        );
     }
 }
