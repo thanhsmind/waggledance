@@ -1249,6 +1249,29 @@ mod agent_instruction_tests {
     }
 
     #[test]
+    fn crlf_and_mixed_endings_of_the_real_template_give_the_lf_snippet() {
+        let lf = snippet_of(AGENT_TEMPLATE);
+        assert!(lf.starts_with("## Waggledance (supervisor)"));
+        assert!(!lf.contains('\r'));
+
+        let crlf = AGENT_TEMPLATE.replace("\r\n", "\n").replace('\n', "\r\n");
+        assert_eq!(snippet_of(&crlf), lf);
+
+        let mixed: String = AGENT_TEMPLATE
+            .replace("\r\n", "\n")
+            .split_inclusive('\n')
+            .enumerate()
+            .map(|(i, line)| match (i % 2 == 1, line.strip_suffix('\n')) {
+                (true, Some(body)) => format!("{body}\r\n"),
+                _ => line.to_owned(),
+            })
+            .collect();
+        assert!(mixed.contains("\n---\r\n"));
+        assert!(mixed.replace("\r\n", "").contains('\n'));
+        assert_eq!(snippet_of(&mixed), lf);
+    }
+
+    #[test]
     fn snippet_strips_preamble() {
         let s = agent_instruction_snippet();
         assert!(s.starts_with("## Waggledance (supervisor)"));

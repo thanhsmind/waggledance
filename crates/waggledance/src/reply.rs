@@ -817,6 +817,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timeout_kills_the_command_and_its_grandchild_but_not_an_unrelated_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let (cmd_started, cmd_late) = (path("cmd-started"), path("cmd-late"));
+        let (grand_started, grand_late) = (path("grand-started"), path("grand-late"));
+        let unrelated_late = path("unrelated-late");
+        let sh = test_sh();
+
+        let mut unrelated = std::process::Command::new(&sh)
+            .args(["-c", &format!("sleep 2; touch '{unrelated_late}'; sleep 30")])
+            .spawn()
+            .unwrap();
+
+        let script = format!(
+            "touch '{cmd_started}'; sleep 0.3; (touch '{grand_started}'; sleep 1.5; touch '{grand_late}') & sleep 1.5; touch '{cmd_late}'"
+        );
+        let argv = vec![sh.clone(), "-c".into(), script];
+        let err = CommandRunner
+            .run(&argv, b"", Duration::from_millis(1000))
+            .await
+            .unwrap_err();
+        assert!(err.contains("timed out"), "unexpected err: {err}");
+        assert!(
+            std::path::Path::new(&cmd_started).exists(),
+            "command never started"
+        );
+        assert!(
+            std::path::Path::new(&grand_started).exists(),
+            "grandchild never started"
+        );
+        assert!(
+            unrelated.try_wait().unwrap().is_none(),
+            "unrelated process died at the timeout"
+        );
+
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let unrelated_alive = unrelated.try_wait().unwrap().is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        assert!(
+            !std::path::Path::new(&cmd_late).exists(),
+            "timed-out command kept running"
+        );
+        assert!(
+            !std::path::Path::new(&grand_late).exists(),
+            "timed-out command's grandchild kept running"
+        );
+        assert!(
+            std::path::Path::new(&unrelated_late).exists(),
+            "unrelated process was killed with the command's tree"
+        );
+        assert!(unrelated_alive, "unrelated process exited early");
+    }
+
+    #[tokio::test]
     async fn dot_a_and_dot_b_fixture_commands_receive_only_their_own_events() {
         let dir = tempfile::tempdir().unwrap();
         let a_file = dir.path().join("dot-a.jsonl");
