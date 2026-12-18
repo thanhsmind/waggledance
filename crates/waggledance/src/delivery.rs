@@ -6046,6 +6046,403 @@ mod tests {
         assert!(r.delivery.state.lock().unwrap().budget_warned);
     }
 
+    const WG32T_NOT_ENFORCED: &str =
+        "daily_budget_usd is set but run cost is unknown: not enforced";
+
+    #[derive(Clone, Default)]
+    struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LogSink {
+        fn count(&self, needle: &str) -> usize {
+            String::from_utf8_lossy(&self.0.lock().unwrap())
+                .matches(needle)
+                .count()
+        }
+    }
+
+    fn capture_logs() -> (LogSink, tracing::subscriber::DefaultGuard) {
+        let sink = LogSink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        (sink, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn wall_ms() -> i64 {
+        i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
+    }
+
+    fn stamp(ms: i64) -> String {
+        time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    }
+
+    fn paseo_record(homes: &AgentHomes, agent: &str, provider: &str, session: &str) {
+        let dir = homes.paseo.join("agents").join("wg32t");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{agent}.json")),
+            format!(
+                r#"{{"id":"{agent}","provider":"{provider}","persistence":{{"provider":"{provider}","sessionId":"{session}"}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    fn pi_session(homes: &AgentHomes, session: &str, events: &[(i64, f64)]) {
+        let dir = homes.pi.join("agent").join("sessions").join("wg32t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut text = format!(
+            r#"{{"type":"session","version":3,"id":"{session}","timestamp":"{}","cwd":"/work/wg32t"}}"#,
+            stamp(events[0].0 - 60_000)
+        );
+        for (at, cost) in events {
+            text.push_str(&format!(
+                "\n{{\"type\":\"message\",\"timestamp\":\"{}\",\"message\":{{\"role\":\"assistant\",\"usage\":{{\"input\":3,\"output\":2,\"cost\":{{\"total\":{cost}}}}}}}}}",
+                stamp(*at)
+            ));
+        }
+        text.push('\n');
+        std::fs::write(dir.join(format!("{session}.jsonl")), text).unwrap();
+    }
+
+    async fn end_an_earlier_run(r: &Rig, n: usize, provider: &str, cost: f64) -> String {
+        let id = format!("run-earlier-{n}");
+        let agent = format!("agent-{n}");
+        let session = format!("sess-{n}");
+        paseo_record(&r.delivery.homes, &agent, provider, &session);
+        r.queue_at(
+            "proj-1",
+            &id,
+            &format!("earlier work {n}"),
+            Some("lead"),
+            &now_rfc3339(),
+        );
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(400);
+        let runner = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let at = wall_ms();
+            pi_session(
+                &r.delivery.homes,
+                &session,
+                &[(at - 3_600_000, 40.0), (at, cost), (at + 3_600_000, 80.0)],
+            );
+        };
+        tokio::join!(r.tick(), runner);
+        let run = r.engine.get_run(&id).unwrap().unwrap();
+        assert_eq!(run.status, "done", "{id}");
+        assert_eq!(run.pane_id, format!("paseo:{agent}"), "{id}");
+        id
+    }
+
+    struct BudgetCase {
+        r: Rig,
+        db: PathBuf,
+        _home: tempfile::TempDir,
+        earlier: Vec<String>,
+        before: Spend,
+        upkeep: Vec<String>,
+        owners: Vec<String>,
+    }
+
+    impl BudgetCase {
+        fn sent(&self) -> Vec<String> {
+            let mut sent: Vec<String> = self
+                .upkeep
+                .iter()
+                .chain(&self.owners)
+                .filter(|id| self.r.status(id) != "queued")
+                .cloned()
+                .collect();
+            sent.sort();
+            sent
+        }
+
+        fn stored(&self, id: &str) -> Option<f64> {
+            rusqlite::Connection::open(&self.db)
+                .unwrap()
+                .query_row("SELECT cost_usd FROM runs WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        }
+
+        fn reconcile(&self, case: &str) -> (Option<f64>, i64) {
+            let now = time::OffsetDateTime::now_utc();
+            let since = (now - time::Duration::days(1))
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap();
+            let report = crate::report::build(&self.r.engine, 1, now).unwrap();
+            let rows = self.r.engine.store.report_rows(&since).unwrap();
+            let conn = rusqlite::Connection::open(&self.db).unwrap();
+            for row in &rows {
+                let sql: Option<f64> = conn
+                    .query_row("SELECT cost_usd FROM runs WHERE id = ?1", [&row.id], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(row.cost, sql, "{case} {}", row.id);
+            }
+            let scope = "created_at >= ?1 OR updated_at >= ?1";
+            let sum: Option<f64> = conn
+                .query_row(
+                    &format!("SELECT SUM(cost_usd) FROM runs WHERE {scope}"),
+                    [&since],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let unknown: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT count(*) FROM runs WHERE ({scope}) AND cost_usd IS NULL
+                           AND pane_id LIKE 'paseo:%' AND pane_id != 'paseo:pending'
+                           AND status NOT IN ('queued', 'working', 'blocked')"
+                    ),
+                    [&since],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let total = &report["total"];
+            match sum {
+                Some(sum) => assert_eq!(total["cost"].as_f64(), Some(sum), "{case}"),
+                None => assert_eq!(total["cost"], "unknown", "{case}"),
+            }
+            assert_eq!(total["cost_unknown_runs"].as_i64(), Some(unknown), "{case}");
+            println!(
+                "wg32t-reconcile {case}: rows={} sql_sum={sum:?} report_cost={} sql_unknown={unknown} report_unknown={}",
+                rows.len(),
+                total["cost"],
+                total["cost_unknown_runs"]
+            );
+            (sum, unknown)
+        }
+    }
+
+    async fn budget_case(
+        usd: f64,
+        runners: &[(&str, f64)],
+        noise: bool,
+        logs: &LogSink,
+    ) -> BudgetCase {
+        let home = tempfile::tempdir().unwrap();
+        let db = db_of(&home);
+        let earlier = {
+            let r = rig_on(SqliteStore::open(&db).unwrap(), Config::default());
+            r.delivery.state.lock().unwrap().recovered = true;
+            let mut earlier = Vec::new();
+            for (n, (provider, cost)) in runners.iter().enumerate() {
+                earlier.push(end_an_earlier_run(&r, n + 1, provider, *cost).await);
+            }
+            earlier
+        };
+        let mut config = limited(budget(usd));
+        if noise {
+            config.routing.providers = vec![waggledance_core::config::RouteProvider {
+                provider: "claude".into(),
+                score: 1.0,
+                cost_per_run_usd: 5.0,
+                ..Default::default()
+            }];
+        }
+        let r = rig_on(SqliteStore::open(&db).unwrap(), config);
+        r.delivery.state.lock().unwrap().recovered = true;
+        if noise {
+            for id in &earlier {
+                r.engine
+                    .insert_run_result(&waggledance_core::domain::RunResultRow {
+                        run_id: Some(id.clone()),
+                        request_id: Some(format!("req-{id}")),
+                        project_id: "proj-1".into(),
+                        schema: Some("bee-verdict/1".into()),
+                        digest: format!("noise-{id}"),
+                        raw: serde_json::json!({
+                            "cost_usd": 5.0,
+                            "usage": { "cost": { "total": 5.0 } },
+                            "budget": { "spent_usd": 5.0 }
+                        })
+                        .to_string(),
+                        verification: "verified".into(),
+                        reasons: "[]".into(),
+                        bee_claim: None,
+                        received_at: now_rfc3339(),
+                        late: false,
+                    })
+                    .unwrap();
+                r.engine
+                    .insert_inbox_message(
+                        "lead",
+                        id,
+                        "proj-1",
+                        "result",
+                        "done. cost_usd: 5.0, total cost 5.00 USD spent today",
+                        &now_rfc3339(),
+                    )
+                    .unwrap();
+            }
+        }
+        let upkeep: Vec<String> = (0..3).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-wg32t{n}-1"));
+        }
+        r.queue("proj-1", "run-owner-lead", "owner goal one", Some("lead"));
+        r.queue("proj-2", "run-owner-cli", "owner goal two", None);
+        let owners = vec!["run-owner-lead".to_string(), "run-owner-cli".to_string()];
+        let before = r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        r.tick().await;
+        BudgetCase {
+            r,
+            db,
+            _home: home,
+            earlier,
+            before,
+            upkeep,
+            owners,
+        }
+    }
+
+    fn assert_upkeep_held(t: &BudgetCase, header: &str, case: &str) {
+        for id in &t.upkeep {
+            assert_eq!(t.r.status(id), "queued", "{case} {id}");
+            assert_eq!(held_header(&t.r, id), header, "{case} {id}");
+        }
+        assert_eq!(
+            t.sent(),
+            vec!["run-owner-cli".to_string(), "run-owner-lead".to_string()],
+            "{case}"
+        );
+        let mut started = t.r.started_tasks();
+        started.sort();
+        assert_eq!(started, vec!["owner goal one", "owner goal two"], "{case}");
+    }
+
+    fn assert_all_sent(t: &BudgetCase, case: &str) {
+        assert_eq!(t.sent().len(), 5, "{case}");
+        assert_eq!(t.r.started_tasks().len(), 5, "{case}");
+        for id in t.upkeep.iter().chain(&t.owners) {
+            assert_eq!(held_header(&t.r, id), "", "{case} {id}");
+        }
+    }
+
+    const KNOWN_PI: [(&str, f64); 2] = [("pi", 1.0), ("pi", 2.0)];
+
+    #[tokio::test]
+    async fn wg32t_under_a_known_spend_of_three_a_budget_of_four_sends_upkeep_and_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(4.0, &KNOWN_PI, false, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_all_sent(&t, "under");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        let after = t.r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert_eq!(after, Spend::AtLeast(3.0));
+        assert_eq!(t.reconcile("under"), (Some(3.0), 5));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_known_spend_equal_to_the_budget_holds_every_upkeep_run_and_sends_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(3.0, &KNOWN_PI, false, &logs).await;
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 3 reached (3 spent today)",
+            "equal",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        let view = crate::upkeep::status(&t.r.engine).unwrap().limits;
+        assert_eq!(view.warning, None);
+        assert_eq!(view.daily_budget_usd, Some(3.0));
+        assert_eq!(t.reconcile("equal"), (Some(3.0), 2));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_known_spend_over_the_budget_holds_every_upkeep_run_and_sends_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(2.0, &KNOWN_PI, false, &logs).await;
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            "over",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("over"), (Some(3.0), 2));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_partly_unknown_spend_below_the_budget_sends_upkeep_and_warns_once() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(2.0, &[("pi", 1.0), ("claude", 0.5)], false, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), None);
+        assert_eq!(t.before, Spend::AtLeast(1.0));
+        assert_all_sent(&t, "unknown");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        queue_upkeep(&t.r, "proj-1", "run-up-again", "upkeep-proj-1-wg32t9-1");
+        t.r.tick().await;
+        assert_ne!(t.r.status("run-up-again"), "queued");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        let view = crate::upkeep::status(&t.r.engine).unwrap().limits;
+        assert_eq!(view.spent_today_usd, None);
+        assert_eq!(
+            view.warning.as_deref(),
+            Some("daily_budget_usd is set but run cost is unknown: budget not enforced")
+        );
+        assert_eq!(t.reconcile("unknown"), (Some(1.0), 7));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_partly_unknown_spend_whose_known_part_is_over_the_budget_holds_upkeep() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(
+            2.0,
+            &[("pi", 1.0), ("pi", 2.0), ("claude", 0.5)],
+            false,
+            &logs,
+        )
+        .await;
+        assert_eq!(t.stored(&t.earlier[2]), None);
+        assert_eq!(t.before, Spend::AtLeast(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            "at-least-over",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("at-least-over"), (Some(3.0), 3));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_payload_cost_a_mail_body_cost_and_a_policy_cost_never_change_the_spend() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(4.0, &KNOWN_PI, true, &logs).await;
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_all_sent(&t, "noise");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        let after = t.r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert_eq!(after, Spend::AtLeast(3.0));
+        assert_eq!(t.reconcile("noise"), (Some(3.0), 5));
+    }
+
     const CORR_P: &str = "corr-P";
     const P_TASK: &str = "build the parent goal";
     const F_TEXT: &str = "follow up on the parent goal";
