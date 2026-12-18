@@ -3,8 +3,9 @@
 
 use crate::domain::{
     DeliveryState, InboxMessage, LeaderHold, LeaderRun, LeaderRuntime, PermissionRequest, Project,
-    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, RunAcceptance, RunExpectation, RunRecord,
-    RunResultRow, TaskOrigin, UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
+    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, RunAcceptance, RunDependency,
+    RunExpectation, RunRecord, RunResultRow, TaskOrigin, UnansweredQuestion, UpkeepDispatch,
+    UpkeepTick, WdTask,
 };
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -204,8 +205,33 @@ impl SqliteStore {
         handoff: bool,
         runtime: &LeaderRuntime,
     ) -> Result<String> {
-        let c = self.conn.lock().unwrap();
-        let inserted = c.execute(
+        self.insert_leader_run_after(
+            r,
+            feature,
+            request_id,
+            caller,
+            follow_up_of,
+            handoff,
+            runtime,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_leader_run_after(
+        &self,
+        r: &Run,
+        feature: Option<&str>,
+        request_id: Option<&str>,
+        caller: Option<&str>,
+        follow_up_of: Option<&str>,
+        handoff: bool,
+        runtime: &LeaderRuntime,
+        depends_on: &[String],
+    ) -> Result<String> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        let inserted = tx.execute(
             "INSERT INTO runs(id,project_id,pane_id,preset_label,task,baseline,marker,status,created_at,updated_at,feature,request_id,caller,follow_up_of,handoff,leader_provider,leader_mode,leader_thinking)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
              ON CONFLICT(project_id,request_id) WHERE request_id IS NOT NULL DO NOTHING",
@@ -231,13 +257,38 @@ impl SqliteStore {
             ],
         )?;
         if inserted == 1 {
+            for dep in depends_on {
+                tx.execute(
+                    "INSERT OR IGNORE INTO run_deps(run_id, depends_on) VALUES(?1,?2)",
+                    params![r.id, dep],
+                )?;
+            }
+            tx.commit()?;
             return Ok(r.id.clone());
         }
-        Ok(c.query_row(
+        Ok(tx.query_row(
             "SELECT id FROM runs WHERE project_id=?1 AND request_id=?2",
             params![r.project_id, request_id],
             |row| row.get(0),
         )?)
+    }
+
+    pub fn run_dependencies(&self, run_id: &str) -> Result<Vec<RunDependency>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT d.depends_on, r.status,
+                    (SELECT verification FROM run_results WHERE run_id=d.depends_on ORDER BY id DESC LIMIT 1)
+             FROM run_deps d LEFT JOIN runs r ON r.id=d.depends_on
+             WHERE d.run_id=?1 ORDER BY d.rowid",
+        )?;
+        let rows = stmt.query_map(params![run_id], |row| {
+            Ok(RunDependency {
+                run_id: row.get(0)?,
+                status: row.get(1)?,
+                verification: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     pub fn run_by_request(&self, project_id: &str, request_id: &str) -> Result<Option<Run>> {
@@ -1734,10 +1785,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (21, migration_21_run_transitions),
     (22, migration_22_run_results),
     (23, migration_23_run_modes),
+    (24, migration_24_run_deps),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1755,6 +1807,18 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
     }
+    Ok(())
+}
+
+fn migration_24_run_deps(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS run_deps (
+            run_id TEXT NOT NULL,
+            depends_on TEXT NOT NULL,
+            PRIMARY KEY (run_id, depends_on)
+         );
+         CREATE INDEX IF NOT EXISTS idx_run_deps_depends_on ON run_deps(depends_on);",
+    )?;
     Ok(())
 }
 

@@ -8,7 +8,7 @@ bee:
   id: goal-verification
   lifecycle: active
   areas: [orchestration]
-  anchors: [crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs]
+  anchors: [crates/waggledance-core/src/domain.rs, crates/waggledance-core/src/engine.rs, crates/waggledance/src/agent_cli.rs, crates/waggledance/src/cli.rs, crates/waggledance-core/src/bee_result.rs, crates/waggledance-core/tests/bee_result_fixtures.rs, crates/waggledance/src/verification.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/paseo.rs, crates/waggledance/src/delivery.rs, crates/waggledance-core/src/project_settings.rs, crates/waggledance-core/src/config.rs]
   sources: [docs/history/wd-goal-verification/CONTEXT.md, docs/history/wd-goal-verification/protocol-v1.md]
 ---
 
@@ -39,3 +39,11 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - A mode outside `[permissions] allowed_modes` is refused at dispatch and again before delivery starts a leader; it is never swapped for an allowed one. An empty mode passes, since it sends no flag.
 - WD passes the leader only its three `WAGGLEDANCE_*` env vars through `--env`, never the daemon's environment. `env_allow` filters those three, so a list that omits `WAGGLEDANCE_ROLE` removes it from the leader.
 - Every permit failure, timeout included, returns an error and leaves the request unanswered, which is deny: nothing in `waggledance_task` grants on failure. `waggledance_bee_upgrade` raises no permission request; its only approval is `apply: true` with a non-empty `projects` list, and any malformed approval errors before anything runs.
+
+## Run dependencies (D6)
+
+- Read when: a queued run never starts, a run sits `blocked` with a dependency reason, or a replayed request_id seems to lose its `depends_on`.
+- Only a leader run can wait: it is the one path that sits `queued` for delivery. `depends_on` with a pane or preset target is refused, because that dispatch sends at once and has no queued state to hold.
+- The run row and its `run_deps` rows are written in one transaction (`insert_leader_run_after`). A second write after the insert left a window where a delivery tick could send the run before its dependencies existed. A replayed request_id inserts nothing, dependencies included.
+- Delivery decides in `dependencies_met` through the pure `dependency_gate` in `domain.rs`: all dependencies verified is Ready, one rejected, lost, dismissed, timeout or missing is Blocked (the run goes `blocked` with a reason naming it, never sent), anything else waits. A dependency that is `done` but unverified waits indefinitely: a late bee.result can still verify it.
+- A cycle cannot form among stored rows, since a new run has no dependents yet; the only cycle a dispatch can ask for is a run naming its own request_id, refused as a cycle before any row is written. Revisit this if a verb ever edits dependencies of an existing run.

@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 use tokio::time::Instant;
-use waggledance_core::domain::{reply_event_id, ReplyEvent, ReplyKind, Run};
+use waggledance_core::domain::{
+    dependency_gate, reply_event_id, DependencyGate, ReplyEvent, ReplyKind, Run,
+};
 use waggledance_core::engine::now_rfc3339;
 use waggledance_core::notify_store::NotifyStore;
 use waggledance_core::repository::{Requeue, StatusWrite};
@@ -568,6 +570,10 @@ impl Delivery {
             .list_queued_paseo_runs(project_id)
             .map_err(|e| tracing::warn!("delivery could not list queued runs: {e}"))
             .unwrap_or_default();
+        let runs: Vec<Run> = runs
+            .into_iter()
+            .filter(|run| self.dependencies_met(run))
+            .collect();
         let s = self.state.lock().unwrap();
         runs.into_iter()
             .filter(|run| {
@@ -577,6 +583,42 @@ impl Delivery {
                     && !s.inflight.contains(&run.id)
             })
             .collect()
+    }
+
+    fn dependencies_met(&self, run: &Run) -> bool {
+        let deps = match self.engine.run_dependencies(&run.id) {
+            Ok(deps) => deps,
+            Err(e) => {
+                tracing::warn!(
+                    "delivery could not read dependencies of run {}: {e}",
+                    run.id
+                );
+                return false;
+            }
+        };
+        match dependency_gate(&deps) {
+            DependencyGate::Ready => true,
+            DependencyGate::Waiting => false,
+            DependencyGate::Blocked(reason) => {
+                match self.engine.update_run_status(
+                    &run.id,
+                    "blocked",
+                    &now_rfc3339(),
+                    None,
+                    None,
+                    "delivery",
+                    Some(&reason),
+                ) {
+                    Ok(StatusWrite::Applied) => {}
+                    Ok(refused) => tracing::warn!(
+                        "delivery could not block run {} on its dependencies: {refused:?}",
+                        run.id
+                    ),
+                    Err(e) => tracing::warn!("delivery could not block run {}: {e}", run.id),
+                }
+                false
+            }
+        }
     }
 
     fn name_of(&self, run: &Run) -> String {
@@ -2178,6 +2220,116 @@ mod tests {
         assert_eq!(r.status("run-1"), "queued");
         assert_eq!(r.engine.run_attempts("run-1").unwrap(), Some(1));
         assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+    }
+
+    fn record_verdict(r: &Rig, run: &str, verdict: &str) {
+        r.engine
+            .insert_run_result(&waggledance_core::domain::RunResultRow {
+                run_id: Some(run.into()),
+                request_id: Some(run.into()),
+                project_id: "proj-1".into(),
+                schema: Some("bee.result/v1".into()),
+                digest: format!("d-{run}-{verdict}"),
+                raw: "{}".into(),
+                verification: verdict.into(),
+                reasons: "[]".into(),
+                bee_claim: None,
+                received_at: "2026-12-18T00:00:00Z".into(),
+                late: false,
+            })
+            .unwrap();
+    }
+
+    fn queue_after(r: &Rig, id: &str, deps: &[&str]) {
+        let run = Run {
+            id: id.into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "dependent".into(),
+            baseline: "2026-10-14T14:00:00Z".into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: "2026-10-14T14:00:01Z".into(),
+            updated_at: "2026-10-14T14:00:01Z".into(),
+        };
+        let deps: Vec<String> = deps.iter().map(|d| d.to_string()).collect();
+        r.engine
+            .insert_leader_run_after(
+                &run,
+                None,
+                None,
+                None,
+                false,
+                &waggledance_core::domain::LeaderRuntime::default(),
+                &deps,
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dependent_run_is_never_sent_until_its_dependency_is_verified() {
+        let r = rig();
+        r.queue("proj-1", "run-dep", "first", None);
+        r.engine.claim_queued_run("run-dep").unwrap();
+        r.engine
+            .update_run_status(
+                "run-dep",
+                "done",
+                "2026-12-18T00:00:00Z",
+                None,
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        queue_after(&r, "run-next", &["run-dep"]);
+        r.tick().await;
+        assert_eq!(r.status("run-next"), "queued");
+        assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+        record_verdict(&r, "run-dep", "unverified");
+        r.tick().await;
+        assert_eq!(r.status("run-next"), "queued");
+        assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+        record_verdict(&r, "run-dep", "verified");
+        r.tick().await;
+        assert_ne!(r.status("run-next"), "queued");
+        assert!(r.fake.calls().iter().any(|c| matches!(c, Call::Run(_))));
+    }
+
+    #[tokio::test]
+    async fn a_dependency_that_ends_badly_blocks_the_dependent_and_names_it() {
+        for (end, verdict) in [
+            ("lost", None),
+            ("dismissed", None),
+            ("timeout", None),
+            ("done", Some("rejected")),
+        ] {
+            let r = rig();
+            r.queue("proj-1", "run-dep", "first", None);
+            r.engine.claim_queued_run("run-dep").unwrap();
+            r.engine
+                .update_run_status(
+                    "run-dep",
+                    end,
+                    "2026-12-18T00:00:00Z",
+                    None,
+                    None,
+                    "test",
+                    None,
+                )
+                .unwrap();
+            if let Some(v) = verdict {
+                record_verdict(&r, "run-dep", v);
+            }
+            queue_after(&r, "run-next", &["run-dep"]);
+            r.tick().await;
+            assert_eq!(r.status("run-next"), "blocked", "{end} {verdict:?}");
+            assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+            let transitions = r.engine.run_transitions("run-next").unwrap();
+            let reason = transitions.last().and_then(|t| t.reason.clone()).unwrap();
+            assert!(reason.contains("run-dep"), "{reason}");
+        }
     }
 
     #[tokio::test]

@@ -175,6 +175,7 @@ fn build(command: &Command) -> Result<Call> {
             task,
             task_file,
             request_id,
+            depends_on,
             follow_up_of,
             handoff,
             no_handoff,
@@ -191,6 +192,11 @@ fn build(command: &Command) -> Result<Call> {
                 &mut args,
                 "request_id",
                 request_id.as_ref().map(|v| json!(v)),
+            );
+            put(
+                &mut args,
+                "depends_on",
+                (!depends_on.is_empty()).then(|| json!(depends_on)),
             );
             put(
                 &mut args,
@@ -818,6 +824,34 @@ mod tests {
                 "follow_up_of": "run-9", "handoff": false, "steer": true
             })
         );
+    }
+
+    #[test]
+    fn dispatch_maps_repeated_depends_on_to_a_list() {
+        let call = build(&parse(&[
+            "dispatch",
+            "--project",
+            "p",
+            "--leader",
+            "--task",
+            "go",
+            "--depends-on",
+            "run-1",
+            "--depends-on",
+            "req-2",
+        ]))
+        .unwrap();
+        assert_eq!(call.args["depends_on"], json!(["run-1", "req-2"]));
+        let none = build(&parse(&[
+            "dispatch",
+            "--project",
+            "p",
+            "--leader",
+            "--task",
+            "go",
+        ]))
+        .unwrap();
+        assert!(none.args.get("depends_on").is_none());
     }
 
     #[test]
