@@ -3,6 +3,7 @@
 mod agent_cli;
 mod board;
 mod cli;
+mod continuation;
 mod daemon;
 mod delivery;
 mod discovery;
