@@ -33,13 +33,14 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 3; rev 3 adds wg-14b after wg-14 left identity adopted from the verdict when no request was stored). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 4; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
 | wg-14 | Read bee-verdict/1 from the real Bee CLI and re-check it against the stored request | crates/waggledance-core/src/bee_verdict.rs (new), bee_result.rs, verification.rs, mcp.rs, agent_cli.rs, protocol-v1.md | — | WD reads Bee's real verdict and never upgrades it | cargo test + clippy |
 | wg-14b | Store the verify request WD issues and fail closed without one | verification.rs, bee_verdict.rs, mcp.rs, agent_cli.rs, cli.rs, goals.rs, repository.rs, protocol-v1.md | wg-14 | a swapped task or a run with no stored request is never verified | cargo test + clippy |
-| wg-14t | Run Bee's real fixtures and CLI output through the WD reader | crates/waggledance-core/tests/fixtures/bee-verdict-v1/ (new), tests/bee_verdict_fixtures.rs (new) | wg-14, wg-14b | F01–F15, X1, X2 and four adversarial cases through the WD reader | cargo test bee_verdict + live bin/bee table |
+| wg-14c | Resolve every evidence ref at the revision and accept only a resolved human confirmation | bee_verdict.rs, verification.rs, protocol-v1.md | wg-14, wg-14b | a ref that does not resolve to a real record at the SHA is never verified; an agent or unresolved confirmation is never accepted | cargo test + clippy |
+| wg-14t | Run Bee's real fixtures and CLI output through the WD reader | crates/waggledance-core/tests/fixtures/bee-verdict-v1/ (new), tests/bee_verdict_fixtures.rs (new), crates/waggledance/tests/bee_verdict_store.rs (new), reports/wg-14t.md | wg-14, wg-14b, wg-14c | 17 Bee samples, F08/F09 on a temporary DB, adversarial A–E with positive controls, live bin/bee | cargo test bee_verdict + live bin/bee table |
 
 Cell packets for the current slice:
 
@@ -107,8 +108,6 @@ Cell packets for the current slice:
   "deps": [
    "wg-14"
   ],
-  "affects_skills": [],
-  "affects_specs": [],
   "title": "Store the verify request WD issues and fail closed without one",
   "files": [
    "crates/waggledance/src/verification.rs",
@@ -122,6 +121,8 @@ Cell packets for the current slice:
    "crates/waggledance-core/src/repository.rs",
    "docs/history/wd-goal-verification/protocol-v1.md"
   ],
+  "affects_skills": [],
+  "affects_specs": [],
   "read_first": [
    "docs/history/wd-goal-verification/protocol-v1.md",
    "crates/waggledance/src/verification.rs",
@@ -154,26 +155,77 @@ Cell packets for the current slice:
   "decisions": []
  },
  {
+  "id": "wg-14c",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-14",
+   "wg-14b"
+  ],
+  "title": "Resolve every evidence ref at the revision and accept only a resolved human confirmation",
+  "files": [
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "crates/waggledance/src/verification.rs",
+   "docs/history/wd-goal-verification/protocol-v1.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "crates/waggledance/src/verification.rs"
+  ],
+  "action": "Two holes reproduced on a42bf2c with Bee's real F01 output. (A) evidence_is_wellformed only checks the prefix, so a verdict whose every evidence_ref is `bee-test-record:.bee/does-not-exist.json#<sha>` while Bee says verified is read as verified. (B) acceptance_state returns Accepted for {state accepted, by \"agent\", confirmation_ref \"made-up\", exact scope}, and verification.rs facts() shows it when no WD human row exists. Fix both, fail closed.\n\n(1) In crates/waggledance-core/src/bee_verdict.rs add a trait EvidenceResolver { fn evidence(&self, evidence_ref: &str, revision: Option<&str>) -> Result<(), String>; fn confirmation(&self, confirmation_ref: &str, scope: &<the existing acceptance scope type>) -> Result<(), String>; }. rederive and acceptance_state take `resolver: &dyn EvidenceResolver` as a new last argument; rederive_without_request is unchanged. In criterion_reasons, a pass whose ref is wellformed but whose resolver.evidence returns Err gets DanglingEvidence with the criterion id as subject (the Err text may follow after a colon); a malformed ref keeps today's DanglingEvidence. The revision passed is verdict.revision.sha. When Bee said verified and WD did not, settle already adds claim_mismatch; keep that.\n\n(2) A production resolver ProjectResolver { root: PathBuf, ci: Box<dyn Fn(&str, &str) -> Result<(), String>> } in waggledance-core (the gh spawn closure may live in crates/waggledance/src/verification.rs). Rules: `bee-test-record:<path>#<sha>`: <path> relative, no `..`, no absolute or prefix component, and it must resolve under root (canonicalize both, require starts_with); the file parses as JSON with `head` equal to <sha>, <sha> equal to the revision, `green` true, and every `commands[].exit` equal 0 (no commands is Err). `artifact:<path>@<sha256>`: same path rules; the sha256 hex of the file bytes equals <sha256> (use sha2 if already a dependency, else add it at workspace level). `ci:<run_id>@<sha>`: <run_id> all ASCII digits, <sha> equal to the revision, then the injected ci check; in production it runs exactly [`gh`, `run`, `view`, <run_id>, `--json`, `headSha,status,conclusion`] with current_dir root and no shell, and accepts only headSha == <sha>, status completed, conclusion success; a spawn error, non-zero exit or parse error is Err. Any other prefix is Err.\n\n(3) Acceptance: Accepted only when by == Some(\"human\") AND confirmation_ref is non-empty AND scope equals the stored request's goal_id, task_id and expected_revision exactly AND resolver.confirmation(ref, scope) is Ok. ProjectResolver resolves only `confirmation:<path>@<sha256>`: same path rules and digest check as artifact; the file parses as JSON with state \"accepted\", by \"human\", and goal_id, task_id, revision each equal to the scope; anything else is Err. Declined stays human-only. A WD human row from `waggledance task accept` still wins as today.\n\n(4) verification.rs: build ProjectResolver from project_root_of(engine, run) in ingest_verdict and verdict_acceptance; when the project root cannot be found use a resolver that returns Err for everything. Store the reasons as today.\n\n(5) Unit tests with inline JSON and tempdir files: dangling bee-test-record path gives unverified with dangling_evidence and claim_mismatch; a record whose head is another sha gives unverified; a record with a non-zero exit or green false gives unverified; a `..` path and an absolute path give unverified; artifact digest mismatch gives unverified; a ci ref whose sha differs from the revision gives unverified without calling the ci check; a ci check Err gives unverified. POSITIVE CONTROLS: a real record with the right head, green and exit 0 gives verified with no reasons; a matching artifact gives verified; a ci check returning Ok gives verified. Acceptance: by agent with a resolvable confirmation gives pending; by human with confirmation_ref \"made-up\" gives pending; by human with a confirmation file whose task_id differs gives pending; POSITIVE CONTROL: by human with a matching confirmation file and digest gives accepted. Existing tests pass a resolver; an accept-everything test resolver is allowed only where the test is about something else.\n\n(6) protocol-v1.md: record the resolution rules and the `confirmation:<path>@<sha256>` form as a WD-side rule awaiting Bee agreement.\n\nNo code comments. Commit with trailer `cell: wg-14c`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core -p waggledance --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "a wellformed ref that does not resolve to a real record at the revision is never verified",
+    "accepted needs by human plus a resolved confirmation for the exact scope",
+    "a valid record and a valid human confirmation still verify and accept"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/src/bee_verdict.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no shell, no command text taken from the payload",
+    "never read the beehive repo",
+    "no change to Pi Durable, spool retry or mail flow"
+   ],
+   "open_choices": [],
+   "why": "PRD WD-02: never accept without proof; run-3a01e7572c1fca3d items A and B",
+   "out_of_scope": [
+    "Bee-side changes"
+   ]
+  },
+  "tester_rule": false,
+  "decisions": []
+ },
+ {
   "id": "wg-14t",
   "feature": "wd-goal-verification",
   "lane": "standard",
   "role": "test",
   "deps": [
    "wg-14",
-   "wg-14b"
+   "wg-14b",
+   "wg-14c"
   ],
   "title": "Run Bee's real fixtures and CLI output through the WD reader",
   "files": [
    "crates/waggledance-core/tests/fixtures/bee-verdict-v1/",
    "crates/waggledance-core/tests/bee_verdict_fixtures.rs",
-   "crates/waggledance/src/verification.rs"
+   "crates/waggledance/tests/bee_verdict_store.rs",
+   "docs/history/wd-goal-verification/reports/wg-14t.md"
   ],
   "affects_skills": [],
   "affects_specs": [],
   "read_first": [
    "docs/history/wd-goal-verification/protocol-v1.md"
   ],
-  "action": "Without reading the implementer's reasoning. Bee's bundle is at /tmp/bee-wd-exchange/08075e20c/ (fixtures/, bin/bee, outputs/<ID>.json and <ID>.exit, outputs/RUN.md, MANIFEST.sha256). If it is absent, stop and report BLOCKED naming that path. First run `sha256sum -c MANIFEST.sha256` inside it and record the result. Copy fixtures/ and outputs/ (not bin/) into crates/waggledance-core/tests/fixtures/bee-verdict-v1/ and add a SOURCE.md naming beehive SHA 08075e20c, the manifest sha256 and the bee version. Write crates/waggledance-core/tests/bee_verdict_fixtures.rs that, for every fixture, parses Bee's real stored output with the WD reader and re-derives it against the fixture's request file, asserting: F01 and F02 verified; F03 unverified wrong_revision; F04 unverified self_reported; F05 rejected ci_failed; F06 unverified evidence_missing; F07 unknown schema, unverified; F08 duplicate stores one row; F09 stale, the newer verdict is kept; F10 CI requirement lowered gives unverified ci_requirement_lowered; F11 acceptance declined, never accepted; F12 task swapped gives unverified identity_mismatch; F13 dangling ref gives unverified dangling_evidence; F14 unverified ci_cancelled; F15 rejected; X1 and X2 never verified. Add four WD-side adversarial tests built by editing a copy of F01's real output: (a) the verdict says ci.required false while the stored request says true; (b) acceptance by human with state declined; (c) task_id swapped in the verdict; (d) evidence_ref pointing to a record path that does not exist with Bee's verification still saying verified; each must be not verified, and (d) must carry claim_mismatch. Then a live run: with WAGGLEDANCE_BEE_BIN=/tmp/bee-wd-exchange/08075e20c/bin/bee, drive F01, F05, F10, F12 through the WD fetch path in a fresh dir from mktemp -d, the way RUN.md describes, and compare with the stored outputs. Record a table: fixture id, command, Bee exit, Bee verification, WD verification, WD reasons, and the WD SHA (git rev-parse HEAD). Red-check one test. No code comments. Commit with trailer `cell: wg-14t`.",
+  "action": "Without reading the implementer's reasoning. Bee's bundle is at /tmp/bee-wd-exchange/08075e20c/ (fixtures/, bin/bee, outputs/<ID>.json and <ID>.exit, outputs/RUN.md, MANIFEST.sha256). If it is absent, stop and report BLOCKED naming that path. First run `sha256sum -c MANIFEST.sha256` inside it and record the exit code, the sha256 of MANIFEST.sha256 (expected b58df20a8336e4664e5aa2f8f4c7a4bc8656722cfb7c12e09016296f570cf5f6) and of bin/bee (expected 09451727fae72a9b6f506ec2ae70428f26316b0ff7b1cccc109e582dfb55d2ac).\n\nCopy fixtures/ (with fixtures/store/) and outputs/ (not bin/) into crates/waggledance-core/tests/fixtures/bee-verdict-v1/ and add SOURCE.md naming beehive SHA 08075e20c, the manifest sha256 and `bee 2.135.0`.\n\nWrite crates/waggledance-core/tests/bee_verdict_fixtures.rs: for all 17 samples F01-F15, X1, X2, parse Bee's real stored output with the WD reader and re-derive it against the fixture's request (F10 and F12: the stored request is the .lock.request.json, since that is what WD issued) using the production resolver rooted at a fresh tempdir laid out as RUN.md describes (copy fixtures/store, rename dot-bee to .bee); inject the ci check from fixtures/store/ci/runs-*.json by databaseId. Assert: F01 and F02 verified; F03 unverified wrong_revision; F04 unverified self_reported; F05 rejected ci_failed; F06 unverified evidence_missing; F07 unknown schema, unverified; F10 unverified ci_requirement_lowered; F11 acceptance declined, never accepted; F12 unverified identity_mismatch; F13 unverified dangling_evidence; F14 unverified ci_cancelled; F15 rejected; X1 and X2 never verified and no command text from them is executed.\n\nStore-level in crates/waggledance/tests/bee_verdict_store.rs against a TEMPORARY sqlite DB in a tempdir HOME (never ~/.waggledance/registry.db): F08 ingesting F08.pre.json then F08.json stores exactly one row; F09 ingesting F09.json then the older F09.pre.json, and the reverse order, keeps the newer verdict latest and marks the older stale.\n\nFive adversarial cases A-E, each built by editing a copy of F01's real output, each NOT verified or accepted, each with a positive control beside it that IS verified or accepted: A CI lowered (the verdict drops or un-requires its CI criterion while the stored request says ci required) is not verified; B human declined is declined, never accepted; C task_id swapped in the verdict is unverified identity_mismatch; D every evidence_ref rewritten to `bee-test-record:.bee/does-not-exist.json#<same sha>`, plus a variant pointing at .bee/logs/test-results-other.json (a real file at another sha), with Bee still saying verified, is unverified with dangling_evidence and claim_mismatch; E acceptance {state accepted, by agent, confirmation_ref made-up, exact scope} and {by human, confirmation_ref made-up} are not accepted, and the positive control, a `confirmation:<path>@<sha256>` file with by human and exact scope, is accepted.\n\nThen a live run through Bee's real binary: with WAGGLEDANCE_BEE_BIN=/tmp/bee-wd-exchange/08075e20c/bin/bee, in fresh dirs from mktemp -d set up per RUN.md (env BEEHIVE_CONFIG_DIR=<P>/global), drive all 17 samples (with their pre/lock steps) through the WD fetch path (run_check/ingest_checked, or the `waggledance result` CLI with a temporary HOME) and compare each live Bee output with the stored one on exit, verification, reasons, duplicate, stale and acceptance.\n\nWrite docs/history/wd-goal-verification/reports/wg-14t.md with a table: fixture id, exact command, Bee exit, Bee verification, WD verification, WD reasons, WD acceptance, live matches stored (y/n); plus the WD SHA (git rev-parse HEAD), Bee SHA 08075e20c, and the pass/fail/ignored counts of every cargo command you ran.\n\nRed-check: temporarily bypass the wg-14c resolver call, show test D fails, restore. Skipped or ignored tests never count as passing. No code comments. Commit with trailer `cell: wg-14t`.",
   "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core -p waggledance --no-fail-fast bee_verdict",
   "must_haves": {
    "truths": [
