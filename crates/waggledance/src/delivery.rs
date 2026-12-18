@@ -1997,6 +1997,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_lost_at_the_requeue_cap_is_never_sent_once_the_workspace_recovers() {
+        let r = rig();
+        r.fake.state.lock().unwrap().workspaces_fail = true;
+        r.queue("proj-1", "run-1", "one", None);
+        for _ in 0..=MAX_RUN_ATTEMPTS {
+            r.tick().await;
+        }
+        assert_eq!(r.status("run-1"), "lost");
+        assert_eq!(
+            r.engine.run_attempts("run-1").unwrap(),
+            Some(MAX_RUN_ATTEMPTS)
+        );
+        let last = r.engine.run_transitions("run-1").unwrap().pop().unwrap();
+        assert_eq!(last.from_status.as_deref(), Some("working"));
+        assert_eq!(last.to_status, "lost");
+        assert_eq!(last.actor, "delivery");
+        assert!(last.applied);
+        assert_eq!(last.reason.as_deref(), Some("requeue cap reached"));
+        r.fake.state.lock().unwrap().workspaces_fail = false;
+        root_workspace(&r);
+        r.tick().await;
+        r.tick().await;
+        assert_eq!(r.status("run-1"), "lost");
+        assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+    }
+
+    #[tokio::test]
     async fn delivery_requeues_when_no_provider_is_available_and_never_runs() {
         let r = rig();
         r.fake.state.lock().unwrap().no_providers = true;
@@ -3227,6 +3254,25 @@ mod tests {
         assert_eq!(sent[0].0, "caller-1");
         assert!(sent[0].1.contains("late reply"), "{sent:?}");
         assert!(sent[0].1.contains("run-1"), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_on_a_lost_run_keeps_it_lost_and_stores_the_transcript() {
+        let r = rig();
+        ended_run(&r, "run-1", "corr-9", "openclaw:cl-1", "lost");
+        late_leader(&r, "the build finished\n");
+        r.sweep_at(clock(NOW)).await;
+        assert_eq!(r.status("run-1"), "lost");
+        let transcript = r.transcript("run-1");
+        assert!(transcript.starts_with("first"), "{transcript}");
+        assert!(transcript.contains(LATE_REPLY), "{transcript}");
+        assert!(transcript.contains("the build finished"), "{transcript}");
+        let last = r.engine.run_transitions("run-1").unwrap().pop().unwrap();
+        assert_eq!(last.from_status.as_deref(), Some("lost"));
+        assert_eq!(last.to_status, "lost");
+        assert_eq!(last.actor, "delivery");
+        assert_eq!(last.reason.as_deref(), Some("late reply"));
+        assert!(last.applied);
     }
 
     #[tokio::test]

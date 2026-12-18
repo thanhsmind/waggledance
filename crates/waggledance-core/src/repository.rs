@@ -4314,4 +4314,93 @@ mod tests {
         assert_eq!(s.run_attempts("r1").unwrap(), Some(MAX_RUN_ATTEMPTS));
         assert_eq!(s.get_run("r1").unwrap().unwrap().status, "working");
     }
+
+    #[test]
+    fn dismiss_on_a_done_run_is_refused_and_recorded() {
+        let s = store_with_run("done");
+        let written = s
+            .update_run_status(
+                "r1",
+                "dismissed",
+                "2026-08-16T00:02:00Z",
+                None,
+                None,
+                "dismiss",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            written,
+            StatusWrite::Refused {
+                current: "done".into()
+            }
+        );
+        assert_eq!(s.get_run("r1").unwrap().unwrap().status, "done");
+        let last = s.run_transitions("r1").unwrap().pop().unwrap();
+        assert_eq!(last.from_status.as_deref(), Some("done"));
+        assert_eq!(last.to_status, "dismissed");
+        assert_eq!(last.actor, "dismiss");
+        assert!(!last.applied);
+    }
+
+    #[test]
+    fn every_applied_write_records_its_actor_from_to_and_time() {
+        let s = store_with_run("working");
+        s.update_run_status(
+            "r1",
+            "blocked",
+            "2026-08-16T00:02:00Z",
+            None,
+            None,
+            "notify",
+            None,
+        )
+        .unwrap();
+        s.finish_run(
+            "r1",
+            "done",
+            "2026-08-16T00:03:00Z",
+            Some("reply"),
+            None,
+            "await",
+            Some("marker seen"),
+        )
+        .unwrap();
+        let rows: Vec<_> = s
+            .run_transitions("r1")
+            .unwrap()
+            .into_iter()
+            .map(|t| {
+                (
+                    t.from_status,
+                    t.to_status,
+                    t.actor,
+                    t.at,
+                    t.applied,
+                    t.reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows[1..],
+            [
+                (
+                    Some("working".to_string()),
+                    "blocked".to_string(),
+                    "notify".to_string(),
+                    "2026-08-16T00:02:00Z".to_string(),
+                    true,
+                    None,
+                ),
+                (
+                    Some("blocked".to_string()),
+                    "done".to_string(),
+                    "await".to_string(),
+                    "2026-08-16T00:03:00Z".to_string(),
+                    true,
+                    Some("marker seen".to_string()),
+                ),
+            ]
+        );
+    }
 }
