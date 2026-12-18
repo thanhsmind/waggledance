@@ -32,8 +32,8 @@ fn bee_result_f01_and_f02_verify() {
         &expectation("req-1", Some(SHA_A), &["C1", "C2"]),
     );
     let f02 = verdict("F02-audit-pass-no-ci", &expectation("req-2", None, &["C1"]));
-    assert_eq!(f01, Verdict::Verified);
-    assert_eq!(f02, Verdict::Verified);
+    assert_eq!(f01, Verdict::Verified(vec![]));
+    assert_eq!(f02, Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn bee_result_f09_late_result_still_derives_verified() {
         "F09-late-result",
         &expectation("req-9", Some(SHA_A), &["C1", "C2"]),
     );
-    assert_eq!(got, Verdict::Verified);
+    assert_eq!(got, Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn judge(value: &serde_json::Value, criteria: &[&str]) -> Verdict {
 
 #[test]
 fn bee_result_base_document_verifies() {
-    assert_eq!(judge(&base(), &["C1"]), Verdict::Verified);
+    assert_eq!(judge(&base(), &["C1"]), Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn bee_result_optional_criterion_failing_does_not_reject() {
         .push(serde_json::json!(
             {"criterion_id": "C9", "outcome": "fail", "evidence_ref": {"source": "runner"}}
         ));
-    assert_eq!(judge(&value, &["C1"]), Verdict::Verified);
+    assert_eq!(judge(&value, &["C1"]), Verdict::Verified(vec![]));
 }
 
 #[test]
@@ -184,7 +184,11 @@ fn bee_result_ci_not_required_ignores_ci_block() {
     for conclusion in ["failure", "cancelled", "missing"] {
         let mut value = base();
         value["ci"] = serde_json::json!({"required": false, "conclusion": conclusion});
-        assert_eq!(judge(&value, &["C1"]), Verdict::Verified, "{conclusion}");
+        assert_eq!(
+            judge(&value, &["C1"]),
+            Verdict::Verified(vec![]),
+            "{conclusion}"
+        );
     }
 }
 
@@ -198,6 +202,49 @@ fn bee_result_claimed_verified_but_derived_unverified_records_claim_mismatch() {
             Reason::SelfReported("C1".into()),
             Reason::ClaimMismatch {
                 claimed: Claim::Verified,
+                derived: Claim::Unverified,
+            },
+        ])
+    );
+}
+
+#[test]
+fn bee_result_claimed_unverified_but_derived_verified_records_claim_mismatch() {
+    let mut value = base();
+    value["verification"] = "unverified".into();
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Verified(vec![Reason::ClaimMismatch {
+            claimed: Claim::Unverified,
+            derived: Claim::Verified,
+        }])
+    );
+}
+
+#[test]
+fn bee_result_claimed_rejected_but_derived_verified_records_claim_mismatch() {
+    let mut value = base();
+    value["verification"] = "rejected".into();
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Verified(vec![Reason::ClaimMismatch {
+            claimed: Claim::Rejected,
+            derived: Claim::Verified,
+        }])
+    );
+}
+
+#[test]
+fn bee_result_claimed_rejected_but_derived_unverified_records_claim_mismatch() {
+    let mut value = base();
+    value["verification"] = "rejected".into();
+    value["ci"]["conclusion"] = "missing".into();
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Unverified(vec![
+            Reason::CiNotSuccess,
+            Reason::ClaimMismatch {
+                claimed: Claim::Rejected,
                 derived: Claim::Unverified,
             },
         ])
@@ -222,7 +269,7 @@ fn bee_result_minor_version_with_unknown_fields_still_parses() {
     value["criteria"][0]["new_hint"] = "x".into();
     value["ci"]["attempts"] = 2.into();
     assert!(parse_value(&value.to_string()).is_ok());
-    assert_eq!(judge(&value, &["C1"]), Verdict::Verified);
+    assert_eq!(judge(&value, &["C1"]), Verdict::Verified(vec![]));
 }
 
 #[test]

@@ -184,7 +184,7 @@ impl Reason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "verdict", content = "reasons", rename_all = "snake_case")]
 pub enum Verdict {
-    Verified,
+    Verified(Vec<Reason>),
     Unverified(Vec<Reason>),
     Rejected(Vec<Reason>),
 }
@@ -192,7 +192,7 @@ pub enum Verdict {
 impl Verdict {
     pub fn claim(&self) -> Claim {
         match self {
-            Self::Verified => Claim::Verified,
+            Self::Verified(_) => Claim::Verified,
             Self::Unverified(_) => Claim::Unverified,
             Self::Rejected(_) => Claim::Rejected,
         }
@@ -200,8 +200,9 @@ impl Verdict {
 
     pub fn reasons(&self) -> &[Reason] {
         match self {
-            Self::Verified => &[],
-            Self::Unverified(reasons) | Self::Rejected(reasons) => reasons,
+            Self::Verified(reasons) | Self::Unverified(reasons) | Self::Rejected(reasons) => {
+                reasons
+            }
         }
     }
 }
@@ -239,15 +240,13 @@ pub fn evaluate(result: &BeeResult, exp: &Expectation) -> Verdict {
         Claim::Unverified
     };
     let mut reasons = reasons;
-    if derived != Claim::Verified {
-        if let Some(claimed) = result.verification {
-            if claimed != derived {
-                reasons.push(Reason::ClaimMismatch { claimed, derived });
-            }
+    if let Some(claimed) = result.verification {
+        if claimed != derived {
+            reasons.push(Reason::ClaimMismatch { claimed, derived });
         }
     }
     match derived {
-        Claim::Verified => Verdict::Verified,
+        Claim::Verified => Verdict::Verified(reasons),
         Claim::Rejected => Verdict::Rejected(reasons),
         _ => Verdict::Unverified(reasons),
     }
