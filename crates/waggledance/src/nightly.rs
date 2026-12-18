@@ -543,3 +543,313 @@ mod tests {
         assert!(engine.nightly_review("ok").unwrap().is_none());
     }
 }
+
+#[cfg(test)]
+mod independent {
+    use super::*;
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use waggledance_core::domain::{Project, Run, RunResultRow};
+    use waggledance_core::{Config, SqliteStore};
+
+    const NOW: &str = "2026-12-18T23:30:00Z";
+    const SINCE: &str = "2026-12-18T00:00:00Z";
+    const PROJECTS: [&str; 3] = ["alpha", "beta", "gamma"];
+
+    #[derive(Default)]
+    struct FakeDoor {
+        calls: RefCell<Vec<(String, String, String)>>,
+    }
+
+    impl Dispatcher for FakeDoor {
+        fn dispatch(&self, project: &str, task: &str, request_id: &str) -> Result<String> {
+            let mut calls = self.calls.borrow_mut();
+            calls.push((project.into(), task.into(), request_id.into()));
+            Ok(format!("fake-{}", calls.len()))
+        }
+    }
+
+    impl FakeDoor {
+        fn projects(&self) -> Vec<String> {
+            self.calls.borrow().iter().map(|c| c.0.clone()).collect()
+        }
+    }
+
+    struct World {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        engine: Engine,
+    }
+
+    fn now() -> OffsetDateTime {
+        OffsetDateTime::parse(NOW, &Rfc3339).unwrap()
+    }
+
+    fn world() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let engine = Engine::new(
+            SqliteStore::open(&root.join("state").join("registry.db")).unwrap(),
+            Config::default(),
+        );
+        for id in PROJECTS {
+            let project_root = root.join("projects").join(id);
+            std::fs::create_dir_all(project_root.join(".bee")).unwrap();
+            std::fs::write(project_root.join(".bee").join("config.toml"), "x = 1\n").unwrap();
+            engine
+                .store
+                .upsert_project(&Project {
+                    id: id.into(),
+                    name: id.into(),
+                    root_path: project_root,
+                    created_at: "2026-12-01T00:00:00Z".into(),
+                    last_seen_at: "2026-12-01T00:00:00Z".into(),
+                    orchestration_enabled: true,
+                })
+                .unwrap();
+        }
+        let w = World {
+            _dir: dir,
+            root,
+            engine,
+        };
+        w.run("a1", "alpha", "lost", Some("pane vanished"));
+        w.run("a2", "alpha", "done", None);
+        w.result("a2", "alpha", "rejected", "[\"criterion c1 failed\"]");
+        w.run("b1", "beta", "done", None);
+        w.result("b1", "beta", "verified", "[]");
+        w.run("g1", "gamma", "timeout", Some("no signal"));
+        w
+    }
+
+    impl World {
+        fn run(&self, id: &str, project: &str, status: &str, reason: Option<&str>) {
+            self.engine
+                .store
+                .insert_leader_run(
+                    &Run {
+                        id: id.into(),
+                        project_id: project.into(),
+                        pane_id: "paseo:p".into(),
+                        preset_label: None,
+                        task: "t".into(),
+                        baseline: String::new(),
+                        marker: "m".into(),
+                        status: "working".into(),
+                        created_at: "2026-12-18T10:00:00Z".into(),
+                        updated_at: "2026-12-18T10:00:00Z".into(),
+                    },
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    &Default::default(),
+                )
+                .unwrap();
+            self.engine
+                .store
+                .update_run_status(
+                    id,
+                    status,
+                    "2026-12-18T11:00:00Z",
+                    None,
+                    None,
+                    "test",
+                    reason,
+                )
+                .unwrap();
+        }
+
+        fn result(&self, id: &str, project: &str, verification: &str, reasons: &str) {
+            self.engine
+                .store
+                .insert_run_result(&RunResultRow {
+                    run_id: Some(id.into()),
+                    request_id: Some(format!("req-{id}")),
+                    project_id: project.into(),
+                    schema: Some("bee.result/v1".into()),
+                    digest: format!("d-{id}"),
+                    raw: "{}".into(),
+                    verification: verification.into(),
+                    reasons: reasons.into(),
+                    bee_claim: None,
+                    received_at: "2026-12-18T12:00:00Z".into(),
+                    late: false,
+                })
+                .unwrap();
+        }
+
+        fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
+            fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        walk(&path, out);
+                    } else {
+                        let bytes = std::fs::read(&path).unwrap();
+                        out.push((path, bytes));
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(&self.root.join("projects"), &mut out);
+            out.sort();
+            out
+        }
+
+        fn top_level(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+
+        fn run_ids(&self) -> Vec<String> {
+            PROJECTS
+                .iter()
+                .flat_map(|p| self.engine.store.list_runs(p, 1000).unwrap())
+                .map(|r| r.id)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn replaying_an_event_id_yields_one_report_and_one_dispatch_per_failing_project() {
+        let w = world();
+        let door = FakeDoor::default();
+        let first = review(&w.engine, &door, "night-1", Some(SINCE), now()).unwrap();
+        assert_eq!(door.projects(), vec!["alpha", "gamma"]);
+        let replay = review(
+            &w.engine,
+            &door,
+            "night-1",
+            Some(SINCE),
+            now() + Duration::hours(1),
+        )
+        .unwrap();
+        assert_eq!(first, replay);
+        assert_eq!(door.projects(), vec!["alpha", "gamma"]);
+        let stored = w.engine.nightly_review("night-1").unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&stored.report_json).unwrap(),
+            first
+        );
+        assert_eq!(
+            w.engine.latest_nightly_review().unwrap().unwrap().event_id,
+            "night-1"
+        );
+    }
+
+    #[test]
+    fn a_project_with_no_failures_is_neither_dispatched_nor_listed() {
+        let w = world();
+        let door = FakeDoor::default();
+        let report = review(&w.engine, &door, "night-1", None, now()).unwrap();
+        assert!(!door.projects().contains(&"beta".to_string()));
+        assert!(report["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["project_id"] != "beta"));
+    }
+
+    #[test]
+    fn every_request_id_is_nightly_event_project() {
+        let w = world();
+        let door = FakeDoor::default();
+        let report = review(&w.engine, &door, "evt.2026-12-18_x", None, now()).unwrap();
+        let calls = door.calls.borrow();
+        assert_eq!(calls.len(), 2);
+        for (project, _, request_id) in calls.iter() {
+            assert_eq!(request_id, &format!("nightly:evt.2026-12-18_x:{project}"));
+        }
+        for p in report["projects"].as_array().unwrap() {
+            assert_eq!(
+                p["request_id"],
+                format!(
+                    "nightly:evt.2026-12-18_x:{}",
+                    p["project_id"].as_str().unwrap()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_review_has_nothing_to_re_measure_against() {
+        let w = world();
+        let report = review(&w.engine, &FakeDoor::default(), "night-1", None, now()).unwrap();
+        assert_eq!(report["remeasure"]["against"], Value::Null);
+        for row in report["remeasure"]["projects"].as_array().unwrap() {
+            assert_eq!(row["previous"], Value::Null);
+            assert_eq!(row["delta"], Value::Null);
+        }
+    }
+
+    #[test]
+    fn re_measure_compares_with_the_previous_stored_review() {
+        let w = world();
+        let previous = json!({
+            "event_id": "night-0",
+            "created_at": "2026-12-17T23:30:00Z",
+            "projects": [
+                {"project_id": "alpha", "failure_count": 5},
+                {"project_id": "delta", "failure_count": 2},
+            ],
+        });
+        assert!(w
+            .engine
+            .insert_nightly_review(&NightlyReview {
+                event_id: "night-0".into(),
+                created_at: "2026-12-17T23:30:00Z".into(),
+                report_json: previous.to_string(),
+            })
+            .unwrap());
+        let report = review(&w.engine, &FakeDoor::default(), "night-1", None, now()).unwrap();
+        assert_eq!(report["since"], "2026-12-17T23:30:00Z");
+        assert_eq!(report["remeasure"]["against"], "night-0");
+        let row = |id: &str| {
+            report["remeasure"]["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["project_id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(
+            row("alpha"),
+            json!({"project_id": "alpha", "previous": 5, "current": 2, "delta": -3})
+        );
+        assert_eq!(
+            row("delta"),
+            json!({"project_id": "delta", "previous": 2, "current": 0, "delta": -2})
+        );
+        assert_eq!(
+            row("gamma"),
+            json!({"project_id": "gamma", "previous": 0, "current": 1, "delta": 1})
+        );
+    }
+
+    #[test]
+    fn a_review_writes_no_schedule_no_framework_file_and_no_run_of_its_own() {
+        let w = world();
+        let files_before = w.files();
+        let top_before = w.top_level();
+        let runs_before = w.run_ids();
+        let door = FakeDoor::default();
+        review(&w.engine, &door, "night-1", Some(SINCE), now()).unwrap();
+        review(&w.engine, &door, "night-1", Some(SINCE), now()).unwrap();
+        assert_eq!(w.files(), files_before);
+        assert_eq!(w.top_level(), top_before);
+        assert_eq!(w.run_ids(), runs_before);
+        assert!(w.engine.store.list_upkeep_ticks().unwrap().is_empty());
+        assert!(w.engine.store.list_upkeep_dispatches().unwrap().is_empty());
+        assert_eq!(door.calls.borrow().len(), 2);
+        for (_, task, _) in door.calls.borrow().iter() {
+            assert!(task.contains("Do not edit framework files"), "{task}");
+        }
+    }
+}
