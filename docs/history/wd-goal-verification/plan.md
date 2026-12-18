@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 11; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 12; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -58,6 +58,8 @@ Slice 3 (plan rev 11; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t af
 | wg-24t | Independently prove the timeout kills only the command's tree and the doctor snippet ignores line endings | crates/waggledance/src/reply.rs, crates/waggledance/src/doctor.rs, docs/history/wd-goal-verification/reports/wg-24t.md | wg-24 | the unrelated process survives the timeout; command and grandchild are gone after the timeout; CRLF and mixed templates give the LF snippet; each new test goes red when its fix is reverted | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance doctor:: |
 | wg-25 | Refuse transitive dependency cycles including on replay, assert the final status when every provider fails, retry ETXTBSY in the upkeep git test | crates/waggledance-core/src/engine.rs, crates/waggledance-core/src/repository.rs, crates/waggledance/src/mcp.rs, crates/waggledance/src/delivery.rs, crates/waggledance/src/upkeep.rs, docs/history/wd-goal-verification/protocol-v1.md | wg-24t | a transitive cycle of three or more hops is refused at dispatch; a replay that would close a cycle is refused; a different-deps replay is reported, an identical one returns the existing run; the final status and reason after every provider fails are asserted; the upkeep real_git test retries ETXTBSY | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance upkeep:: |
 | wg-25t | Independently prove transitive and replay cycles are refused and the all-providers-failed status is final | crates/waggledance/tests/dependency_cycles.rs, crates/waggledance/src/delivery.rs, docs/history/wd-goal-verification/reports/wg-25t.md | wg-25 | transitive and replay cycles are refused through the real surface; the all-providers-failed run ends lost with the reason; the tests go red without the transitive walk | PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" cargo test -p waggledance delivery:: |
+| wg-27 | Format reply.rs and waggledance_home.rs and drop the new doc comment on data_dir_choice | crates/waggledance/src/reply.rs, crates/waggledance/tests/waggledance_home.rs, crates/waggledance-core/src/config.rs | wg-25t | `cargo fmt --all --check` is clean and no new comment remains | cargo fmt --check + clippy + reply:: + waggledance_home |
+| wg-27t | Independently confirm wg-27 changes only formatting and the three comment lines | docs/history/wd-goal-verification/reports/wg-27t.md | wg-27 | a report proving the diff is format-only | cargo fmt --check + reply:: + waggledance_home |
 
 Cell packets for the current slice:
 
@@ -1300,6 +1302,81 @@ Cell packets for the current slice:
     "no change outside the listed files"
    ],
    "why": "an independent tester confirms WD-04 and WD-09",
+   "out_of_scope": [
+    "production code"
+   ]
+  }
+ },
+ {
+  "id": "wg-27",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": ["wg-25t"],
+  "title": "Format reply.rs and waggledance_home.rs and drop the new doc comment on data_dir_choice",
+  "files": [
+   "crates/waggledance/src/reply.rs",
+   "crates/waggledance/tests/waggledance_home.rs",
+   "crates/waggledance-core/src/config.rs"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": ["docs/history/wd-goal-verification/CONTEXT.md"],
+  "action": "CI runs `cargo fmt --all --check` before clippy and tests, and it reports three diffs: crates/waggledance/src/reply.rs (two hunks, around lines 143 and 826) and crates/waggledance/tests/waggledance_home.rs (around line 121). Run `cargo fmt --all` and keep only the changes it makes to those two files. Also delete the three-line `///` doc comment directly above `fn data_dir_choice` in crates/waggledance-core/src/config.rs (it starts \"The data directory for an env value\"); the repo forbids new code comments. Touch nothing else: no other comment, line or behaviour. Commit with trailer `cell: wg-27`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance -p waggledance-core --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance reply:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test waggledance_home",
+  "must_haves": {
+   "truths": [
+    "cargo fmt --all --check is clean",
+    "data_dir_choice carries no doc comment",
+    "no behaviour change"
+   ],
+   "artifacts": [
+    "crates/waggledance/src/reply.rs",
+    "crates/waggledance/tests/waggledance_home.rs",
+    "crates/waggledance-core/src/config.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no change beyond rustfmt output and the three comment lines"
+   ],
+   "why": "the CI format check fails on wg-24 and wg-23t output, and wg-23 added a doc comment the no-comments rule forbids",
+   "out_of_scope": ["release.yml", "any other comment in config.rs"]
+  }
+ },
+ {
+  "id": "wg-27t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-27"
+  ],
+  "title": "Independently confirm wg-27 changes only formatting and the three comment lines",
+  "files": [
+   "docs/history/wd-goal-verification/reports/wg-27t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md"
+  ],
+  "action": "Without reading the implementer's reasoning, check the wg-27 commit: `cargo fmt --all --check` is clean; `git diff -w --ignore-blank-lines <wg-27>^ <wg-27>` shows no change except the removed `///` lines above fn data_dir_choice; no other file changed; `rg -n '^\\s*///' crates/waggledance-core/src/config.rs` no longer lists those three lines; clippy and the reply:: and waggledance_home tests pass. Write reports/wg-27t.md with the commands, their output counts and a verdict line. Commit with trailer `cell: wg-27t`.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance reply:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test waggledance_home",
+  "must_haves": {
+   "truths": [
+    "the wg-27 diff is rustfmt output plus the three removed comment lines",
+    "fmt check, reply:: and waggledance_home are green"
+   ],
+   "artifacts": [
+    "docs/history/wd-goal-verification/reports/wg-27t.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no change to source files",
+    "no code comments"
+   ],
+   "why": "a code cell never certifies itself",
    "out_of_scope": [
     "production code"
    ]
