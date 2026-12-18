@@ -1962,3 +1962,142 @@ mod drift_and_hooks_tests {
         assert_eq!(hook_bin_state(&f), HookBin::Ready);
     }
 }
+
+#[cfg(test)]
+mod drift_and_hooks_independent_tests {
+    use super::*;
+
+    fn bin(path: &str, version: Option<&str>, size: u64, mtime: u64) -> BinFacts {
+        BinFacts {
+            path: PathBuf::from(path),
+            version: version.map(str::to_string),
+            size: Some(size),
+            mtime: Some(mtime),
+        }
+    }
+
+    fn daemon(version: &str) -> runtime::DaemonInfo {
+        runtime::DaemonInfo {
+            pid: 1,
+            started_at: "2026-12-18T00:00:00Z".into(),
+            version: Some(version.into()),
+        }
+    }
+
+    fn installed_settings() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/settings.json");
+        std::fs::read_to_string(path).expect("repo .claude/settings.json written by bee")
+    }
+
+    fn project_with_bee_dir(with_bin: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".bee/bin")).unwrap();
+        if with_bin {
+            let bee = dir.path().join(".bee/bin/bee");
+            std::fs::write(&bee, "#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bee, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        dir
+    }
+
+    #[test]
+    fn matching_versions_everywhere_are_ok() {
+        let current = bin("/home/u/.cargo/bin/waggledance", Some("1.2.3"), 4096, 100);
+        let on_path = bin("/home/u/.cargo/bin/waggledance", Some("1.2.3"), 4096, 100);
+        let c = binary_drift_verdict(
+            Some((&daemon("1.2.3"), Some(&current))),
+            Some(&on_path),
+            &current,
+        );
+        assert_eq!(c.status, Status::Ok, "{}", c.detail);
+        assert!(c.detail.contains("1.2.3"), "{}", c.detail);
+        assert_eq!(daemon_version_verdict("daemon", Some("1.2.3"), "1.2.3").0, Status::Ok);
+    }
+
+    #[test]
+    fn a_copy_with_the_same_size_and_mtime_is_not_drift() {
+        let current = bin("/opt/wd/waggledance", Some("1.2.3"), 4096, 100);
+        let copy = bin("/usr/local/bin/waggledance", Some("1.2.3"), 4096, 100);
+        let c = binary_drift_verdict(Some((&daemon("1.2.3"), Some(&copy))), Some(&copy), &current);
+        assert_eq!(c.status, Status::Ok, "{}", c.detail);
+    }
+
+    #[test]
+    fn a_daemon_on_another_version_warns_and_names_both() {
+        let current = bin("/a/waggledance", Some("1.2.3"), 4096, 100);
+        let c = binary_drift_verdict(Some((&daemon("1.2.0"), None)), None, &current);
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("1.2.0") && c.detail.contains("1.2.3"), "{}", c.detail);
+        assert!(c.detail.contains("waggledance restart"), "{}", c.detail);
+        assert_eq!(daemon_version_verdict("daemon", Some("1.2.0"), "1.2.3").0, Status::Manual);
+    }
+
+    #[test]
+    fn a_path_binary_on_another_version_warns() {
+        let current = bin("/a/waggledance", Some("1.2.3"), 4096, 100);
+        let stale = bin("/b/waggledance", Some("1.1.0"), 2048, 50);
+        let c = binary_drift_verdict(None, Some(&stale), &current);
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("/b/waggledance") && c.detail.contains("1.1.0"), "{}", c.detail);
+    }
+
+    #[test]
+    fn installed_bin_and_settings_are_ok() {
+        let dir = project_with_bee_dir(true);
+        let facts = [ProjectHooks {
+            name: "alpha".into(),
+            bin: hook_bin_state(&dir.path().join(".bee/bin/bee")),
+            settings: Some(installed_settings()),
+        }];
+        let c = bee_hooks_verdict(&facts);
+        assert_eq!(c.status, Status::Ok, "{}", c.detail);
+    }
+
+    #[test]
+    fn a_missing_bee_binary_warns_for_that_project() {
+        let dir = project_with_bee_dir(false);
+        let state = hook_bin_state(&dir.path().join(".bee/bin/bee"));
+        assert_eq!(state, HookBin::Missing);
+        let facts = [ProjectHooks {
+            name: "alpha".into(),
+            bin: state,
+            settings: Some(installed_settings()),
+        }];
+        let c = bee_hooks_verdict(&facts);
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("alpha: .bee/bin/bee is missing"), "{}", c.detail);
+        assert!(!c.detail.contains("lacks"), "{}", c.detail);
+    }
+
+    #[test]
+    fn settings_without_hooks_warn() {
+        let dir = project_with_bee_dir(true);
+        let ready = hook_bin_state(&dir.path().join(".bee/bin/bee"));
+        let facts = [
+            ProjectHooks {
+                name: "bare".into(),
+                bin: ready,
+                settings: Some(r#"{"permissions":{"allow":[]},"hooks":{}}"#.into()),
+            },
+            ProjectHooks {
+                name: "nofile".into(),
+                bin: ready,
+                settings: None,
+            },
+            ProjectHooks {
+                name: "good".into(),
+                bin: ready,
+                settings: Some(installed_settings()),
+            },
+        ];
+        let c = bee_hooks_verdict(&facts);
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("bare: .claude/settings.json lacks"), "{}", c.detail);
+        assert!(c.detail.contains("nofile: .claude/settings.json lacks"), "{}", c.detail);
+        assert!(!c.detail.contains("good:"), "{}", c.detail);
+    }
+}
