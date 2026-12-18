@@ -450,6 +450,157 @@ Cell packets for the current slice:
   },
   "tester_rule": true,
   "decisions": []
+ },
+ {
+  "id": "wg-17",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-16t"
+  ],
+  "title": "Make the Unix-only test fixtures run on the Windows CI job and run every test binary there",
+  "files": [
+   "crates/waggledance/src/agent_cli.rs",
+   "crates/waggledance/src/board.rs",
+   "crates/waggledance/src/mcp.rs",
+   "crates/waggledance/src/reply.rs",
+   "crates/waggledance/src/setup.rs",
+   "crates/waggledance/src/wake.rs",
+   ".github/workflows/ci.yml"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md",
+   "docs/history/wd-goal-verification/plan.md"
+  ],
+  "action": "PRD WD-06 asks for a green CI at the pushed SHA. ci run https://github.com/thanhsmind/waggledance/actions/runs/50294760979 at 95d54a5: job test-windows ran only the first test binary (unittests src/main.rs of waggledance: 880 passed, 11 failed, 3 ignored) and stopped, so no other binary ran on Windows. The 11 failures, with the exact panic text: (1) agent_cli::tests::one_project_state_lists_worktree_rows_and_the_rollup_counts_them (agent_cli.rs:1235 git_in) and board::tests::{a_live_working_run_for_the_feature_makes_the_worktree_in_flight, an_elapsed_budget_stops_the_probe_and_flags_truncation, the_supervisor_board_lists_unpromoted_worktrees_with_a_dispatch_answer} (board.rs:897 sh, via repo_with_unpromoted_branch): std::fs::canonicalize on Windows returns a verbatim path \\\\?\\C:\\...; `git worktree add` with it fails `fatal: could not create leading directories of '//?/C:/...': Invalid argument`. (2) mcp::tests::panes_keep_what_the_project_owns_and_publish_no_name_or_title (mcp.rs:3491, left Null right \"Blocked\"): the fixture formats `cwd = inside.display()` raw into a JSON string literal, so a Windows path with backslashes makes the session file invalid JSON. (3) reply::tests::{command_runner_delivers_stdin_and_refuses_relative_argv0 (`route command /bin/sh must be an absolute path`), dot_a_and_dot_b_fixture_commands_receive_only_their_own_events (left (3,0,0,0) right (0,3,0,0)), timeout_counts_as_a_failure_and_kills_the_command}: the fixture argv0 `/bin/sh` is not an absolute path on Windows. (4) wake::tests::wake_cli_run_awaits_a_child_inside_the_running_runtime: `/bin/echo` and `/bin/sh` do not exist on Windows (os error 3). (5) setup::tests::openclaw_workspace_follows_the_configured_agent_id (left \"C:/srv/main\" right \"/srv/main\"): the fixture's absolute workspace `/srv/main` is not absolute on Windows. Fix each in test code only: (1) strip the verbatim prefix from the canonicalized temp path in those test helpers (a test-only helper; on non-Windows it returns the path unchanged); (2) build the session JSON so the cwd is JSON-escaped (serde_json); (3)(4) a test-only helper giving an absolute shell path: on unix exactly \"/bin/sh\" (and keep /bin/echo on unix), on Windows the absolute path of sh.exe found on PATH (Git for Windows on the runner), with echo done through that shell on Windows only; (5) use an absolute path native to the platform in the fixture JSON (serialized with serde_json) and assert against that same path. Every assertion stays, with the same expected values on Linux; Linux behaviour of every test stays identical. Then in .github/workflows/ci.yml change only the test-windows Test step to `cargo test --workspace --no-fail-fast` so every test binary runs and reports. If a fixture fix exposes product code (non-test) that mishandles a Windows path, stop and return [BLOCKED] naming the product function: product behaviour outside the PRD is the owner's gate. Not in scope: doctor::agent_instruction_tests::snippet_strips_preamble (product reads include_str! with \"\\n---\\n\" on a CRLF checkout; owner gate) and the delivery mode flake. Windows cannot be compiled locally; the Linux suite plus the CI Windows job is the proof, run by the leader after push.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy --workspace --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --bin waggledance --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "each of the 11 fixtures uses a path or program valid on Windows",
+    "every assertion and expected value is unchanged on Linux",
+    "the test-windows job runs every test binary with --no-fail-fast",
+    "no non-test code changes"
+   ],
+   "artifacts": [
+    ".github/workflows/ci.yml"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no cfg that removes a test on Windows, no removed or weakened assertion, no skipped job",
+    "no change to doctor.rs, delivery.rs or any non-test code",
+    "no change to the Linux test job",
+    "no change to Pi Durable, spool retry or mail flow",
+    "never write ~/.waggledance/registry.db"
+   ],
+   "open_choices": [],
+   "why": "PRD WD-06: CI green at the pushed SHA; owner 2026-12-18: fix harness and PRD regressions only, never skip or take Linux only",
+   "out_of_scope": [
+    "doctor CRLF snippet (product, owner gate)",
+    "delivery mode flake",
+    "release.yml macOS runner (owner gate)"
+   ]
+  },
+  "tester_rule": true,
+  "decisions": [],
+  "full_suite_reason": "test fixtures in six modules of the waggledance binary change; the whole unit-test binary is the related scope"
+ },
+ {
+  "id": "wg-17t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-17"
+  ],
+  "title": "Check the Windows fixture fixes keep every assertion and the Linux suite unchanged",
+  "files": [
+   "docs/history/wd-goal-verification/reports/wg-17t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/plan.md"
+  ],
+  "action": "Without reading the implementer's reasoning. For each of the 11 tests wg-17 touched (agent_cli one_project_state_lists_worktree_rows_and_the_rollup_counts_them; board a_live_working_run_for_the_feature_makes_the_worktree_in_flight, an_elapsed_budget_stops_the_probe_and_flags_truncation, the_supervisor_board_lists_unpromoted_worktrees_with_a_dispatch_answer; mcp panes_keep_what_the_project_owns_and_publish_no_name_or_title; reply command_runner_delivers_stdin_and_refuses_relative_argv0, dot_a_and_dot_b_fixture_commands_receive_only_their_own_events, timeout_counts_as_a_failure_and_kills_the_command; setup openclaw_workspace_follows_the_configured_agent_id; wake wake_cli_run_awaits_a_child_inside_the_running_runtime) compare its body at wg-17's parent and at wg-17: list every assert line before and after; any removed or weakened assertion, any #[ignore], any cfg that removes a test on Windows is a failure. Confirm wg-17's diff touches only #[cfg(test)] items and the test-windows Test step of .github/workflows/ci.yml (now with --no-fail-fast), and that the Linux test job is unchanged. Run workspace clippy and `cargo test --workspace --no-fail-fast` at wg-17 and at its parent (a detached worktree under .bee/tmp, removed after) and compare passed/failed/ignored per binary; they must be equal. Windows cannot be compiled locally; say so; the CI test-windows job at the pushed SHA is the leader's to run. Write docs/history/wd-goal-verification/reports/wg-17t.md with the per-test assert table and the counts.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy --workspace --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test --workspace --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "every assertion in the 11 tests is kept",
+    "Linux suite counts equal at wg-17 and its parent",
+    "only test code and the test-windows step changed"
+   ],
+   "artifacts": [
+    "docs/history/wd-goal-verification/reports/wg-17t.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no change to code; report only",
+    "never write ~/.waggledance/registry.db"
+   ],
+   "open_choices": [],
+   "why": "owner 2026-12-18: keep coverage and assertions, independent check, full suite",
+   "out_of_scope": [
+    "running Windows locally",
+    "doctor CRLF snippet",
+    "delivery mode flake"
+   ]
+  },
+  "tester_rule": true,
+  "decisions": [],
+  "full_suite_reason": "the cell's proof is equal per-binary Linux counts across the workspace at wg-17 and its parent"
+ },
+ {
+  "id": "wg-14r",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-16t"
+  ],
+  "title": "Independently re-confirm the two production fixes wg-14t made, F01-F09 on a temp DB, A-E and the real Bee CLI",
+  "files": [
+   "crates/waggledance/tests/bee_wg14_recheck.rs",
+   "docs/history/wd-goal-verification/reports/wg-14r.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "crates/waggledance/tests/bee_verdict_store.rs"
+  ],
+  "action": "wg-14t was a tester cell but changed production code (commit 78ea0fa on main, replayed as 5d136b4 on origin/feat/wd-goal-verification): (1) crates/waggledance-core/src/bee_verdict.rs: the eight top-level string fields of Verdict read null as empty, so Bee's exit-2 output (sample F07, project/goal/task/profile null) parses and reads unverified with identity_mismatch instead of being refused as Malformed; (2) repository.rs, engine.rs, verification.rs: insert_verdict_result takes Bee's own stale flag and stores the row stale when Bee says so or when it is older, so for F09 (two verdicts with the same generated_at) a late evt-old after evt-new stays stale and evt-new stays the latest. Without reading wg-14t's reasoning, re-confirm both from the protocol: write crates/waggledance/tests/bee_wg14_recheck.rs that drives the real waggledance binary (CARGO_BIN_EXE_waggledance) with HOME set to a tempdir (assert the DB sits under it; never open ~/.waggledance/registry.db) over the bundle /tmp/bee-wd-exchange/08075e20c (fixtures/store, dot-bee renamed to .bee): F01 to F09 ingested through `waggledance result ingest --file` into that temp DB with `result show` for each, expected values from the protocol and the bundle's expected outputs; F07 ingests and reads unverified with identity_mismatch; F09 in both orders keeps evt-new latest and evt-old stale. Red check: in a detached worktree of the current HEAD under .bee/tmp, revert only fix (1) and run the F07 test, then revert only fix (2) and run the F09 test; each must fail for the stated reason; record exit codes and panic text; remove the worktree. Also rerun at the current HEAD: `cargo test -p waggledance-core --test bee_verdict_fixtures` (A-E adversarial and F cases) and `WAGGLEDANCE_BEE_BIN=/tmp/bee-wd-exchange/08075e20c/bin/bee cargo test -p waggledance --test bee_verdict_store -- --ignored` (live Bee 2.135.0; check `sha256sum -c MANIFEST.sha256` first). Write docs/history/wd-goal-verification/reports/wg-14r.md: SHA under test, the commit each fix landed in on main and feat, per-sample table, red/green exit codes, every command. Ignored tests never count as passing. No real UAT.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test bee_wg14_recheck --no-fail-fast",
+  "must_haves": {
+   "truths": [
+    "F07 null identity parses and reads unverified identity_mismatch through the binary",
+    "F09 keeps evt-new latest and evt-old stale in both orders on a temp DB",
+    "each fix reverted alone turns its test red",
+    "A-E and live Bee 2.135.0 rerun at the current SHA"
+   ],
+   "artifacts": [
+    "docs/history/wd-goal-verification/reports/wg-14r.md"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no production code change",
+    "never write ~/.waggledance/registry.db",
+    "never record a real UAT"
+   ],
+   "open_choices": [],
+   "why": "owner 2026-12-18: re-confirm independently the two production changes a tester wrote",
+   "out_of_scope": [
+    "changing the fixes",
+    "choosing a trusted human-decision source"
+   ]
+  },
+  "tester_rule": true,
+  "decisions": []
  }
 ]
 ```
