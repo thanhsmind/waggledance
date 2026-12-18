@@ -3421,8 +3421,8 @@ mod tests {
                 r#"{{"id": "s1", "started_at": "{now}", "last_heartbeat": "{now}",
                      "activity": {{"state": "blocked", "event": "PermissionRequest",
                                    "tool_name": "Bash", "at": "{now}", "pane": "w1:p1",
-                                   "cwd": "{cwd}", "feature": "widget-polish"}}}}"#,
-                cwd = inside.display()
+                                   "cwd": {cwd}, "feature": "widget-polish"}}}}"#,
+                cwd = serde_json::to_string(&inside.to_string_lossy()).unwrap()
             ),
         );
 

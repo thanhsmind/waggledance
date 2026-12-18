@@ -30,7 +30,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   test-windows:
     runs-on: windows-latest
@@ -51,4 +51,4 @@ jobs:
           Write-Host "install.ps1 parsed OK"
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast

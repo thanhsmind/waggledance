@@ -710,14 +710,33 @@ mod tests {
         assert_eq!(engine.prune_inbox("9999-01-01T00:00:00Z").unwrap(), 1);
     }
 
+    fn test_sh() -> String {
+        if cfg!(windows) {
+            std::env::var_os("PATH")
+                .and_then(|p| {
+                    std::env::split_paths(&p)
+                        .map(|d| d.join("sh.exe"))
+                        .find(|c| c.is_file())
+                })
+                .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files\Git\bin\sh.exe"))
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            "/bin/sh".to_string()
+        }
+    }
+
     #[tokio::test]
     async fn wake_cli_run_awaits_a_child_inside_the_running_runtime() {
-        let out = cli_run(&["/bin/echo".to_string(), "hello".to_string()])
-            .await
-            .unwrap();
+        let echo = if cfg!(windows) {
+            vec![test_sh(), "-c".to_string(), "echo hello".to_string()]
+        } else {
+            vec!["/bin/echo".to_string(), "hello".to_string()]
+        };
+        let out = cli_run(&echo).await.unwrap();
         assert_eq!(out.trim(), "hello");
         let err = cli_run(&[
-            "/bin/sh".to_string(),
+            test_sh(),
             "-c".to_string(),
             "echo boom >&2; exit 3".to_string(),
         ])

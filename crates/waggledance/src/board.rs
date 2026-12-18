@@ -886,6 +886,14 @@ mod tests {
         assert!(stray.asks.is_empty(), "{:?}", stray.asks);
     }
 
+    fn plain_canonical(path: &std::path::Path) -> std::path::PathBuf {
+        let canonical = std::fs::canonicalize(path).unwrap();
+        match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(plain) if cfg!(windows) => std::path::PathBuf::from(plain),
+            _ => canonical,
+        }
+    }
+
     fn sh(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -899,7 +907,7 @@ mod tests {
 
     fn repo_with_unpromoted_branch() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap().join("main");
+        let root = plain_canonical(dir.path()).join("main");
         std::fs::create_dir(&root).unwrap();
         sh(&root, &["init", "-q", "-b", "main"]);
         sh(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
