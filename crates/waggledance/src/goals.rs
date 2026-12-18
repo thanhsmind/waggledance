@@ -129,6 +129,16 @@ pub fn create(
 
 pub fn attach(engine: &Engine, id: &str, project: &str, task: &str, run: &str) -> Result<Value> {
     let run = crate::verification::resolve_run(engine, run)?;
+    if let Some(request) = crate::verification::stored_request(engine, &run)? {
+        if request.goal_id != id || request.task_id != task {
+            return Err(anyhow!(
+                "run {} has a stored request for goal {} task {}, not goal {id} task {task}",
+                run.id,
+                request.goal_id,
+                request.task_id
+            ));
+        }
+    }
     engine.attach_goal_task(id, project, task, &run.id)?;
     show(engine, id)
 }
@@ -396,6 +406,54 @@ mod tests {
         let err = artifact(&engine, "nope", "summary", "m1", "r", None).unwrap_err();
         assert!(err.to_string().contains("no such goal: nope"));
         assert_eq!(count(&engine, "goal_artifacts"), 0);
+    }
+
+    #[test]
+    fn attach_refuses_a_run_whose_stored_request_names_another_goal_or_task() {
+        let engine = engine_with_runs(&[true; 3]);
+        create_meeting_goal(&engine);
+        crate::verification::author_request(
+            &engine,
+            "run-recorder",
+            crate::verification::RequestSpec {
+                goal_id: "meeting-pipeline".into(),
+                task_id: "meeting-job".into(),
+                event_id: "ev-1".into(),
+                profile: "code".into(),
+                criteria: vec!["C1".into()],
+                expected_revision: None,
+                ci_required: false,
+                ci_checks: Vec::new(),
+                depends_on: Vec::new(),
+            },
+        )
+        .unwrap();
+        let err = attach(
+            &engine,
+            "meeting-pipeline",
+            "recorder",
+            "other-job",
+            "run-recorder",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("stored request"), "{err}");
+        let shown = show(&engine, "meeting-pipeline").unwrap();
+        let recorder = shown["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["project_id"] == "recorder")
+            .unwrap();
+        assert!(recorder["run_id"].is_null(), "{recorder}");
+        attach(
+            &engine,
+            "meeting-pipeline",
+            "recorder",
+            "meeting-job",
+            "run-recorder",
+        )
+        .unwrap();
     }
 
     #[test]

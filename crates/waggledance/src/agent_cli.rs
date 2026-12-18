@@ -320,6 +320,45 @@ fn build(command: &Command) -> Result<Call> {
                     put(&mut args, "check", check.then(|| json!(true)));
                     args
                 }
+                ResultAction::Request {
+                    run,
+                    goal,
+                    task,
+                    event,
+                    profile,
+                    criteria,
+                    expected_revision,
+                    ci_required,
+                    ci_checks,
+                    depends_on,
+                } => {
+                    let mut args = json!({
+                        "action": "request",
+                        "run_id": run,
+                        "goal_id": goal,
+                        "task_id": task,
+                        "event_id": event,
+                        "profile": profile,
+                        "criteria": criteria,
+                    });
+                    put(
+                        &mut args,
+                        "expected_revision",
+                        expected_revision.as_ref().map(|r| json!(r)),
+                    );
+                    put(&mut args, "ci_required", ci_required.then(|| json!(true)));
+                    put(
+                        &mut args,
+                        "ci_checks",
+                        (!ci_checks.is_empty()).then(|| json!(ci_checks)),
+                    );
+                    put(
+                        &mut args,
+                        "depends_on",
+                        (!depends_on.is_empty()).then(|| json!(depends_on)),
+                    );
+                    args
+                }
                 ResultAction::Show { run_id } => json!({ "action": "show", "run_id": run_id }),
             };
             Call {
@@ -1372,6 +1411,38 @@ mod tests {
         assert_eq!(
             call.args,
             json!({ "action": "ingest", "run_id": "run-1", "check": true })
+        );
+        let call = build(&parse(&[
+            "result",
+            "request",
+            "--run",
+            "run-1",
+            "--goal",
+            "g",
+            "--task",
+            "t",
+            "--event",
+            "ev",
+            "--profile",
+            "code",
+            "--criterion",
+            "C1",
+            "--criterion",
+            "C2",
+            "--expected-revision",
+            "abc123",
+            "--ci-required",
+            "--ci-check",
+            "CI",
+        ]))
+        .unwrap();
+        assert_eq!(
+            call.args,
+            json!({
+                "action": "request", "run_id": "run-1", "goal_id": "g", "task_id": "t",
+                "event_id": "ev", "profile": "code", "criteria": ["C1", "C2"],
+                "expected_revision": "abc123", "ci_required": true, "ci_checks": ["CI"]
+            })
         );
         let call = build(&parse(&["task", "c1", "accept", "--override-unverified"])).unwrap();
         assert_eq!(

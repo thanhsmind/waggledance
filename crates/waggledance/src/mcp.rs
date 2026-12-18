@@ -450,12 +450,24 @@ fn result_schema() -> Value {
     when `check` is true), re-derives verified, unverified or rejected against the run's stored request \
     (never upgrading Bee's own verdict), stores it once per event and never changes the run's status; a legacy \
     bee.result/v1 is stored as unverified; \
+    `request` authors and stores the run's bee-verify-request/1 (goal_id, task_id, event_id, profile, criteria and optional \
+    expected_revision, ci_required, ci_checks, depends_on), never replaces a stored one, and returns it; a run with no \
+    stored request is never verified; \
     `show` returns the stored verification, reasons and result. A run with no stored result reads unverified.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["ingest", "show"] },
+                "action": { "type": "string", "enum": ["ingest", "request", "show"] },
                 "run_id": { "type": "string", "description": "Run id or request id" },
+                "goal_id": { "type": "string", "description": "request only" },
+                "task_id": { "type": "string", "description": "request only" },
+                "event_id": { "type": "string", "description": "request only" },
+                "profile": { "type": "string", "description": "request only" },
+                "criteria": { "type": "array", "items": { "type": "string" }, "description": "Required criterion ids, at least one — request only" },
+                "expected_revision": { "type": "string", "description": "request only" },
+                "ci_required": { "type": "boolean", "description": "request only" },
+                "ci_checks": { "type": "array", "items": { "type": "string" }, "description": "Defaults to CI and Windows — request only" },
+                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "request only" },
                 "file": { "type": "string", "description": "Path of a bee result JSON file — ingest only" },
                 "fetch": { "type": "boolean", "description": "Fetch the verdict from the project's bee — ingest only" },
                 "check": { "type": "boolean", "description": "Have the project's bee re-check the stored request — ingest only" }
@@ -625,6 +637,45 @@ fn handle_report(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
     }
 }
 
+fn request_spec(args: &Value) -> anyhow::Result<crate::verification::RequestSpec> {
+    let text = |key: &str| -> anyhow::Result<String> {
+        args.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| anyhow::anyhow!("\"{key}\" is required"))
+    };
+    let list = |key: &str| -> anyhow::Result<Vec<String>> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow::anyhow!("\"{key}\" must be strings"))
+                })
+                .collect(),
+            Some(_) => Err(anyhow::anyhow!("\"{key}\" must be an array")),
+        }
+    };
+    Ok(crate::verification::RequestSpec {
+        goal_id: text("goal_id")?,
+        task_id: text("task_id")?,
+        event_id: text("event_id")?,
+        profile: text("profile")?,
+        criteria: list("criteria")?,
+        expected_revision: args
+            .get("expected_revision")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        ci_required: args.get("ci_required").and_then(Value::as_bool) == Some(true),
+        ci_checks: list("ci_checks")?,
+        depends_on: list("depends_on")?,
+    })
+}
+
 fn handle_result(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
     let arg = |key: &str| {
         args.get(key)
@@ -636,6 +687,8 @@ fn handle_result(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
     };
     let outcome = match arg("action") {
         Some("show") => crate::verification::show(engine, run_id),
+        Some("request") => request_spec(args)
+            .and_then(|spec| crate::verification::author_request(engine, run_id, spec)),
         Some("ingest") => {
             let flag = |key: &str| args.get(key).and_then(Value::as_bool) == Some(true);
             match (arg("file"), flag("fetch"), flag("check")) {
@@ -656,7 +709,7 @@ fn handle_result(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
             return tool_error(
                 id,
                 &format!(
-                    "unknown action {}: use ingest or show",
+                    "unknown action {}: use ingest, request or show",
                     other.unwrap_or_default()
                 ),
             )

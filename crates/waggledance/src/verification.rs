@@ -5,8 +5,8 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use waggledance_core::bee_result::{content_digest, evaluate_raw, Expectation, Verdict};
 use waggledance_core::bee_verdict::{
-    acceptance_state, is_verdict_schema, parse_verdict, rederive, unknown_schema_derived,
-    AcceptanceState, Request, RequestCriterion, Verdict as BeeVerdict, VerdictError,
+    acceptance_state, is_verdict_schema, parse_verdict, rederive, rederive_without_request,
+    unknown_schema_derived, AcceptanceState, Request, RequestCi, RequestCriterion, VerdictError,
     REQUEST_SCHEMA,
 };
 use waggledance_core::domain::{Run, RunAcceptance, RunExpectation, RunResultRow};
@@ -81,30 +81,79 @@ fn legacy_expectation(engine: &Engine, run: &Run, raw: &Value) -> Result<Expecta
     })
 }
 
-pub fn stored_request(engine: &Engine, run: &Run, verdict: Option<&BeeVerdict>) -> Result<Request> {
-    if let Some(body) = engine.run_request_body(&run.id)? {
-        return Request::from_json(&body).map_err(|e| anyhow!("{e}"));
+pub fn stored_request(engine: &Engine, run: &Run) -> Result<Option<Request>> {
+    engine
+        .run_request_body(&run.id)?
+        .map(|body| Request::from_json(&body).map_err(|e| anyhow!("{e}")))
+        .transpose()
+}
+
+pub struct RequestSpec {
+    pub goal_id: String,
+    pub task_id: String,
+    pub event_id: String,
+    pub profile: String,
+    pub criteria: Vec<String>,
+    pub expected_revision: Option<String>,
+    pub ci_required: bool,
+    pub ci_checks: Vec<String>,
+    pub depends_on: Vec<String>,
+}
+
+fn checked_field(name: &str, value: &str) -> Result<()> {
+    if valid_request_id(value) {
+        return Ok(());
     }
-    let RunExpectation {
-        expected_revision,
-        criteria,
-    } = engine.run_expectation(&run.id)?;
-    let ids = criteria.unwrap_or_else(|| {
-        verdict
-            .map(|v| v.criteria.iter().map(|c| c.criterion_id.clone()).collect())
-            .unwrap_or_default()
-    });
-    let adopt = |pick: fn(&BeeVerdict) -> &str| verdict.map(pick).unwrap_or_default().to_string();
+    Err(anyhow!("{name} {value:?} is not [A-Za-z0-9._:-]{{1,128}}"))
+}
+
+fn build_request(request_id: String, project: String, spec: RequestSpec) -> Result<Request> {
+    checked_field("request id", &request_id)?;
+    checked_field("goal", &spec.goal_id)?;
+    checked_field("task", &spec.task_id)?;
+    checked_field("event", &spec.event_id)?;
+    checked_field("profile", &spec.profile)?;
+    if spec.criteria.is_empty() {
+        return Err(anyhow!("a request needs at least one --criterion"));
+    }
+    for (name, values) in [
+        ("criterion", &spec.criteria),
+        ("ci check", &spec.ci_checks),
+        ("depends-on", &spec.depends_on),
+    ] {
+        for value in values {
+            checked_field(name, value)?;
+        }
+    }
+    if let Some(revision) = &spec.expected_revision {
+        checked_field("expected revision", revision)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Some(dup) = spec.criteria.iter().find(|id| !seen.insert(id.as_str())) {
+        return Err(anyhow!("criterion {dup:?} is listed twice"));
+    }
+    let ci = if spec.ci_required && !spec.ci_checks.is_empty() {
+        RequestCi {
+            required: true,
+            checks: spec.ci_checks,
+        }
+    } else {
+        RequestCi {
+            required: spec.ci_required,
+            ..RequestCi::default()
+        }
+    };
     Ok(Request {
         schema: REQUEST_SCHEMA.to_string(),
-        request_id: run_request_id(engine, run)?,
-        event_id: adopt(|v| &v.event_id),
-        project: run.project_id.clone(),
-        goal_id: adopt(|v| &v.goal_id),
-        task_id: adopt(|v| &v.task_id),
-        profile: adopt(|v| &v.profile),
-        expected_revision,
-        criteria: ids
+        request_id,
+        event_id: spec.event_id,
+        project,
+        goal_id: spec.goal_id,
+        task_id: spec.task_id,
+        profile: spec.profile,
+        expected_revision: spec.expected_revision,
+        criteria: spec
+            .criteria
             .into_iter()
             .map(|criterion_id| RequestCriterion {
                 criterion_id,
@@ -114,11 +163,42 @@ pub fn stored_request(engine: &Engine, run: &Run, verdict: Option<&BeeVerdict>) 
                 evidence_kind: String::new(),
             })
             .collect(),
-        ci: Default::default(),
-        budget: Value::Null,
-        depends_on: Vec::new(),
-        issued_at: String::new(),
+        ci,
+        budget: json!({}),
+        depends_on: spec.depends_on,
+        issued_at: now_rfc3339(),
     })
+}
+
+pub fn author_request(engine: &Engine, run_or_request: &str, spec: RequestSpec) -> Result<Value> {
+    let run = resolve_run(engine, run_or_request)?;
+    let mut request = build_request(run_request_id(engine, &run)?, run.project_id.clone(), spec)?;
+    if let Some(stored) = stored_request(engine, &run)? {
+        request.issued_at = stored.issued_at.clone();
+        let body = serde_json::to_string(&request)?;
+        if engine.run_request_body(&run.id)?.as_deref() != Some(body.as_str()) {
+            return Err(anyhow!(
+                "run {} already has a stored request that differs; a stored request is never replaced",
+                run.id
+            ));
+        }
+        return Ok(serde_json::to_value(&request)?);
+    }
+    engine.set_run_request_body(&run.id, &serde_json::to_string(&request)?)?;
+    engine.set_run_expectation(
+        &run.id,
+        &RunExpectation {
+            expected_revision: request.expected_revision.clone(),
+            criteria: Some(
+                request
+                    .criteria
+                    .iter()
+                    .map(|c| c.criterion_id.clone())
+                    .collect(),
+            ),
+        },
+    )?;
+    Ok(serde_json::to_value(&request)?)
 }
 
 fn result_row(
@@ -232,9 +312,14 @@ fn ingest_verdict(engine: &Engine, run: &Run, raw_json: &str) -> Result<Value> {
             }));
         }
     };
-    let request = stored_request(engine, run, Some(&verdict))?;
-    let derived = rederive(&verdict, &request);
-    let acceptance = acceptance_state(&verdict, &request);
+    let request = stored_request(engine, run)?;
+    let (derived, acceptance) = match &request {
+        Some(request) => (
+            rederive(&verdict, request),
+            acceptance_state(&verdict, request),
+        ),
+        None => (rederive_without_request(&verdict), AcceptanceState::Pending),
+    };
     let reasons = serde_json::to_value(&derived.reasons)?;
     let bee_claim = verdict.verification.map(|v| v.as_str().to_string());
     let row = result_row(
@@ -371,7 +456,12 @@ pub fn ingest_fetched(engine: &Engine, run_or_request: &str) -> Result<Value> {
 pub fn ingest_checked(engine: &Engine, run_or_request: &str) -> Result<Value> {
     let run = resolve_run(engine, run_or_request)?;
     let root = project_root_of(engine, &run)?;
-    let request = stored_request(engine, &run, None)?;
+    let request = stored_request(engine, &run)?.ok_or_else(|| {
+        anyhow!(
+            "run {} has no stored request; author one with `waggledance result request` first",
+            run.id
+        )
+    })?;
     let raw = check_verdict(&root, &request)?;
     ingest(engine, &run.id, &raw)
 }
@@ -395,9 +485,9 @@ fn verdict_acceptance(engine: &Engine, run_id: &str, raw: &str) -> AcceptanceSta
     let Ok(Some(run)) = engine.get_run(run_id) else {
         return AcceptanceState::Pending;
     };
-    match stored_request(engine, &run, Some(&verdict)) {
-        Ok(request) => acceptance_state(&verdict, &request),
-        Err(_) => AcceptanceState::Pending,
+    match stored_request(engine, &run) {
+        Ok(Some(request)) => acceptance_state(&verdict, &request),
+        _ => AcceptanceState::Pending,
     }
 }
 
@@ -678,6 +768,148 @@ mod tests {
         assert!(reason_codes(&out).contains(&"identity_mismatch".to_string()));
         assert_eq!(out["bee_claim"], "verified");
         assert!(reason_codes(&out).contains(&"claim_mismatch".to_string()));
+    }
+
+    #[test]
+    fn a_swapped_identity_field_is_unverified_identity_mismatch_against_the_stored_body() {
+        for (field, value) in [
+            ("task_id", "t-swapped"),
+            ("goal_id", "g-swapped"),
+            ("event_id", "ev-swapped"),
+            ("profile", "audit"),
+        ] {
+            let engine = engine_with_request("working");
+            let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+            verdict[field] = json!(value);
+            let out = ingest_value(&engine, &verdict);
+            assert_eq!(out["verification"], "unverified", "{field}");
+            let reasons = out["reasons"].to_string();
+            assert!(reasons.contains("identity_mismatch"), "{field}: {reasons}");
+            assert!(reasons.contains(field), "{field}: {reasons}");
+        }
+    }
+
+    #[test]
+    fn no_stored_body_is_unverified_even_for_a_fully_passing_verdict() {
+        let engine = engine_with_run("working");
+        let out = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
+        assert_eq!(out["verification"], "unverified");
+        assert_eq!(out["acceptance"], "pending");
+        assert!(reason_codes(&out).contains(&"identity_mismatch".to_string()));
+        assert!(out["reasons"].to_string().contains("no stored request"));
+        assert_eq!(facts(&engine, "run-1").unwrap().verification, "unverified");
+    }
+
+    #[test]
+    fn no_stored_body_never_accepts_a_verdict_acceptance() {
+        let engine = engine_with_run("done");
+        let mut verdict = verdict_json("ev-1", "2026-12-18T00:00:02Z");
+        verdict["acceptance"] = json!({
+            "state": "accepted", "by": "human", "at": "2026-12-18T01:00:00Z",
+            "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
+            "confirmation_ref": "mailbox:ok-1"
+        });
+        assert_eq!(ingest_value(&engine, &verdict)["acceptance"], "pending");
+        assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "pending");
+    }
+
+    #[test]
+    fn check_without_a_stored_body_refuses_naming_the_request_verb() {
+        let engine = engine_with_run("working");
+        let err = ingest_checked(&engine, "run-1").unwrap_err().to_string();
+        assert!(err.contains("waggledance result request"), "{err}");
+        assert_eq!(count_rows(&engine), 0);
+    }
+
+    fn spec() -> RequestSpec {
+        RequestSpec {
+            goal_id: "g-1".into(),
+            task_id: "t-1".into(),
+            event_id: "ev-1".into(),
+            profile: "code".into(),
+            criteria: vec!["C1".into()],
+            expected_revision: Some(SHA_A.into()),
+            ci_required: false,
+            ci_checks: Vec::new(),
+            depends_on: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_authored_request_round_trips_and_makes_the_verdict_verifiable() {
+        let engine = engine_with_run("working");
+        let out = author_request(&engine, "run-1", spec()).unwrap();
+        let request = Request::from_json(&out.to_string()).unwrap();
+        assert_eq!(request.schema, REQUEST_SCHEMA);
+        assert_eq!(request.request_id, "req-1");
+        assert_eq!(request.project, "waggledance");
+        assert_eq!(request.goal_id, "g-1");
+        assert_eq!(request.task_id, "t-1");
+        assert_eq!(request.event_id, "ev-1");
+        assert_eq!(request.profile, "code");
+        assert_eq!(request.expected_revision.as_deref(), Some(SHA_A));
+        assert_eq!(request.ci.checks, vec!["CI", "Windows"]);
+        assert!(!request.ci.required);
+        assert!(!request.issued_at.is_empty());
+        assert_eq!(
+            stored_request(&engine, &engine.get_run("run-1").unwrap().unwrap()).unwrap(),
+            Some(request)
+        );
+        let expectation = engine.run_expectation("run-1").unwrap();
+        assert_eq!(expectation.criteria, Some(vec!["C1".to_string()]));
+        assert_eq!(expectation.expected_revision.as_deref(), Some(SHA_A));
+        let verdict = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
+        assert_eq!(verdict["verification"], "verified", "{verdict}");
+    }
+
+    #[test]
+    fn an_authored_request_carries_the_ci_flags() {
+        let engine = engine_with_run("working");
+        let mut with_ci = spec();
+        with_ci.ci_required = true;
+        with_ci.ci_checks = vec!["Lint".into()];
+        with_ci.depends_on = vec!["req-0".into()];
+        let request = Request::from_json(
+            &author_request(&engine, "run-1", with_ci)
+                .unwrap()
+                .to_string(),
+        )
+        .unwrap();
+        assert!(request.ci.required);
+        assert_eq!(request.ci.checks, vec!["Lint"]);
+        assert_eq!(request.depends_on, vec!["req-0"]);
+    }
+
+    #[test]
+    fn authoring_the_same_request_again_is_a_no_op_and_a_different_one_refuses() {
+        let engine = engine_with_run("working");
+        let first = author_request(&engine, "run-1", spec()).unwrap();
+        let body = engine.run_request_body("run-1").unwrap().unwrap();
+        assert_eq!(author_request(&engine, "run-1", spec()).unwrap(), first);
+        assert_eq!(engine.run_request_body("run-1").unwrap().unwrap(), body);
+
+        let mut other = spec();
+        other.task_id = "t-other".into();
+        let err = author_request(&engine, "run-1", other)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("never replaced"), "{err}");
+        assert_eq!(engine.run_request_body("run-1").unwrap().unwrap(), body);
+    }
+
+    #[test]
+    fn authoring_refuses_bad_ids_and_an_empty_criteria_list_and_stores_nothing() {
+        let engine = engine_with_run("working");
+        let mut bad = spec();
+        bad.task_id = "t 1; rm".into();
+        assert!(author_request(&engine, "run-1", bad).is_err());
+        let mut none = spec();
+        none.criteria.clear();
+        assert!(author_request(&engine, "run-1", none).is_err());
+        let mut twice = spec();
+        twice.criteria = vec!["C1".into(), "C1".into()];
+        assert!(author_request(&engine, "run-1", twice).is_err());
+        assert_eq!(engine.run_request_body("run-1").unwrap(), None);
     }
 
     #[test]

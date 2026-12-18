@@ -4,7 +4,9 @@ Locked by the Bee and WD leaders at beehive SHA `08075e20c`. It supersedes the W
 
 ## 1. Request (WD → Bee), `bee-verify-request/1`
 
-WD stores the request with the run and writes it to a file for `bee verdict check`. Bee never runs a command found in a payload.
+WD authors the request, stores it with the run and writes it to a file for `bee verdict check`. Bee never runs a command found in a payload.
+
+Authoring: `waggledance result request --run <id> --goal <goal_id> --task <task_id> --event <event_id> --profile <profile> --criterion <id> (repeatable, at least one) [--expected-revision <sha>] [--ci-required] [--ci-check <name> (repeatable)] [--depends-on <id> (repeatable)]`, or the MCP tool `waggledance_result` with `action: request` and the same fields (`goal_id`, `task_id`, `event_id`, `profile`, `criteria`, `expected_revision`, `ci_required`, `ci_checks`, `depends_on`). `request_id` and `project` come from the run, `issued_at` is the time of authoring, every criterion is required, and `ci.checks` stays `["CI","Windows"]` unless `--ci-check` names others with `--ci-required`. Every id is validated as `[A-Za-z0-9._:-]{1,128}`. The request is stored whole (`runs.request`) with the expectation (criteria ids, `expected_revision`) and printed so it can be handed to `bee verdict check --request`. A stored request is never replaced: authoring again with the same fields returns the stored one, with different fields it refuses. `goal attach` refuses a run whose stored request names another `goal_id` or `task_id`.
 
 Fields: `schema`, `request_id`, `event_id`, `project`, `goal_id`, `task_id`, `profile`, `expected_revision` (nullable), `criteria[{criterion_id, text, required, scope[], evidence_kind}]`, `ci{required: bool, checks: [string]}` (`checks` defaults to `["CI","Windows"]`), `budget`, `depends_on[]`, `issued_at`.
 
@@ -26,11 +28,13 @@ WD runs one fixed argv, no shell, in the project root, with the binary `<project
 | `bee verdict show --request-id <id> --json` | 0 found, 1 none |
 | `bee verdict check --request <file> --json` | 0 verdict, 2 usage or unknown schema (the JSON still parses and reads as unverified) |
 
-The request id is validated as `[A-Za-z0-9._:-]{1,128}` before any spawn. The `check` file is written by WD from the stored request.
+The request id is validated as `[A-Za-z0-9._:-]{1,128}` before any spawn. The `check` file is written by WD from the stored request only; a run with no stored request makes `result ingest --check` refuse with an error naming `waggledance result request`.
 
 ## 4. WD re-check
 
 WD derives its own verification with the pure function `rederive(verdict, stored_request)`. Bee's `verification` is a claim: WD never upgrades it, and the result is the stricter of the two (`rejected` > `unverified` > `verified`).
+
+With no stored request WD adopts nothing from the verdict: the result is `unverified` with `identity_mismatch` (subject `no stored request`), acceptance reads `pending`, and Bee's `rejected` stays `rejected`. A legacy expectation-only run still reads its criteria but can never be verified.
 
 WD's own rules:
 
