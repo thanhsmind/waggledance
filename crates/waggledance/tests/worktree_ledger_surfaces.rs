@@ -10,6 +10,14 @@ struct Fleet {
     plain: String,
 }
 
+fn plain_canonical(path: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap();
+    match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) if cfg!(windows) => PathBuf::from(plain),
+        _ => canonical,
+    }
+}
+
 fn git_ok(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .arg("-C")
@@ -83,7 +91,7 @@ fn register(home: &Path, root: &Path) -> String {
 
 fn fleet() -> Fleet {
     let home = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(home.path()).unwrap();
+    let base = plain_canonical(home.path());
     std::fs::create_dir_all(base.join(".waggledance")).unwrap();
     std::fs::write(
         base.join(".waggledance/config.toml"),

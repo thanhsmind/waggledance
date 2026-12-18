@@ -7,3 +7,5 @@
 .bee/deferred-queue.jsonl merge=union
 .bee/wave-ledger.jsonl merge=union
 # BEE:END
+
+crates/waggledance-core/tests/fixtures/** -text
