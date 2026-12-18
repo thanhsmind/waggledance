@@ -5088,6 +5088,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ten_upkeep_runs_drain_over_several_slow_rounds_under_the_cap_with_owner_work_first() {
+        let r = settled_rig(limited(LimitsConfig {
+            max_active_upkeep: Some(2),
+            ..LimitsConfig::default()
+        }));
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(300);
+        let upkeep: Vec<String> = (0..10).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-k{n}-1"));
+        }
+        let upkeep_tasks: Vec<String> = upkeep.iter().map(|id| format!("task {id}")).collect();
+        let began = std::time::Instant::now();
+        let mut running = JoinSet::new();
+        let mut owner_queued = false;
+        let mut owner_started = false;
+        let mut rounds = 0;
+        let mut seen_upkeep = 0;
+        for iteration in 0..60 {
+            r.delivery.tick(&mut running).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            while let Some(done) = running.try_join_next() {
+                done.unwrap();
+            }
+            assert!(r.engine.active_load().unwrap().upkeep <= 2, "{iteration}");
+            let started_upkeep = r
+                .started_tasks()
+                .iter()
+                .filter(|t| upkeep_tasks.contains(t))
+                .count();
+            if started_upkeep > seen_upkeep {
+                rounds += 1;
+                seen_upkeep = started_upkeep;
+            }
+            if owner_queued && !owner_started {
+                assert_ne!(r.status("run-owner"), "queued", "{iteration}");
+                assert!(still_queued(&r, &upkeep) >= 4, "{iteration}");
+                owner_started = true;
+            }
+            if !owner_queued && started_upkeep >= 2 {
+                r.queue("proj-1", "run-owner", "owner goal", Some("lead"));
+                owner_queued = true;
+            }
+            let terminal = |id: &String| matches!(r.status(id).as_str(), "done" | "lost");
+            if upkeep.iter().all(terminal) {
+                break;
+            }
+        }
+        while let Some(done) = running.join_next().await {
+            done.unwrap();
+        }
+        let elapsed = began.elapsed();
+        assert!(owner_started);
+        for id in &upkeep {
+            assert!(matches!(r.status(id).as_str(), "done" | "lost"), "{id}");
+        }
+        let started = r.started_tasks();
+        for task in upkeep_tasks.iter().chain(["owner goal".to_string()].iter()) {
+            assert_eq!(started.iter().filter(|t| *t == task).count(), 1, "{task}");
+        }
+        assert_eq!(started.len(), 11);
+        assert!(rounds >= 5, "{rounds}");
+        assert!(elapsed >= Duration::from_millis(5 * 300), "{elapsed:?}");
+    }
+
+    #[tokio::test]
     async fn a_full_project_holds_its_queue_while_another_project_keeps_sending() {
         let r = settled_rig(limited(LimitsConfig {
             max_active_per_project: Some(2),
