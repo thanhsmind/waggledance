@@ -191,8 +191,39 @@ fn send(
                         }
                     }
                 }
+                let family: Vec<String> = engine
+                    .runs_for_corr(corr)?
+                    .into_iter()
+                    .map(|r| r.run.id)
+                    .collect();
+                let mut waiting: Vec<String> = Vec::new();
+                for other in engine.list_open_runs()? {
+                    if family.contains(&other.run.id) {
+                        continue;
+                    }
+                    let Some(id) = other.run.pane_id.strip_prefix("paseo:") else {
+                        continue;
+                    };
+                    let mut corrs = vec![other.run.id.as_str()];
+                    if let Some(request) = other.request_id.as_deref() {
+                        corrs.push(request);
+                        if let Some((head, _)) = request.split_once(':') {
+                            corrs.push(head);
+                        }
+                    }
+                    let reported = corrs.into_iter().try_fold(false, |seen, c| {
+                        Ok::<_, anyhow::Error>(
+                            seen || engine.result_mail_since(c, &other.run.created_at)?,
+                        )
+                    })?;
+                    if !reported {
+                        waiting.push(id.to_string());
+                    }
+                }
                 for leader in leaders {
-                    engine.release_hold(&leader)?;
+                    if !waiting.contains(&leader) {
+                        engine.release_hold(&leader)?;
+                    }
                 }
             }
             Ok(Ok(MailOutcome::Wd(seq)))

@@ -7415,4 +7415,89 @@ mod tests {
             assert!(!header.contains("lead-g"), "{caller:?}: {header}");
         }
     }
+
+    fn shared_pane_with_y(o: &Observed) {
+        open_on(
+            &o.r,
+            "run-y",
+            "corr-Y",
+            &format!("{PASEO_PANE_PREFIX}{}", o.a),
+            "working",
+            "2026-10-14T14:00:07Z",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_result_mail_for_one_corr_keeps_another_corrs_wait_on_a_shared_leader() {
+        let mut o = observed().await;
+        shared_pane_with_y(&o);
+        assert_eq!(o.r.status("run-p"), "working");
+        mail_result(&o.home, "corr-Y");
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_some());
+        ticks(&o.r, 4).await;
+        assert_eq!(o.r.status("run-p"), "working");
+        mail_result(&o.home, CORR_P);
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_none());
+        finish(&mut o.set).await;
+        assert_eq!(o.r.status("run-p"), "done");
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_a_mail_for_one_corr_keeps_the_hold_until_the_other_corr_reports() {
+        let mut o = observed().await;
+        shared_pane_with_y(&o);
+        o.set.shutdown().await;
+        let db = db_of(&o.home);
+        let r = reopened(o.r, &db);
+        assert!(!r.delivery.state.lock().unwrap().recovered);
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        mail_result(&o.home, "corr-Y");
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_some());
+        for _ in 0..20 {
+            r.delivery.tick(&mut set).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(r.status("run-p"), "working");
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_some());
+        mail_result(&o.home, CORR_P);
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_none());
+        finish(&mut set).await;
+        assert_eq!(r.status("run-p"), "done");
+    }
+
+    #[tokio::test]
+    async fn a_result_mail_keeps_the_hold_when_its_task_leader_is_the_one_another_corr_waits_on() {
+        let mut o = observed().await;
+        shared_pane_with_y(&o);
+        o.r.engine
+            .insert_task("corr-Y", "proj-1", &now_rfc3339())
+            .unwrap();
+        o.r.engine
+            .mark_task_delivered("corr-Y", &o.a, &now_rfc3339())
+            .unwrap();
+        o.r.engine
+            .update_run_status("run-y", "done", &now_rfc3339(), None, None, "test", None)
+            .unwrap();
+        o.r.engine.set_run_pane("run-y", "paseo:pending").unwrap();
+        mail_result(&o.home, "corr-Y");
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_some());
+        assert_eq!(o.r.status("run-p"), "working");
+        o.set.shutdown().await;
+    }
 }
