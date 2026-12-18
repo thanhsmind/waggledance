@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 8; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 9; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -753,6 +753,89 @@ Cell packets for the current slice:
    ]
   },
   "full_suite_reason": "the tester compares per-binary passed/failed/ignored counts at wg-19 and its parent, which needs every binary"
+ },
+ {
+  "id": "wg-20",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "code",
+  "deps": [
+   "wg-18"
+  ],
+  "title": "Read a not_required acceptance claim as pending on ingest, the same as show",
+  "files": [
+   "crates/waggledance-core/src/bee_verdict.rs",
+   "docs/knowledge/areas/goal-verification.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/CONTEXT.md",
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "docs/history/wd-goal-verification/reports/wg-14r.md"
+  ],
+  "action": "Reproduced at ea9d33f through the real binary on a temp DB (cargo test -p waggledance --test bee_wg14_recheck -- wg14r_f02 wg14r_f07 --nocapture): `waggledance result ingest` prints acceptance not_required for F02 (verified) and F07 (unverified, reasons identity_mismatch, wrong_revision, evidence_missing, unknown_schema_version), while `waggledance result show` prints pending for the same stored row. Cause: bee_verdict.rs fn acceptance_state maps AcceptanceKind::NotRequired to AcceptanceState::NotRequired; verification.rs ingest_verdict prints that value, while verification.rs facts() (used by show, decorate, runs) maps everything except Accepted/Declined to pending. The locked contract decides it: CONTEXT D3 says acceptance is pending|accepted|declined, actor human only; protocol-v1.md section 5 says accepted and declined count only under their rules and 'Anything else reads pending'. Fix in bee_verdict.rs only: acceptance_state returns Pending for a verdict acceptance state not_required (any by), and remove the AcceptanceState::NotRequired variant and its as_str arm so the value cannot be produced again. Update the one unit test in bee_verdict.rs (human_declined_is_declined_and_other_states_stay_pending) so the not_required case asserts Pending; that assertion encoded the bug, name it in the cap. Do not touch verification.rs, the trust rule, NoTrustedSource, the declined rules, the confirmation rules or verification derivation. Add one sentence to docs/knowledge/areas/goal-verification.md: a Bee acceptance state not_required reads pending on every surface (ingest, show, runs), per CONTEXT D3 and protocol section 5. Run the verify and paste the counts.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core --lib bee_verdict && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core --test bee_verdict_fixtures && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --lib verification && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test bee_wg14_recheck --test bee_acceptance_trust --test bee_verdict_store",
+  "must_haves": {
+   "truths": [
+    "result ingest and result show give the same acceptance for every Bee sample",
+    "a not_required acceptance claim reads pending and never accepted or not_required",
+    "verification, declined by human, the trusted-source rule and the anti-forgery cases are unchanged"
+   ],
+   "artifacts": [
+    "crates/waggledance-core/src/bee_verdict.rs"
+   ],
+   "key_links": [],
+   "prohibitions": [
+    "no code comments",
+    "no #[ignore], no cfg gate",
+    "no change outside the listed files"
+   ],
+   "why": "WD-02 keeps verification and acceptance apart; one stored row must not read two acceptance values on two surfaces",
+   "out_of_scope": [
+    "verification.rs",
+    "the Windows HOME seam",
+    "release or CI files"
+   ]
+  }
+ },
+ {
+  "id": "wg-20t",
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "role": "test",
+  "deps": [
+   "wg-20"
+  ],
+  "title": "Prove ingest and show agree on acceptance before and after a re-read and a restart",
+  "files": [
+   "crates/waggledance/tests/bee_acceptance_parity.rs",
+   "docs/history/wd-goal-verification/reports/wg-20t.md"
+  ],
+  "affects_skills": [],
+  "affects_specs": [],
+  "read_first": [
+   "docs/history/wd-goal-verification/protocol-v1.md",
+   "crates/waggledance/tests/bee_wg14_recheck.rs"
+  ],
+  "action": "Without reading the implementer's reasoning. Write crates/waggledance/tests/bee_acceptance_parity.rs, driving the real waggledance binary (env!(\"CARGO_BIN_EXE_waggledance\")) on a temp HOME and temp DB, with the same guards as bee_wg14_recheck.rs (assert the DB is under the temp HOME and is not the real ~/.waggledance/registry.db), the vendored bundle crates/waggledance-core/tests/fixtures/bee-verdict-v1 resolved from CARGO_MANIFEST_DIR, and a stored request seeded the way bee_wg14_recheck.rs seeds it. Cases: (1) F02: ingest prints verification verified and acceptance pending; show prints the same; (2) F07: verification unverified, reasons include identity_mismatch and Bee's unknown_schema_version, acceptance pending on ingest and show, no field from the unreadable identity adopted (project/goal/task in show equal the stored request or absent, never F07's nulls), never verified, never accepted; (3) every other sample output in the bundle whose ingest succeeds: ingest acceptance equals show acceptance and is never not_required; (4) declined: a copy of a sample with acceptance {state declined, by human, scope = stored request} reads declined on ingest and show; (5) forgery: acceptance {state not_required or accepted, by human, correct scope, a confirmation file written by the test} reads pending on both. For each case read show twice (re-read) and again after a restart: a fresh waggledance process after the previous one exited, and also MCP stdio (`waggledance mcp`, tools/call waggledance_result action show) from a new process; all reads must agree. Prove the test bites: run it at wg-20's parent commit (git worktree under .bee/tmp, removed after) and paste the failing lines (ingest not_required vs show pending), then green at wg-20. Also run bee_acceptance_trust, bee_verdict_store, bee_wg14_recheck and bee_verdict_fixtures green at wg-20. Write docs/history/wd-goal-verification/reports/wg-20t.md: case table (ingest / show / re-read / restart / MCP), red-at-parent lines, green counts, and anything skipped. No #[ignore], no cfg gate.",
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --tests -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance --test bee_acceptance_parity --test bee_acceptance_trust --test bee_wg14_recheck --test bee_verdict_store && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core --test bee_verdict_fixtures",
+  "must_haves": {
+   "truths": [
+    "the new test fails at wg-20's parent and passes at wg-20",
+    "ingest, show, re-read, restart and MCP give one acceptance per case",
+    "F02 stays verified and F07 stays unverified with unknown_schema_version, neither accepted",
+    "declined by human stays declined and forged acceptance stays pending"
+   ],
+   "artifacts": [
+    "crates/waggledance/tests/bee_acceptance_parity.rs",
+    "docs/history/wd-goal-verification/reports/wg-20t.md"
+   ],
+   "why": "an independent regression proves both surfaces read the locked acceptance rule from the stored row, across processes",
+   "out_of_scope": [
+    "production code"
+   ]
+  }
  }
 ]
 ```
