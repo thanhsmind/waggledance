@@ -6534,4 +6534,349 @@ mod tests {
         set_route_env(&[]);
         std::fs::remove_dir_all(&project.root_path).ok();
     }
+
+    const WG4T_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn wg4t_fixture_path(name: &str) -> String {
+        format!(
+            "{}/../waggledance-core/tests/fixtures/bee-result-v1/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    fn wg4t_run(id: &str, project_id: &str, status: &str) -> Run {
+        Run {
+            id: id.into(),
+            project_id: project_id.into(),
+            pane_id: "paseo:a".into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: String::new(),
+            marker: "m".into(),
+            status: status.into(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        }
+    }
+
+    fn wg4t_engine(root: &Path) -> Engine {
+        let engine = empty_engine();
+        engine
+            .store
+            .upsert_project(&Project {
+                id: "waggledance".into(),
+                name: "waggledance".into(),
+                root_path: root.to_path_buf(),
+                created_at: "2026-12-18T00:00:00Z".into(),
+                last_seen_at: "2026-12-18T00:00:00Z".into(),
+                orchestration_enabled: false,
+            })
+            .unwrap();
+        engine
+    }
+
+    fn wg4t_seed(
+        engine: &Engine,
+        run_id: &str,
+        request_id: &str,
+        revision: Option<&str>,
+        criteria: &[&str],
+        terminal: bool,
+    ) {
+        engine
+            .insert_run_with_request(
+                &wg4t_run(run_id, "waggledance", "working"),
+                None,
+                Some(request_id),
+                None,
+            )
+            .unwrap();
+        engine
+            .set_run_expectation(
+                run_id,
+                &waggledance_core::domain::RunExpectation {
+                    expected_revision: revision.map(str::to_string),
+                    criteria: Some(criteria.iter().map(|c| c.to_string()).collect()),
+                },
+            )
+            .unwrap();
+        if terminal {
+            engine
+                .update_run_status(
+                    run_id,
+                    "done",
+                    "2026-12-18T01:00:00Z",
+                    None,
+                    None,
+                    "test",
+                    None,
+                )
+                .unwrap();
+        }
+    }
+
+    fn wg4t_ingest(engine: &Engine, run_id: &str, fixture: &str) -> Value {
+        let resp = call_tool(
+            engine,
+            "waggledance_result",
+            json!({ "action": "ingest", "run_id": run_id, "file": wg4t_fixture_path(fixture) }),
+        );
+        assert_ne!(resp["result"]["isError"], true, "{fixture}: {resp}");
+        resp["result"]["structuredContent"].clone()
+    }
+
+    #[test]
+    fn mcp_ingest_drives_all_nine_bee_result_fixtures_end_to_end() {
+        let both: &[&str] = &["C1", "C2"];
+        let cases = [
+            ("F01-code-pass", "req-1", Some(WG4T_SHA), both, "verified"),
+            (
+                "F02-audit-pass-no-ci",
+                "req-2",
+                None,
+                &["C1"][..],
+                "verified",
+            ),
+            ("F03-wrong-sha", "req-3", Some(WG4T_SHA), both, "unverified"),
+            (
+                "F04-self-reported-proof",
+                "req-4",
+                Some(WG4T_SHA),
+                both,
+                "unverified",
+            ),
+            ("F05-ci-failed", "req-5", Some(WG4T_SHA), both, "rejected"),
+            (
+                "F06-missing-criterion",
+                "req-6",
+                Some(WG4T_SHA),
+                both,
+                "unverified",
+            ),
+            (
+                "F07-unknown-version",
+                "req-7",
+                Some(WG4T_SHA),
+                both,
+                "unverified",
+            ),
+        ];
+        for (fixture, request_id, revision, criteria, want) in cases {
+            let engine = wg4t_engine(&std::env::temp_dir());
+            wg4t_seed(&engine, "run-f", request_id, revision, criteria, false);
+            let out = wg4t_ingest(&engine, request_id, fixture);
+            assert_eq!(out["run_id"], "run-f", "{fixture}");
+            assert_eq!(out["verification"], want, "{fixture}: {out}");
+            assert_eq!(out["duplicate"], false, "{fixture}");
+            assert_eq!(out["late"], false, "{fixture}");
+            if want != "verified" {
+                assert!(
+                    !out["reasons"].as_array().unwrap().is_empty(),
+                    "{fixture}: a non-verified verdict names its reasons: {out}"
+                );
+            }
+            let stored = engine.latest_run_result("run-f").unwrap().unwrap();
+            assert_eq!(stored.verification, want, "{fixture}");
+            assert!(!stored.late, "{fixture}");
+            assert_eq!(
+                engine.store.count_run_results("run-f").unwrap(),
+                1,
+                "{fixture}"
+            );
+            assert_eq!(
+                engine.get_run("run-f").unwrap().unwrap().status,
+                "working",
+                "{fixture}"
+            );
+            let shown = call_tool(
+                &engine,
+                "waggledance_result",
+                json!({ "action": "show", "run_id": "run-f" }),
+            );
+            let sc = &shown["result"]["structuredContent"];
+            assert_eq!(sc["verification"], want, "{fixture}");
+            assert_eq!(sc["run_state"], "working", "{fixture}");
+            assert_eq!(sc["acceptance"], "pending", "{fixture}");
+        }
+
+        let engine = wg4t_engine(&std::env::temp_dir());
+        wg4t_seed(
+            &engine,
+            "run-d",
+            "req-1",
+            Some(WG4T_SHA),
+            &["C1", "C2"],
+            false,
+        );
+        let first = wg4t_ingest(&engine, "run-d", "F01-code-pass");
+        assert_eq!(first["duplicate"], false);
+        let dup = wg4t_ingest(&engine, "run-d", "F08-duplicate-event");
+        assert_eq!(dup["duplicate"], true, "{dup}");
+        assert_eq!(dup["verification"], "verified");
+        assert_eq!(engine.store.count_run_results("run-d").unwrap(), 1);
+
+        let engine = wg4t_engine(&std::env::temp_dir());
+        wg4t_seed(
+            &engine,
+            "run-l",
+            "req-9",
+            Some(WG4T_SHA),
+            &["C1", "C2"],
+            true,
+        );
+        let late = wg4t_ingest(&engine, "run-l", "F09-late-result");
+        assert_eq!(late["late"], true, "{late}");
+        assert_eq!(late["duplicate"], false);
+        assert_eq!(late["verification"], "verified");
+        let stored = engine.latest_run_result("run-l").unwrap().unwrap();
+        assert!(stored.late);
+        assert_eq!(stored.verification, "verified");
+        assert_eq!(engine.get_run("run-l").unwrap().unwrap().status, "done");
+        let shown = call_tool(
+            &engine,
+            "waggledance_result",
+            json!({ "action": "show", "run_id": "run-l" }),
+        );
+        assert_eq!(shown["result"]["structuredContent"]["result"]["late"], true);
+        assert_eq!(shown["result"]["structuredContent"]["run_state"], "done");
+    }
+
+    #[test]
+    fn mcp_fetch_refuses_a_request_id_with_a_semicolon_or_space_before_spawning() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("wd-wg4t-fetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join(".bee/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let marker = root.join("spawned");
+        let script = bin.join("bee");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = wg4t_engine(&root);
+        for (run_id, request_id) in [("run-semi", "req;touch x"), ("run-space", "req 1")] {
+            engine
+                .insert_run_with_request(
+                    &wg4t_run(run_id, "waggledance", "working"),
+                    None,
+                    Some(request_id),
+                    None,
+                )
+                .unwrap();
+            let resp = call_tool(
+                &engine,
+                "waggledance_result",
+                json!({ "action": "ingest", "run_id": run_id, "fetch": true }),
+            );
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("refusing to fetch"), "{text}");
+            assert!(!marker.exists(), "{request_id:?} spawned the bee binary");
+            assert_eq!(engine.store.count_run_results(run_id).unwrap(), 0);
+        }
+        engine
+            .insert_run_with_request(
+                &wg4t_run("run-ok", "waggledance", "working"),
+                None,
+                Some("req-ok"),
+                None,
+            )
+            .unwrap();
+        let resp = call_tool(
+            &engine,
+            "waggledance_result",
+            json!({ "action": "ingest", "run_id": "run-ok", "fetch": true }),
+        );
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        assert!(marker.exists(), "a valid request id reaches the fixed argv");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn mcp_task_accept_on_a_verified_run_writes_a_human_acceptance() {
+        let (engine, project, data_dir, fake) = task_rig("task-accept-verified");
+        engine
+            .insert_run_with_request(
+                &wg4t_run("run-acc", &project.id, "done"),
+                None,
+                Some("t-1"),
+                None,
+            )
+            .unwrap();
+        engine
+            .set_run_expectation(
+                "run-acc",
+                &waggledance_core::domain::RunExpectation {
+                    expected_revision: Some(WG4T_SHA.into()),
+                    criteria: Some(vec!["C1".into(), "C2".into()]),
+                },
+            )
+            .unwrap();
+        let mut raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(wg4t_fixture_path("F01-code-pass")).unwrap(),
+        )
+        .unwrap();
+        raw["project"] = json!(project.id);
+        raw["request_id"] = json!("t-1");
+        let file = project.root_path.join("result.json");
+        std::fs::write(&file, raw.to_string()).unwrap();
+        let ingested = call_tool(
+            &engine,
+            "waggledance_result",
+            json!({ "action": "ingest", "run_id": "run-acc", "file": file.display().to_string() }),
+        );
+        assert_eq!(
+            ingested["result"]["structuredContent"]["verification"], "verified",
+            "{ingested}"
+        );
+        let resp = task_call(
+            &engine,
+            &fake,
+            &data_dir,
+            json!({ "corr": "t-1", "action": "accept" }),
+        )
+        .await;
+        assert_ne!(resp["result"]["isError"], true, "{resp}");
+        let row = engine.run_acceptance("run-acc").unwrap().unwrap();
+        assert_eq!(row.actor, "human");
+        assert_eq!(row.state, "accepted");
+        assert!(row.note.is_none(), "{:?}", row.note);
+        let listed = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-acc" }));
+        let r = &listed["result"]["structuredContent"]["runs"][0];
+        assert_eq!(r["run_state"], "done");
+        assert_eq!(r["verification"], "verified");
+        assert_eq!(r["acceptance"], "accepted");
+        std::fs::remove_dir_all(&project.root_path).ok();
+    }
+
+    #[test]
+    fn runs_list_shows_a_legacy_done_run_as_done_unverified_pending() {
+        let engine = wg4t_engine(&std::env::temp_dir());
+        engine
+            .insert_run(&wg4t_run("run-legacy", "waggledance", "done"), None)
+            .unwrap();
+        let resp = call_tool(
+            &engine,
+            "waggledance_runs",
+            json!({ "project": "waggledance" }),
+        );
+        let rows = resp["result"]["structuredContent"]["runs"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let row = rows
+            .iter()
+            .find(|r| r["id"] == "run-legacy")
+            .unwrap_or_else(|| panic!("{resp}"));
+        assert_eq!(row["run_state"], "done");
+        assert_eq!(row["verification"], "unverified");
+        assert_eq!(
+            row["verification_reasons"],
+            json!(["legacy: no bee.result"])
+        );
+        assert_eq!(row["acceptance"], "pending");
+    }
 }

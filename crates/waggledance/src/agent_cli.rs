@@ -1001,4 +1001,41 @@ mod tests {
             json!({ "unpromoted": 1, "orphaned": 0, "in_flight": 0 })
         );
     }
+
+    #[test]
+    fn cli_runs_summary_shows_a_legacy_done_run_as_done_unverified_pending() {
+        let (engine, _dirs) = engine_with_runs(1);
+        engine
+            .update_run_status(
+                "run-0",
+                "done",
+                &waggledance_core::engine::now_rfc3339(),
+                None,
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        let out = exec(&engine, &["runs"]).unwrap();
+        let row = &out["runs"][0];
+        assert_eq!(row["id"], "run-0");
+        assert_eq!(row["run_state"], "done");
+        assert_eq!(row["verification"], "unverified");
+        assert_eq!(row["acceptance"], "pending");
+    }
+
+    #[test]
+    fn cli_result_verbs_map_to_the_result_tool() {
+        let call = build(&parse(&["result", "ingest", "--run", "run-1", "--fetch"])).unwrap();
+        assert_eq!(call.tool, "waggledance_result");
+        assert_eq!(
+            call.args,
+            json!({ "action": "ingest", "run_id": "run-1", "fetch": true })
+        );
+        let call = build(&parse(&["task", "c1", "accept", "--override-unverified"])).unwrap();
+        assert_eq!(
+            call.args,
+            json!({ "corr": "c1", "action": "accept", "override_unverified": true })
+        );
+    }
 }
