@@ -109,6 +109,33 @@ pub fn dependency_gate(deps: &[RunDependency]) -> DependencyGate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalTask {
+    pub project_id: String,
+    pub task_id: String,
+    pub run_id: Option<String>,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalArtifact {
+    pub kind: String,
+    pub subject: String,
+    pub project_id: Option<String>,
+    pub reference: String,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goal {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub tasks: Vec<GoalTask>,
+    pub required_artifacts: Vec<String>,
+    pub artifacts: Vec<GoalArtifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunAcceptance {
     pub run_id: String,
     pub state: String,

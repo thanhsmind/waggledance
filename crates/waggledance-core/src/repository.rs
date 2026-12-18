@@ -2,10 +2,10 @@
 //! Behind a `Mutex<Connection>` so it is Send+Sync for the async daemon.
 
 use crate::domain::{
-    DeliveryState, InboxMessage, LeaderHold, LeaderRun, LeaderRuntime, PermissionRequest, Project,
-    ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run, RunAcceptance, RunDependency,
-    RunExpectation, RunRecord, RunResultRow, TaskOrigin, UnansweredQuestion, UpkeepDispatch,
-    UpkeepTick, WdTask,
+    DeliveryState, Goal, GoalArtifact, GoalTask, InboxMessage, LeaderHold, LeaderRun,
+    LeaderRuntime, PermissionRequest, Project, ReplyDelivery, ReplyEvent, ReplyKind, RouteId, Run,
+    RunAcceptance, RunDependency, RunExpectation, RunRecord, RunResultRow, TaskOrigin,
+    UnansweredQuestion, UpkeepDispatch, UpkeepTick, WdTask,
 };
 use crate::error::Result;
 use crate::intake::{IntakeItem, IntakeVerdict};
@@ -671,6 +671,146 @@ impl SqliteStore {
             },
         )
         .optional()?)
+    }
+
+    pub fn create_goal(
+        &self,
+        id: &str,
+        title: &str,
+        created_at: &str,
+        tasks: &[(String, String)],
+        required_artifacts: &[String],
+    ) -> Result<()> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO goals(id, title, created_at) VALUES(?1,?2,?3)",
+            params![id, title, created_at],
+        )?;
+        for (project_id, task_id) in tasks {
+            tx.execute(
+                "INSERT OR IGNORE INTO goal_tasks(goal_id, project_id, task_id, required) VALUES(?1,?2,?3,1)",
+                params![id, project_id, task_id],
+            )?;
+        }
+        for kind in required_artifacts {
+            tx.execute(
+                "INSERT OR IGNORE INTO goal_requirements(goal_id, artifact_kind) VALUES(?1,?2)",
+                params![id, kind],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn require_goal(c: &Connection, id: &str) -> Result<()> {
+        let found: i64 =
+            c.query_row("SELECT count(*) FROM goals WHERE id=?1", params![id], |r| {
+                r.get(0)
+            })?;
+        if found == 0 {
+            return Err(crate::error::Error::Other(format!("no such goal: {id}")));
+        }
+        Ok(())
+    }
+
+    pub fn attach_goal_task(
+        &self,
+        goal_id: &str,
+        project_id: &str,
+        task_id: &str,
+        run_id: &str,
+    ) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        Self::require_goal(&c, goal_id)?;
+        c.execute(
+            "INSERT INTO goal_tasks(goal_id, project_id, task_id, run_id, required) VALUES(?1,?2,?3,?4,1)
+             ON CONFLICT(goal_id, project_id, task_id) DO UPDATE SET run_id=?4",
+            params![goal_id, project_id, task_id, run_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_goal_artifact(&self, goal_id: &str, artifact: &GoalArtifact) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        Self::require_goal(&c, goal_id)?;
+        c.execute(
+            "INSERT INTO goal_artifacts(goal_id, kind, subject, project_id, ref, recorded_at) VALUES(?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(goal_id, kind, subject) DO UPDATE SET project_id=?4, ref=?5",
+            params![
+                goal_id,
+                artifact.kind,
+                artifact.subject,
+                artifact.project_id,
+                artifact.reference,
+                artifact.recorded_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn count_goal_rows(&self, table: &str) -> Result<i64> {
+        let known = ["goals", "goal_tasks", "goal_artifacts", "goal_requirements"];
+        if !known.contains(&table) {
+            return Err(crate::error::Error::Other(format!(
+                "not a goal table: {table}"
+            )));
+        }
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
+    }
+
+    pub fn get_goal(&self, id: &str) -> Result<Option<Goal>> {
+        let c = self.conn.lock().unwrap();
+        let head = c
+            .query_row(
+                "SELECT title, created_at FROM goals WHERE id=?1",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((title, created_at)) = head else {
+            return Ok(None);
+        };
+        let tasks = c
+            .prepare(
+                "SELECT project_id, task_id, run_id, required FROM goal_tasks WHERE goal_id=?1 ORDER BY project_id, task_id",
+            )?
+            .query_map(params![id], |r| {
+                Ok(GoalTask {
+                    project_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    run_id: r.get(2)?,
+                    required: r.get::<_, i64>(3)? != 0,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let required_artifacts = c
+            .prepare("SELECT artifact_kind FROM goal_requirements WHERE goal_id=?1 ORDER BY artifact_kind")?
+            .query_map(params![id], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        let artifacts = c
+            .prepare(
+                "SELECT kind, subject, project_id, ref, recorded_at FROM goal_artifacts WHERE goal_id=?1 ORDER BY subject, kind",
+            )?
+            .query_map(params![id], |r| {
+                Ok(GoalArtifact {
+                    kind: r.get(0)?,
+                    subject: r.get(1)?,
+                    project_id: r.get(2)?,
+                    reference: r.get(3)?,
+                    recorded_at: r.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Some(Goal {
+            id: id.to_string(),
+            title,
+            created_at,
+            tasks,
+            required_artifacts,
+            artifacts,
+        }))
     }
 
     pub fn set_run_acceptance(&self, row: &RunAcceptance) -> Result<()> {
@@ -1900,10 +2040,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (23, migration_23_run_modes),
     (24, migration_24_run_deps),
     (25, migration_25_run_continuation),
+    (26, migration_26_goals),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -1921,6 +2062,39 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "user_version", target)?;
         version = *target;
     }
+    Ok(())
+}
+
+fn migration_26_goals(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS goals (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS goal_tasks (
+            goal_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            run_id TEXT,
+            required INTEGER NOT NULL DEFAULT 1,
+            UNIQUE(goal_id, project_id, task_id)
+         );
+         CREATE TABLE IF NOT EXISTS goal_artifacts (
+            goal_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            project_id TEXT,
+            ref TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            UNIQUE(goal_id, kind, subject)
+         );
+         CREATE TABLE IF NOT EXISTS goal_requirements (
+            goal_id TEXT NOT NULL,
+            artifact_kind TEXT NOT NULL,
+            UNIQUE(goal_id, artifact_kind)
+         );",
+    )?;
     Ok(())
 }
 
