@@ -1,5 +1,5 @@
 use waggledance_core::bee_result::{
-    content_digest, evaluate_raw, parse_value, BeeResultError, Expectation, Reason, Verdict,
+    content_digest, evaluate_raw, parse_value, BeeResultError, Claim, Expectation, Reason, Verdict,
 };
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -122,4 +122,130 @@ fn bee_result_parse_value_refuses_other_majors_and_garbage() {
         parse_value("not json"),
         Err(BeeResultError::Malformed(_))
     ));
+}
+
+fn base() -> serde_json::Value {
+    serde_json::json!({
+        "schema": "bee.result/v1",
+        "project": "waggledance",
+        "request_id": "req-x",
+        "revision": {"kind": "git", "sha": SHA_A, "branch": "main"},
+        "verification": "verified",
+        "criteria": [
+            {"criterion_id": "C1", "outcome": "pass", "evidence_ref": {"kind": "test_run", "source": "runner"}}
+        ],
+        "ci": {"required": true, "conclusion": "success"}
+    })
+}
+
+fn judge(value: &serde_json::Value, criteria: &[&str]) -> Verdict {
+    evaluate_raw(
+        &value.to_string(),
+        &expectation("req-x", Some(SHA_A), criteria),
+    )
+    .expect("inline result parses")
+}
+
+#[test]
+fn bee_result_base_document_verifies() {
+    assert_eq!(judge(&base(), &["C1"]), Verdict::Verified);
+}
+
+#[test]
+fn bee_result_optional_criterion_failing_does_not_reject() {
+    let mut value = base();
+    value["criteria"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!(
+            {"criterion_id": "C9", "outcome": "fail", "evidence_ref": {"source": "runner"}}
+        ));
+    assert_eq!(judge(&value, &["C1"]), Verdict::Verified);
+}
+
+#[test]
+fn bee_result_required_ci_missing_is_unverified() {
+    let mut value = base();
+    value["verification"] = "unverified".into();
+    value["ci"]["conclusion"] = "missing".into();
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Unverified(vec![Reason::CiNotSuccess])
+    );
+    value["ci"].as_object_mut().unwrap().remove("conclusion");
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Unverified(vec![Reason::CiNotSuccess])
+    );
+}
+
+#[test]
+fn bee_result_ci_not_required_ignores_ci_block() {
+    for conclusion in ["failure", "cancelled", "missing"] {
+        let mut value = base();
+        value["ci"] = serde_json::json!({"required": false, "conclusion": conclusion});
+        assert_eq!(judge(&value, &["C1"]), Verdict::Verified, "{conclusion}");
+    }
+}
+
+#[test]
+fn bee_result_claimed_verified_but_derived_unverified_records_claim_mismatch() {
+    let mut value = base();
+    value["criteria"][0]["evidence_ref"]["source"] = "self_reported".into();
+    assert_eq!(
+        judge(&value, &["C1"]),
+        Verdict::Unverified(vec![
+            Reason::SelfReported("C1".into()),
+            Reason::ClaimMismatch {
+                claimed: Claim::Verified,
+                derived: Claim::Unverified,
+            },
+        ])
+    );
+}
+
+#[test]
+fn bee_result_schema_two_is_unverified() {
+    let mut value = base();
+    value["schema"] = "bee.result/2.0".into();
+    match judge(&value, &["C1"]) {
+        Verdict::Unverified(reasons) => assert_eq!(reasons[0], Reason::UnknownSchema),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn bee_result_minor_version_with_unknown_fields_still_parses() {
+    let mut value = base();
+    value["schema"] = "bee.result/1.3".into();
+    value["future_field"] = serde_json::json!({"nested": [1, 2, 3]});
+    value["criteria"][0]["new_hint"] = "x".into();
+    value["ci"]["attempts"] = 2.into();
+    assert!(parse_value(&value.to_string()).is_ok());
+    assert_eq!(judge(&value, &["C1"]), Verdict::Verified);
+}
+
+#[test]
+fn bee_result_empty_criteria_with_required_ids_is_unverified() {
+    let mut value = base();
+    value["verification"] = "unverified".into();
+    value["criteria"] = serde_json::json!([]);
+    assert_eq!(
+        judge(&value, &["C1", "C2"]),
+        Verdict::Unverified(vec![
+            Reason::MissingCriterion("C1".into()),
+            Reason::MissingCriterion("C2".into()),
+        ])
+    );
+}
+
+#[test]
+fn bee_result_garbage_json_is_a_parse_error() {
+    let exp = expectation("req-x", None, &["C1"]);
+    for raw in ["", "{not json", "[]", "{\"project\":\"waggledance\"}"] {
+        assert!(
+            matches!(evaluate_raw(raw, &exp), Err(BeeResultError::Malformed(_))),
+            "{raw:?}"
+        );
+    }
 }
