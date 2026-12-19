@@ -7700,6 +7700,20 @@ mod tests {
         LinkOut,
         #[cfg(unix)]
         LinkOutGone,
+        #[cfg(unix)]
+        LinkedRootGoneWorktreeBare,
+        #[cfg(unix)]
+        LinkOutSlash,
+        #[cfg(unix)]
+        LinkedRootGoneSlash,
+        RootSlash,
+        SubdirSlash,
+        WorktreeSlash,
+        OtherProjectSlash,
+        InsideNestedRoot,
+        InOuterProject,
+        #[cfg(unix)]
+        RelativeIntoRoot,
         Relative,
         Empty,
     }
@@ -7803,6 +7817,40 @@ mod tests {
                 link_inside(r, "link-out", &base.join("proj-2")).join("gone"),
                 false,
             ),
+            #[cfg(unix)]
+            SessionDir::LinkedRootGoneWorktreeBare => {
+                link_the_root(r);
+                (base.join("proj-1-link--wt--gone"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOutSlash => (
+                link_inside(r, "link-out", &base.join("proj-2"))
+                    .join("x")
+                    .join(""),
+                true,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkedRootGoneSlash => {
+                link_the_root(r);
+                (base.join("proj-1-link").join("removed").join(""), false)
+            }
+            SessionDir::RootSlash => (root.join(""), true),
+            SessionDir::SubdirSlash => (root.join("crates").join("x").join(""), true),
+            SessionDir::WorktreeSlash => (base.join("proj-1--wt--feat").join(""), true),
+            SessionDir::OtherProjectSlash => (base.join("proj-2").join(""), true),
+            SessionDir::InsideNestedRoot => {
+                register_proj_2(r, base.to_path_buf());
+                (root.join("x"), true)
+            }
+            SessionDir::InOuterProject => {
+                register_proj_2(r, base.to_path_buf());
+                (base.join("proj-2").join("x"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::RelativeIntoRoot => {
+                let up: PathBuf = std::iter::repeat_n("..", 64).collect();
+                (up.join(root.strip_prefix("/").unwrap()).join("x"), true)
+            }
             SessionDir::Relative => (PathBuf::from("crates").join("x"), false),
             SessionDir::Empty => (PathBuf::new(), false),
         };
@@ -7823,6 +7871,13 @@ mod tests {
             r.engine.store.upsert_project(&project).unwrap();
         }
         root
+    }
+
+    fn register_proj_2(r: &Rig, root: PathBuf) {
+        std::fs::create_dir_all(&root).unwrap();
+        let mut project = r.engine.get_project("proj-2").unwrap().unwrap();
+        project.root_path = root;
+        r.engine.store.upsert_project(&project).unwrap();
     }
 
     #[cfg(unix)]
@@ -8030,6 +8085,77 @@ mod tests {
             let t = wg38t2_pi(at_dir, &logs).await;
             assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
         }
+    }
+
+    #[cfg(unix)]
+    const WG41T_LOCAL_UNIX: [SessionDir; 2] = [
+        SessionDir::LinkedRootGoneWorktreeBare,
+        SessionDir::LinkedRootGoneSlash,
+    ];
+
+    const WG41T_LOCAL: [SessionDir; 5] = [
+        SessionDir::RootSlash,
+        SessionDir::SubdirSlash,
+        SessionDir::WorktreeSlash,
+        SessionDir::InsideNestedRoot,
+        SessionDir::Root,
+    ];
+
+    const WG41T_FOREIGN: [SessionDir; 2] =
+        [SessionDir::OtherProjectSlash, SessionDir::InOuterProject];
+
+    async fn wg41t_both(at_dir: SessionDir, local: bool) {
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_opencode(at_dir, &logs).await;
+        let case = format!("opencode {at_dir:?}");
+        if local {
+            assert_local(&t, &logs, &case);
+        } else {
+            assert_foreign(&t, &logs, &case);
+        }
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_pi(at_dir, &logs).await;
+        let case = format!("pi {at_dir:?}");
+        if local {
+            assert_local(&t, &logs, &case);
+        } else {
+            assert_foreign(&t, &logs, &case);
+        }
+    }
+
+    #[tokio::test]
+    async fn wg41t_a_trailing_slash_or_a_root_nested_in_another_project_keeps_its_cost() {
+        for at_dir in WG41T_LOCAL {
+            wg41t_both(at_dir, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn wg41t_a_trailing_slash_or_the_outer_project_of_a_nested_root_stores_null() {
+        for at_dir in WG41T_FOREIGN {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg41t_a_removed_worktree_or_a_slashed_removed_dir_of_a_symlinked_root_keeps_its_cost()
+    {
+        for at_dir in WG41T_LOCAL_UNIX {
+            wg41t_both(at_dir, true).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg41t_a_slashed_symlink_inside_the_root_into_another_project_stores_null() {
+        wg41t_both(SessionDir::LinkOutSlash, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg41t_a_relative_session_directory_that_resolves_into_the_root_stores_null() {
+        wg41t_both(SessionDir::RelativeIntoRoot, false).await;
     }
 
     const CORR_P: &str = "corr-P";
