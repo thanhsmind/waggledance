@@ -2976,6 +2976,87 @@ mod tests {
     }
 
     #[test]
+    fn result_mail_since_probe_sub_millisecond_and_offset_pairs_that_order_correctly() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        for (corr, mail_at, run_at, reported) in [
+            (
+                "a2",
+                "2026-12-19T01:00:05.1234563Z",
+                "2026-12-19T01:00:05.1234560Z",
+                true,
+            ),
+            (
+                "a4",
+                "2026-12-19T01:00:05.1240001Z",
+                "2026-12-19T01:00:05.1239998Z",
+                true,
+            ),
+            (
+                "a5",
+                "2026-12-19T01:00:05.1233Z",
+                "2026-12-19T01:00:05.1236Z",
+                false,
+            ),
+            (
+                "a6",
+                "2026-12-19T01:00:05.1224560Z",
+                "2026-12-19T01:00:05.1234563Z",
+                false,
+            ),
+            (
+                "b3",
+                "2026-12-19T08:00:05.1234563+07:00",
+                "2026-12-19T01:00:05.1234560Z",
+                true,
+            ),
+            (
+                "b4",
+                "2026-12-19T01:00:05.1234563Z",
+                "2026-12-19T08:00:05.1234560+07:00",
+                true,
+            ),
+            (
+                "b5",
+                "2026-12-19T08:00:05+07:00",
+                "2026-12-19T01:00:05.3Z",
+                false,
+            ),
+            (
+                "b6",
+                "2026-12-19T01:00:05.3Z",
+                "2026-12-19T08:00:05+07:00",
+                true,
+            ),
+            (
+                "b7",
+                "2026-12-19T01:00:05Z",
+                "2026-12-19T08:00:05.3+07:00",
+                false,
+            ),
+            (
+                "b8",
+                "2026-12-19T08:00:05.3+07:00",
+                "2026-12-19T01:00:05Z",
+                true,
+            ),
+            (
+                "b9",
+                "2026-12-19T08:00:05.1234560+07:00",
+                "2026-12-19T01:00:05.1234560Z",
+                true,
+            ),
+        ] {
+            s.insert_inbox_message("wd", corr, "p1", "result", "b", mail_at)
+                .unwrap();
+            assert_eq!(
+                s.result_mail_since(corr, run_at).unwrap(),
+                reported,
+                "{corr}: mail {mail_at}, run {run_at}"
+            );
+        }
+    }
+
+    #[test]
     fn a_run_cost_overlapping_a_recorded_window_on_the_same_session_is_never_counted_twice() {
         let s = SqliteStore::open_in_memory().unwrap();
         s.upsert_project(&sample_project()).unwrap();

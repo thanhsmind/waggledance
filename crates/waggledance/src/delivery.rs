@@ -8237,4 +8237,68 @@ mod tests {
             assert_eq!(r.status("run-p"), "done", "{case}");
         }
     }
+
+    async fn other_corrs_run_on_a_held_leader_then_unrelated_mail(
+        run_at: &str,
+        mail_at: &str,
+        restart: bool,
+    ) -> bool {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.fake.add_leader(LEAD_A, "running", false);
+        r.engine
+            .set_hold(LEAD_A, "waiting on corr-X", Some(120), &now_rfc3339())
+            .unwrap();
+        let pane = format!("{PASEO_PANE_PREFIX}{LEAD_A}");
+        open_on(&r, "run-x", "corr-X", &pane, "working", run_at);
+        open_on(
+            &r,
+            "run-y",
+            "corr-Y",
+            &pane,
+            "working",
+            "2026-12-19T01:00:07Z",
+        );
+        let mut set = JoinSet::new();
+        let r = if restart {
+            let r = reopened(r, &db_of(&home));
+            r.fake.state.lock().unwrap().no_providers = true;
+            r.delivery.tick(&mut set).await;
+            assert!(r.delivery.state.lock().unwrap().recovered);
+            r
+        } else {
+            r
+        };
+        assert_eq!(r.status("run-x"), "working");
+        assert_eq!(r.status("run-y"), "working");
+        r.engine
+            .insert_inbox_message("wd", "corr-X", "proj-1", "result", RESULT_BODY, mail_at)
+            .unwrap();
+        assert!(held(&r, LEAD_A));
+        mail_result(&home, "corr-Y");
+        let still = held(&r, LEAD_A);
+        set.abort_all();
+        still
+    }
+
+    #[tokio::test]
+    async fn probe_another_corrs_result_mail_a_millisecond_or_more_off_its_run_decides_the_hold_across_a_restart(
+    ) {
+        for restart in [false, true] {
+            for (mail_at, kept) in [
+                ("2026-12-19T01:00:05.1224560Z", true),
+                ("2026-12-19T01:00:05.1234566Z", false),
+                ("2026-12-19T08:00:05.1244563+07:00", false),
+            ] {
+                let still = other_corrs_run_on_a_held_leader_then_unrelated_mail(
+                    "2026-12-19T01:00:05.1234563Z",
+                    mail_at,
+                    restart,
+                )
+                .await;
+                assert_eq!(still, kept, "restart={restart}, mail {mail_at}");
+            }
+        }
+    }
 }
