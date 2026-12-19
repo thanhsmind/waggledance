@@ -1186,6 +1186,347 @@ mod tests {
         assert_eq!(count_rows(&engine), 2);
     }
 
+    fn fixture_mode(mut verdict: Value) -> Value {
+        verdict["evidence_mode"] = json!("fixture");
+        verdict["reasons"] = json!([{"code": "fixture_evidence"}]);
+        verdict["acceptance"] = json!({
+            "state": "accepted", "by": "human", "at": "2026-12-18T01:00:00Z",
+            "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA_A},
+            "confirmation_ref": confirmation_ref()
+        });
+        verdict
+    }
+
+    fn latest_raw(engine: &Engine) -> String {
+        engine.latest_run_result("run-1").unwrap().unwrap().raw
+    }
+
+    fn at_offset(seconds: i64) -> String {
+        use time::format_description::well_known::Rfc3339;
+        (time::OffsetDateTime::now_utc() + time::Duration::seconds(seconds))
+            .format(&Rfc3339)
+            .unwrap()
+    }
+
+    #[test]
+    fn wg47t_fixture_ci_with_no_resolvable_ref_never_reads_verified_through_ingest() {
+        let refs = [
+            json!(null),
+            json!(""),
+            json!("ci:"),
+            json!(format!("ci:F01-fixture@{SHA_A}")),
+            json!(format!("ci:@{SHA_A}")),
+            json!("ci:101"),
+            json!(format!("ci:101@{}", "b".repeat(40))),
+        ];
+        for reference in refs {
+            let engine = engine_with_required_ci();
+            let verdict = fixture_mode(ci_verdict(
+                "ev-1",
+                "2026-12-18T00:00:02Z",
+                reference.clone(),
+            ));
+            let out = ingest_value(&engine, &verdict);
+            assert_eq!(out["verification"], "unverified", "{reference}: {out}");
+            assert_eq!(out["acceptance"], "pending", "{reference}: {out}");
+            let codes = reason_codes(&out);
+            assert!(
+                codes
+                    .iter()
+                    .any(|c| c == "ci_missing" || c == "dangling_evidence"),
+                "{reference}: {out}"
+            );
+            let facts = facts(&engine, "run-1").unwrap();
+            assert_eq!(facts.verification, "unverified", "{reference}");
+            assert_eq!(facts.acceptance, "pending", "{reference}");
+            assert_eq!(
+                engine
+                    .latest_run_result("run-1")
+                    .unwrap()
+                    .unwrap()
+                    .verification,
+                "unverified",
+                "{reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn wg47t_fixture_payload_fields_alone_neither_verify_nor_block_a_run_without_required_ci() {
+        let engine = engine_with_request("working");
+        let out = ingest_value(
+            &engine,
+            &fixture_mode(verdict_json("ev-1", "2026-12-18T00:00:02Z")),
+        );
+        assert_eq!(out["verification"], "verified", "{out}");
+        assert_eq!(out["acceptance"], "pending", "{out}");
+        assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "pending");
+    }
+
+    fn gh_json(sha: &str, status: &str, conclusion: &str, workflow: Value, jobs: Value) -> Vec<u8> {
+        json!({"headSha": sha, "status": status, "conclusion": conclusion,
+            "workflowName": workflow, "jobs": jobs})
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn wg47t_only_a_completed_success_of_the_named_check_at_the_sha_passes() {
+        let other_sha = "b".repeat(40);
+        let jobs = |names: &[&str]| {
+            json!(names
+                .iter()
+                .map(|n| json!({"name": n, "conclusion": "success"}))
+                .collect::<Vec<_>>())
+        };
+        let cases: Vec<(&str, Vec<u8>, &str, bool)> = vec![
+            (
+                "other workflow, no job",
+                gh_json(
+                    SHA_A,
+                    "completed",
+                    "success",
+                    json!("release"),
+                    jobs(&["build", "package"]),
+                ),
+                "CI",
+                false,
+            ),
+            (
+                "matching workflow",
+                gh_json(SHA_A, "completed", "success", json!("CI"), jobs(&[])),
+                "CI",
+                true,
+            ),
+            (
+                "matching job only",
+                gh_json(
+                    SHA_A,
+                    "completed",
+                    "success",
+                    json!("release"),
+                    jobs(&["build", "CI"]),
+                ),
+                "CI",
+                true,
+            ),
+            (
+                "case-differing workflow",
+                gh_json(SHA_A, "completed", "success", json!("ci"), jobs(&[])),
+                "CI",
+                true,
+            ),
+            (
+                "case-differing job",
+                gh_json(
+                    SHA_A,
+                    "completed",
+                    "success",
+                    json!("x"),
+                    jobs(&["WINDOWS"]),
+                ),
+                "Windows",
+                true,
+            ),
+            (
+                "wrong headSha",
+                gh_json(
+                    &other_sha,
+                    "completed",
+                    "success",
+                    json!("CI"),
+                    jobs(&["CI"]),
+                ),
+                "CI",
+                false,
+            ),
+            (
+                "in progress",
+                gh_json(SHA_A, "in_progress", "", json!("CI"), jobs(&["CI"])),
+                "CI",
+                false,
+            ),
+            (
+                "conclusion failure",
+                gh_json(SHA_A, "completed", "failure", json!("CI"), jobs(&["CI"])),
+                "CI",
+                false,
+            ),
+            (
+                "conclusion cancelled",
+                gh_json(SHA_A, "completed", "cancelled", json!("CI"), jobs(&["CI"])),
+                "CI",
+                false,
+            ),
+            (
+                "prefix workflow",
+                gh_json(
+                    SHA_A,
+                    "completed",
+                    "success",
+                    json!("CI-nightly"),
+                    jobs(&["CI lint"]),
+                ),
+                "CI",
+                false,
+            ),
+            (
+                "padded name",
+                gh_json(SHA_A, "completed", "success", json!(" CI"), jobs(&["CI "])),
+                "CI",
+                false,
+            ),
+            (
+                "null workflow and jobs",
+                gh_json(SHA_A, "completed", "success", json!(null), json!(null)),
+                "CI",
+                false,
+            ),
+        ];
+        for (label, stdout, check, expect) in cases {
+            assert_eq!(
+                ci_run_accepted(&stdout, "7", SHA_A, check).is_ok(),
+                expect,
+                "{label}"
+            );
+        }
+        assert!(ci_run_accepted(b"not json", "7", SHA_A, "CI").is_err());
+    }
+
+    #[test]
+    fn wg47t_a_duplicate_event_carrying_accepted_after_a_newer_verdict_changes_nothing() {
+        let engine = engine_with_request("working");
+        ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
+        let mut newer = verdict_json("ev-2", "2026-12-18T00:00:09Z");
+        newer["criteria"][0]["outcome"] = json!("missing");
+        ingest_value(&engine, &newer);
+        let replay = fixture_mode(verdict_json("ev-1", "2026-12-18T00:00:30Z"));
+        let out = ingest_value(&engine, &replay);
+        assert_eq!(out["duplicate"], true, "{out}");
+        assert!(latest_raw(&engine).contains("ev-2"));
+        assert!(!latest_raw(&engine).contains("accepted"));
+        let facts = facts(&engine, "run-1").unwrap();
+        assert_eq!(facts.acceptance, "pending");
+        assert_eq!(facts.verification, "unverified");
+        assert_eq!(count_rows(&engine), 2);
+    }
+
+    #[test]
+    fn wg47t_an_older_generated_at_is_stale_even_after_a_stale_row() {
+        let engine = engine_with_request("working");
+        ingest_value(&engine, &verdict_json("ev-5", "2026-12-18T00:00:05Z"));
+        let out = ingest_value(&engine, &verdict_json("ev-3", "2026-12-18T00:00:03Z"));
+        assert_eq!(out["stale"], true, "{out}");
+        let out = ingest_value(&engine, &verdict_json("ev-4", "2026-12-18T00:00:04Z"));
+        assert_eq!(out["stale"], true, "{out}");
+        assert!(latest_raw(&engine).contains("ev-5"));
+        let out = ingest_value(&engine, &verdict_json("ev-6", "2026-12-18T00:00:06Z"));
+        assert_eq!(out["stale"], false, "{out}");
+        assert!(latest_raw(&engine).contains("ev-6"));
+    }
+
+    #[test]
+    fn wg47t_the_future_skew_boundary_is_three_hundred_seconds_after_receipt() {
+        let engine = engine_with_request("working");
+        let run = engine.get_run("run-1").unwrap().unwrap();
+        let row = |raw: &str| {
+            let mut row = result_row(
+                &run,
+                "req-1".into(),
+                Some("bee-verdict/1".into()),
+                raw,
+                "verified",
+                &json!([]),
+                None,
+            );
+            row.received_at = "2026-12-18T00:00:00Z".into();
+            row
+        };
+        let store = &engine.store;
+        let over = store
+            .insert_verdict_result(&row("r301"), "e301", "2026-12-18T00:05:01Z", false)
+            .unwrap();
+        assert_eq!(over, VerdictStored::Stale);
+        let under = store
+            .insert_verdict_result(&row("r299"), "e299", "2026-12-18T00:04:59Z", false)
+            .unwrap();
+        assert_eq!(under, VerdictStored::New);
+        assert_eq!(latest_raw(&engine), "r299");
+    }
+
+    #[test]
+    fn wg47t_through_ingest_a_generated_at_just_inside_the_skew_is_latest_and_just_past_it_is_stale(
+    ) {
+        let engine = engine_with_request("working");
+        let out = ingest_value(&engine, &verdict_json("ev-past", &at_offset(320)));
+        assert_eq!(out["stale"], true, "{out}");
+        assert!(engine.latest_run_result("run-1").unwrap().is_none());
+        let out = ingest_value(&engine, &verdict_json("ev-near", &at_offset(290)));
+        assert_eq!(out["stale"], false, "{out}");
+        assert!(latest_raw(&engine).contains("ev-near"));
+    }
+
+    #[test]
+    fn wg47t_after_a_far_future_verdict_each_newer_honest_verdict_becomes_latest() {
+        let engine = engine_with_request("working");
+        let out = ingest_value(
+            &engine,
+            &fixture_mode(verdict_json("ev-future", "9999-12-31T23:59:59Z")),
+        );
+        assert_eq!(out["stale"], true, "{out}");
+        for (event, at) in [
+            ("ev-a", "2026-12-18T00:00:02Z"),
+            ("ev-b", "2026-12-18T00:00:09Z"),
+        ] {
+            let out = ingest_value(&engine, &verdict_json(event, at));
+            assert_eq!(out["stale"], false, "{event}: {out}");
+            assert!(latest_raw(&engine).contains(event), "{event}");
+        }
+        let out = ingest_value(&engine, &verdict_json("ev-old", "2026-12-18T00:00:05Z"));
+        assert_eq!(out["stale"], true, "{out}");
+        assert!(latest_raw(&engine).contains("ev-b"));
+        assert_eq!(facts(&engine, "run-1").unwrap().acceptance, "pending");
+    }
+
+    #[test]
+    fn wg47t_an_empty_generated_at_never_hides_a_later_honest_verdict() {
+        let engine = engine_with_request("working");
+        ingest_value(&engine, &verdict_json("ev-empty", ""));
+        let out = ingest_value(&engine, &verdict_json("ev-honest", "2026-12-18T00:00:09Z"));
+        assert_eq!(out["stale"], false, "{out}");
+        assert!(latest_raw(&engine).contains("ev-honest"));
+        let out = ingest_value(&engine, &verdict_json("ev-empty-2", ""));
+        assert_eq!(out["stale"], true, "{out}");
+        assert!(latest_raw(&engine).contains("ev-honest"));
+    }
+
+    #[test]
+    fn wg47t_a_legacy_result_before_a_verdict_is_not_stale_and_the_verdict_replaces_it() {
+        let engine = engine_with_request("working");
+        let legacy = legacy_fixture("F01-code-pass");
+        let out = ingest(&engine, "run-1", &legacy).unwrap();
+        assert_eq!(out["stale"], false, "{out}");
+        assert_eq!(out["duplicate"], false, "{out}");
+        let again = ingest(&engine, "run-1", &legacy).unwrap();
+        assert_eq!(again["duplicate"], true, "{again}");
+        assert_eq!(again["stale"], false, "{again}");
+        assert_eq!(count_rows(&engine), 1);
+        let out = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
+        assert_eq!(out["stale"], false, "{out}");
+        let latest = engine.latest_run_result("run-1").unwrap().unwrap();
+        assert_eq!(latest.schema.as_deref(), Some("bee-verdict/1"));
+        let after = ingest(&engine, "run-1", &legacy).unwrap();
+        assert_eq!(after["duplicate"], true, "{after}");
+        assert_eq!(count_rows(&engine), 2);
+        let other = ingest(&engine, "run-1", &legacy_fixture("F06-missing-criterion")).unwrap();
+        assert_eq!(other["stale"], true, "{other}");
+        assert_eq!(other["duplicate"], false, "{other}");
+        let latest = engine.latest_run_result("run-1").unwrap().unwrap();
+        assert_eq!(latest.schema.as_deref(), Some("bee-verdict/1"));
+        assert_eq!(facts(&engine, "run-1").unwrap().verification, "verified");
+        assert_eq!(count_rows(&engine), 3);
+    }
+
     #[test]
     fn a_newer_verdict_replaces_the_latest() {
         let engine = engine_with_request("working");
