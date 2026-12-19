@@ -2921,6 +2921,233 @@ mod tests {
             .contains("leader agent-1 runs in mode default, asked bypassPermissions"));
     }
 
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum RunEnds {
+        BeforeFound,
+        AfterFound,
+        AfterSetMode,
+        InSecondSettle,
+        AfterCheck,
+    }
+
+    struct EndsAt {
+        inner: Arc<FakePaseo>,
+        engine: Arc<Engine>,
+        point: RunEnds,
+        ended: std::sync::atomic::AtomicBool,
+        parked: std::sync::atomic::AtomicBool,
+        set_asked: std::sync::atomic::AtomicBool,
+        reached: tokio::sync::Notify,
+        released: tokio::sync::Notify,
+    }
+
+    impl EndsAt {
+        fn new(r: &Rig, point: RunEnds) -> Arc<Self> {
+            Arc::new(Self {
+                inner: r.fake.clone(),
+                engine: r.engine.clone(),
+                point,
+                ended: Default::default(),
+                parked: Default::default(),
+                set_asked: Default::default(),
+                reached: tokio::sync::Notify::new(),
+                released: tokio::sync::Notify::new(),
+            })
+        }
+
+        async fn park_if(&self, point: RunEnds) {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.point == point && !self.parked.swap(true, SeqCst) {
+                self.reached.notify_one();
+                self.released.notified().await;
+                assert!(self.ended.load(SeqCst));
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Paseo for EndsAt {
+        async fn run_leaders(&self, project_id: &str, run_id: &str) -> paseo::Result<Vec<String>> {
+            if self.point == RunEnds::BeforeFound
+                && !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(Vec::new());
+            }
+            self.inner.run_leaders(project_id, run_id).await
+        }
+        async fn all_leaders(&self) -> paseo::Result<Vec<String>> {
+            self.inner.all_leaders().await
+        }
+        async fn inspect(&self, id: &str) -> paseo::Result<paseo::AgentState> {
+            self.inner.inspect(id).await
+        }
+        async fn children(&self, id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.children(id).await
+        }
+        async fn workspaces(&self) -> paseo::Result<Vec<paseo::Workspace>> {
+            self.inner.workspaces().await
+        }
+        async fn providers(&self) -> paseo::Result<Vec<String>> {
+            self.inner.providers().await
+        }
+        fn stored_workspaces(&self) -> Vec<paseo::StoredWorkspace> {
+            self.inner.stored_workspaces()
+        }
+        async fn create_workspace(&self, path: &std::path::Path) -> paseo::Result<String> {
+            self.inner.create_workspace(path).await
+        }
+        async fn run_and_wait(
+            &self,
+            spec: &paseo::RunSpec,
+            timeout: Duration,
+        ) -> paseo::Result<(String, TurnEnd)> {
+            let ended = self.inner.run_and_wait(spec, timeout).await;
+            match self.point {
+                RunEnds::BeforeFound => {}
+                RunEnds::AfterCheck => {
+                    while self.engine.run_modes("run-1").unwrap().1.is_none() {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
+                _ => self.reached.notified().await,
+            }
+            self.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.released.notify_one();
+            ended
+        }
+        async fn send_and_wait(
+            &self,
+            id: &str,
+            text: &str,
+            timeout: Duration,
+        ) -> paseo::Result<TurnEnd> {
+            self.inner.send_and_wait(id, text, timeout).await
+        }
+        async fn send(&self, id: &str, text: &str) -> paseo::Result<()> {
+            self.inner.send(id, text).await
+        }
+        async fn wait(&self, id: &str, timeout: Duration) -> paseo::Result<TurnEnd> {
+            self.inner.wait(id, timeout).await
+        }
+        async fn logs_since(&self, id: &str, since: &str) -> paseo::Result<String> {
+            self.inner.logs_since(id, since).await
+        }
+        async fn archive(&self, id: &str) -> paseo::Result<()> {
+            self.inner.archive(id).await
+        }
+        async fn permit(&self, id: &str, req_id: &str, allow: bool) -> paseo::Result<()> {
+            self.inner.permit(id, req_id, allow).await
+        }
+        async fn permits(&self) -> paseo::Result<Vec<paseo::Permit>> {
+            self.inner.permits().await
+        }
+        async fn runtime_mode(&self, id: &str) -> paseo::Result<Option<String>> {
+            let read = self.inner.runtime_mode(id).await;
+            self.park_if(RunEnds::AfterFound).await;
+            if self.set_asked.load(std::sync::atomic::Ordering::SeqCst) {
+                self.park_if(RunEnds::InSecondSettle).await;
+            }
+            read
+        }
+        async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
+            let set = self.inner.set_mode(id, mode).await;
+            self.set_asked
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.park_if(RunEnds::AfterSetMode).await;
+            set
+        }
+    }
+
+    async fn mode_check_when_the_run_ends(point: RunEnds, stuck: bool) {
+        let mut r = rig();
+        root_workspace(&r);
+        r.fake.script_modes("agent-1", &[Some("default")], stuck);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        let gated = EndsAt::new(&r, point);
+        r.delivery.paseo = gated.clone();
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        let case = format!("{point:?} stuck={stuck}");
+        assert_eq!(
+            set_modes(&r),
+            [("agent-1".to_string(), "bypassPermissions".to_string())],
+            "{case}"
+        );
+        let calls = r.fake.calls();
+        let asked = calls
+            .iter()
+            .position(|c| matches!(c, Call::SetMode(..)))
+            .unwrap();
+        let reads_after = calls[asked..]
+            .iter()
+            .filter(|c| matches!(c, Call::RuntimeMode(_)))
+            .count();
+        let effective = if stuck {
+            "default"
+        } else {
+            "bypassPermissions"
+        };
+        assert_eq!(
+            r.engine.run_modes("run-1").unwrap(),
+            (
+                Some("bypassPermissions".to_string()),
+                Some(effective.to_string())
+            ),
+            "{case}"
+        );
+        if !stuck {
+            assert_eq!(reads_after, 1, "{case}");
+        }
+        let line = "[waggledance] leader agent-1 runs in mode default, asked bypassPermissions; set it in Paseo";
+        let transcript = r.transcript("run-1");
+        assert_eq!(
+            transcript.matches(line).count(),
+            usize::from(stuck),
+            "{case}: {transcript}"
+        );
+        assert_eq!(r.status("run-1"), "done", "{case}");
+        assert!(
+            gated.ended.load(std::sync::atomic::Ordering::SeqCst),
+            "{case}"
+        );
+        if !matches!(point, RunEnds::BeforeFound | RunEnds::AfterCheck) {
+            assert!(
+                gated.parked.load(std::sync::atomic::Ordering::SeqCst),
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_before_its_leader_is_found_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::BeforeFound, true).await;
+        mode_check_when_the_run_ends(RunEnds::BeforeFound, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_once_its_leader_is_found_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::AfterFound, true).await;
+        mode_check_when_the_run_ends(RunEnds::AfterFound, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_right_after_set_mode_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::AfterSetMode, true).await;
+        mode_check_when_the_run_ends(RunEnds::AfterSetMode, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_during_the_second_settle_read_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::InSecondSettle, true).await;
+        mode_check_when_the_run_ends(RunEnds::InSecondSettle, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_after_the_mode_check_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::AfterCheck, true).await;
+        mode_check_when_the_run_ends(RunEnds::AfterCheck, false).await;
+    }
+
     #[tokio::test]
     async fn every_provider_failing_to_spawn_requeues_until_the_cap_then_loses_the_run() {
         let mut r = rig_with(routed(&[("codex", 1.0)]));
