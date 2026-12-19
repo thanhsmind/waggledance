@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 19; rev 19 adds wg-38t: wg-32t proved the daily budget only with pi transcripts, so an OpenCode-format store in a sandbox home is driven through the real delivery tick (own-window cost, session reuse, unknown when missing, upkeep held at or over the budget while owner work goes on); a fix cell follows only if it finds a defect; rev 18 rev 18 adds wg-36t/wg-36/wg-36t2 for the residual P3 of wg-35t (julianday keeps milliseconds while times are written in nanoseconds, so a result mail under 1 ms before a run may release a hold), probed also under other offsets and across a restart, fixed only if the probe shows a defect, and wg-37t, a sandbox comparison of position-first and score-first ranking for a policy with no order that changes no policy (owner decides, audit f6be6e78); rev 17 rev 17 adds wg-35/wg-35t after the independent review of rev 16: a requeued run of another corr kept a leader's hold until expiry (P2-1), so only a working or blocked run counts as waiting, and mail and run times are compared as instants instead of text (P3-1); rev 16 rev 16 adds wg-32/wg-32t, wg-33/wg-33t and wg-34t after the owner's review of 0b46c88: the daily budget never holds upkeep because report_rows hardcodes run cost unknown, so wg-32 records each pi or opencode run's cost from its own runner transcript by exact Paseo id join and wg-32t drives known, equal, over and unknown budgets through the real tick; D-1 (a result mail for one corr ends another corr's wait on a shared leader) gets a minimal cross-corr hold ownership check with the repro kept as a negative test (wg-33); case 3 coverage returns on the PRD branch through neutral probes that a mail never stands in for a human decision (wg-33t); and WD-09 is compared against the benchmark order in a sandbox instead of the old DB's zero fallbacks (wg-34t); rev 15 rev 15 adds wg-30/wg-30t/wg-31t after the owner's review of 44a2b3b: the handoff note of run-7bc1e7509186b17d named leader 5c90bd55 (the grandparent's) instead of 5eb37190, because a fresh leader's pane stays `paseo:pending` until its first turn ends; the wider result-mail release of wg-29 needs an independent edge-case probe; and the daily budget must be driven through the real delivery tick; rev 14 rev 14 adds wg-29/wg-29t after a read-only copy of the live DB showed run-6ebbbaecd1f7a25e queued 31 minutes after its family's work was reported: the result mail for an owner-dispatched corr (no wd task row) never releases the hold the handed-off leader set, so the parent run stays working until the 120-minute hold expires and its follow-ups wait; rev 13 adds wg-28/wg-28t after ci 50355992531 at cb2ad7e showed test-windows hang 41 minutes in the e2e_daemon restart test: the detached daemon inherits the `waggledance restart` stdout pipe on Windows, so a caller reading it never sees EOF; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 20; rev 20 adds wg-38 + wg-38t2: wg-38t found D-38t-1, a run whose OpenCode or pi session sits in another directory is costed as its own, so the cost reads unknown unless the session directory is the run's project root, below it or its worktree; and wg-39 + wg-39t2: CI 50432246718 test-windows showed the new-leader mode check can run twice when the run ends during the mode settle, so the check runs once; all four touch delivery.rs and run in series; rev 19 rev 19 adds wg-38t: wg-32t proved the daily budget only with pi transcripts, so an OpenCode-format store in a sandbox home is driven through the real delivery tick (own-window cost, session reuse, unknown when missing, upkeep held at or over the budget while owner work goes on); a fix cell follows only if it finds a defect; rev 18 rev 18 adds wg-36t/wg-36/wg-36t2 for the residual P3 of wg-35t (julianday keeps milliseconds while times are written in nanoseconds, so a result mail under 1 ms before a run may release a hold), probed also under other offsets and across a restart, fixed only if the probe shows a defect, and wg-37t, a sandbox comparison of position-first and score-first ranking for a policy with no order that changes no policy (owner decides, audit f6be6e78); rev 17 rev 17 adds wg-35/wg-35t after the independent review of rev 16: a requeued run of another corr kept a leader's hold until expiry (P2-1), so only a working or blocked run counts as waiting, and mail and run times are compared as instants instead of text (P3-1); rev 16 rev 16 adds wg-32/wg-32t, wg-33/wg-33t and wg-34t after the owner's review of 0b46c88: the daily budget never holds upkeep because report_rows hardcodes run cost unknown, so wg-32 records each pi or opencode run's cost from its own runner transcript by exact Paseo id join and wg-32t drives known, equal, over and unknown budgets through the real tick; D-1 (a result mail for one corr ends another corr's wait on a shared leader) gets a minimal cross-corr hold ownership check with the repro kept as a negative test (wg-33); case 3 coverage returns on the PRD branch through neutral probes that a mail never stands in for a human decision (wg-33t); and WD-09 is compared against the benchmark order in a sandbox instead of the old DB's zero fallbacks (wg-34t); rev 15 rev 15 adds wg-30/wg-30t/wg-31t after the owner's review of 44a2b3b: the handoff note of run-7bc1e7509186b17d named leader 5c90bd55 (the grandparent's) instead of 5eb37190, because a fresh leader's pane stays `paseo:pending` until its first turn ends; the wider result-mail release of wg-29 needs an independent edge-case probe; and the daily budget must be driven through the real delivery tick; rev 14 rev 14 adds wg-29/wg-29t after a read-only copy of the live DB showed run-6ebbbaecd1f7a25e queued 31 minutes after its family's work was reported: the result mail for an owner-dispatched corr (no wd task row) never releases the hold the handed-off leader set, so the parent run stays working until the 120-minute hold expires and its follow-ups wait; rev 13 adds wg-28/wg-28t after ci 50355992531 at cb2ad7e showed test-windows hang 41 minutes in the e2e_daemon restart test: the detached daemon inherits the `waggledance restart` stdout pipe on Windows, so a caller reading it never sees EOF; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -79,6 +79,10 @@ Slice 3 (plan rev 19; rev 19 adds wg-38t: wg-32t proved the daily budget only wi
 | wg-36t2 | Independently probe the hold release after wg-36, with a mutation check | delivery.rs, reports/wg-36t2.md | wg-36 | per-probe table + mutation result | fmt + clippy + core result_mail + delivery:: + mail:: |
 | wg-37t | Compare position-first and score-first ranking for a no-order policy in a sandbox, no policy change | routing.rs, reports/wg-37t.md | wg-34t | per-scenario table + pros/cons | fmt + clippy + routing:: |
 | wg-38t | Drive the daily budget with OpenCode-format run cost through the real delivery tick | delivery.rs, reports/wg-38t.md | wg-36t2 | per-case table + SQL reconcile, exact repro per defect | fmt + clippy + delivery:: |
+| wg-38 | Read a run's cost as unknown when its runner session belongs to another directory | agent_usage.rs, delivery.rs | wg-38t | red-first D-38t-1 repro + agent_usage unit tests | fmt + clippy + agent_usage:: + delivery:: |
+| wg-38t2 | Independently probe the foreign-session cost guard through delivery | delivery.rs, reports/wg-38t2.md | wg-38 | probes + mutation | fmt + clippy + delivery:: |
+| wg-39 | Check a new leader's mode once even when its run ends during the mode settle | delivery.rs | wg-38t2 | deterministic red-first double set_mode test | fmt + clippy + delivery:: |
+| wg-39t2 | Independently probe the single mode check under run-end races | delivery.rs, reports/wg-39t2.md | wg-39 | four orderings + 20-run loop + mutation | fmt + clippy + delivery:: |
 
 Cell packets for the current slice:
 
@@ -2195,6 +2199,145 @@ Cell packets for the current slice:
    ]
   },
   "action": "Test-only probe, mirror the wg-32t rig in crates/waggledance/src/delivery.rs tests (two Delivery instances in a row on one file-backed registry.db, homes_in(tempdir), Paseo agent records with provider opencode and persistence.sessionId) but put the run cost in an OpenCode-format SQLite store under the sandbox opencode home (homes.opencode, see delivery.rs ~1767 and agent_usage.rs read_opencode / opencode_runs / the opencode_fixture schema: session, message with data JSON role/providerID/modelID/cost/tokens, part). Cases: (1) two opencode runs, sessions ses_1 cost 1.0 and ses_2 cost 2.0, inside each run's window: each run stores its own cost, spend Known(3.0); then budget 4.0 sends upkeep and owner work, 3.0 and 2.0 hold every upkeep run with the queued header while owner runs are sent; (2) session reuse: a follow-up run on the same session id adds messages after its start: each run gets only the cost inside its own window and the day total equals the sum of message costs once (no double count), or, if the code reads it as unknown, record that; (3) a run whose session is missing, foreign (other directory/project) or has messages outside its window reads NULL/unknown, with AtLeast spend and the not-enforced warning behavior as in wg-32t; (4) a message without cost reads unknown, never 0 and never priced from tokens; (5) a subagent child session (parent_id set) is attributed as the code intends, stated in the report. Report each stored cost against SELECT cost_usd FROM runs and the report totals as wg-32t did. Every probe that shows correct behavior is committed as a passing test. For any wrong behavior do NOT commit a failing or ignored test: put the exact test body and failing output in reports/wg-38t.md under 'Defects'. Run tests with TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-38t`. When you cap, pass --deviation (\"followed the plan\" or \"<what> — <why> — <kind>\")."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-38",
+  "role": "code",
+  "deps": [
+   "wg-38t"
+  ],
+  "title": "Read a run's cost as unknown when its runner session belongs to another directory",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance/src/delivery.rs"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-38t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "a run whose pi or opencode session directory, folded through fold_worktree, is not the run's project root or below it stores cost NULL (unknown), never that session's cost",
+    "a run whose session directory is the project root, a path below it, or its --wt-- worktree keeps its own known cost as before",
+    "the D-38t-1 repro (wg38t foreign session) is committed as a passing test that was red before the fix",
+    "every existing wg32t and wg38t test stays green with no change to its assertions"
+   ],
+   "why": "WD-08 D-38t-1: paseo_window_cost trusts persistence.sessionId alone, so another project's OpenCode session spend counts toward this project's budget.",
+   "out_of_scope": [
+    "child-session attribution and overlap split (reported limits)",
+    "price tables or token-based cost",
+    "schema changes",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Red first: add the D-38t-1 repro from reports/wg-38t.md (Defects) to delivery.rs mod tests and watch it fail with left Some(2.0). Then the minimal fix: give agent_usage::paseo_window_cost the run's project root (delivery.rs record_cost passes the project's root path it already resolves for the run) and return total None when the matched run's cwd, folded through fold_worktree and canonicalized like project_for does, is empty or not the root or below it. Keep the key so record_run_cost still records the source. Add agent_usage unit tests for root, subdir, --wt-- worktree, foreign dir and empty cwd. TMPDIR=/var/tmp for every cargo command. No code comments. Commit with trailer `cell: wg-38`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-38t2",
+  "role": "test",
+  "deps": [
+   "wg-38"
+  ],
+  "title": "Independently probe the foreign-session cost guard through delivery",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-38t2.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-38t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "through the real Delivery tick on a file-backed DB, an opencode and a pi run whose session directory is another project store NULL and spend reads AtLeast with the not-enforced warning",
+    "a session in the project's --wt-- worktree or a subdirectory keeps its known cost",
+    "a mutation that removes the directory check makes at least one new probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "Independent tester for wg-38: the implementer never certifies its own fix.",
+   "out_of_scope": [
+    "production code changes",
+    "re-running wg32t or wg38t cases",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Do not read the wg-38 implementer's reasoning; read the diff and the cell truths. Add delivery.rs probes mirroring the wg38t rig: foreign directory (opencode and pi), symlinked root, --wt-- worktree, subdirectory, sibling dir sharing a name prefix (e.g. proj-1-other). Mutation: revert the directory check locally, show which probes go red, restore, do not commit the mutation. Report in reports/wg-38t2.md. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-38t2`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-39",
+  "role": "code",
+  "deps": [
+   "wg-38t2"
+  ],
+  "title": "Check a new leader's mode once even when its run ends during the mode settle",
+  "files": [
+   "crates/waggledance/src/delivery.rs"
+  ],
+  "read_first": [
+   ".bee/tmp/wdprd/finding-win-race.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "when run_and_wait resolves after the leader was found and set_mode was asked but before the mode check returns, set_mode is called exactly once and the check completes",
+    "a deterministic test reproduces the double set_mode on the old code without relying on timer resolution",
+    "a_new_leader_still_in_the_wrong_mode_is_named_in_the_reply_and_the_run_ends_done and the other mode tests stay green unchanged",
+    "a run whose leader is never found before run_and_wait resolves still gets one mode check"
+   ],
+   "why": "CI 50432246718 test-windows red: the finder future is dropped mid-check_mode inside tokio::select and check_mode runs again, calling set_mode twice (also red at d587279).",
+   "out_of_scope": [
+    "mode policy changes",
+    "settle or poll durations in production",
+    "real daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Red first: write a delivery.rs test with a Paseo test double (like the wrappers around inner FakePaseo near the existing set_mode delegations) that makes run_and_wait resolve right after set_mode is called and before the second settle read returns; assert set_modes == one call; watch it fail on the current code. Minimal fix in the start loop (~delivery.rs 1013-1045): once the finder has started the check (found is Some), await the pinned finder to completion instead of running check_mode a second time; keep the path where the leader was not found. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-39`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-39t2",
+  "role": "test",
+  "deps": [
+   "wg-39"
+  ],
+  "title": "Independently probe the single mode check under run-end races",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-39t2.md"
+  ],
+  "read_first": [
+   ".bee/tmp/wdprd/finding-win-race.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "run_and_wait resolving before the leader is found, after it is found, after set_mode, and after the check each give exactly one mode check and the recorded effective mode",
+    "the mode-mismatch transcript line appears once",
+    "a mutation restoring the old select handling makes at least one new probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "Independent tester for wg-39.",
+   "out_of_scope": [
+    "production code changes",
+    "real daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-39 diff and truths only. Add deterministic probes (no wall-clock races) for the four orderings, with stuck and fixable modes. Run the delivery:: mode tests 20 times in a loop with TMPDIR=/var/tmp and report the count. Mutation check as described, not committed. Report in reports/wg-39t2.md. No code comments. Commit with trailer `cell: wg-39t2`. When you cap, pass --deviation."
  }
 ]
 ```
