@@ -8082,4 +8082,21 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn another_corrs_result_mail_under_a_millisecond_before_its_run_keeps_the_hold_across_a_restart(
+    ) {
+        for restart in [false, true] {
+            let still = other_corrs_run_on_a_held_leader_then_unrelated_mail(
+                "2026-12-19T01:00:05.1234563Z",
+                "2026-12-19T01:00:05.1234560Z",
+                restart,
+            )
+            .await;
+            assert!(
+                still,
+                "restart={restart}: lead-a released while corr-X has not reported since its run"
+            );
+        }
+    }
 }
