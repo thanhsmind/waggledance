@@ -7532,6 +7532,12 @@ mod tests {
         #[cfg(unix)]
         LinkInDotDotGone,
         #[cfg(unix)]
+        DotDotSiblingLink,
+        #[cfg(unix)]
+        DotDotSiblingLinkSub,
+        #[cfg(unix)]
+        DotDotLinkOutWorktree,
+        #[cfg(unix)]
         LinkOut,
         #[cfg(unix)]
         LinkOutGone,
@@ -7713,6 +7719,37 @@ mod tests {
                         .join("y"),
                     false,
                 )
+            }
+            #[cfg(unix)]
+            SessionDir::DotDotSiblingLink => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("..")
+                        .join("proj-1--wt--f"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DotDotSiblingLinkSub => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("..")
+                        .join("proj-1--wt--f")
+                        .join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DotDotLinkOutWorktree => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_at(&root.join("link-out--wt--g"), &base.join("proj-2"));
+                (root.join("gone").join("..").join("link-out--wt--g"), false)
             }
             #[cfg(unix)]
             SessionDir::LinkOut => (
@@ -8354,6 +8391,18 @@ mod tests {
     #[tokio::test]
     async fn wg42t_a_worktree_name_nested_twice_of_another_project_stores_null() {
         for at_dir in WG42T_FOREIGN {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg44_a_dot_dot_replay_that_lands_on_a_symlink_into_another_project_stores_null() {
+        for at_dir in [
+            SessionDir::DotDotSiblingLink,
+            SessionDir::DotDotSiblingLinkSub,
+            SessionDir::DotDotLinkOutWorktree,
+        ] {
             wg41t_both(at_dir, false).await;
         }
     }

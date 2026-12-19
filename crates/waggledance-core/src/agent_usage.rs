@@ -721,7 +721,7 @@ fn session_dir_is_local(cwd: &str, canonical_root: &Path) -> bool {
     if !cwd.is_absolute() {
         return false;
     }
-    let Some(resolved) = resolve(cwd) else {
+    let Some(resolved) = resolve(cwd).and_then(|p| resolve(&p)) else {
         return false;
     };
     let folded = match resolved.strip_prefix(canonical_root) {
@@ -1094,12 +1094,23 @@ mod tests {
         )
     }
 
+    fn json_text(s: &str) -> String {
+        let quoted = serde_json::to_string(s).unwrap();
+        quoted[1..quoted.len() - 1].to_string()
+    }
+
+    fn pi_at(cwd: &Path, extra: &str) -> String {
+        pi_priced(extra).replace("/work/proj", &json_text(&cwd.to_string_lossy()))
+    }
+
     #[test]
     fn window_cost_sums_only_priced_events_inside_the_window_by_exact_session() {
         let dir = tempfile::tempdir().unwrap();
-        let homes = homes_with_pi(dir.path(), "pi", &pi_priced(""));
+        let root = fs::canonicalize(dir.path()).unwrap().join("proj");
+        fs::create_dir_all(&root).unwrap();
+        let homes = homes_with_pi(dir.path(), "pi", &pi_at(&root, ""));
         let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
-        let got = paseo_window_cost(&homes, "ag-1", Path::new("/work/proj"), from, to)
+        let got = paseo_window_cost(&homes, "ag-1", &root, from, to)
             .unwrap()
             .unwrap();
         assert_eq!(got.key, "pi:p1");
@@ -1107,16 +1118,18 @@ mod tests {
         let empty = paseo_window_cost(
             &homes,
             "ag-1",
-            Path::new("/work/proj"),
+            &root,
             ms("2026-10-23T04:00:00Z"),
             ms("2026-10-23T05:00:00Z"),
         );
         assert_eq!(empty.unwrap().unwrap().total, None);
         let unpriced = r#"{"type":"message","timestamp":"2026-10-23T03:01:10Z","message":{"role":"assistant","usage":{"input":1,"output":1}}}"#;
         let dir = tempfile::tempdir().unwrap();
-        let homes = homes_with_pi(dir.path(), "pi", &pi_priced(unpriced));
+        let root = fs::canonicalize(dir.path()).unwrap().join("proj");
+        fs::create_dir_all(&root).unwrap();
+        let homes = homes_with_pi(dir.path(), "pi", &pi_at(&root, unpriced));
         assert_eq!(
-            paseo_window_cost(&homes, "ag-1", Path::new("/work/proj"), from, to)
+            paseo_window_cost(&homes, "ag-1", &root, from, to)
                 .unwrap()
                 .unwrap()
                 .total,
@@ -1140,7 +1153,7 @@ mod tests {
 
     fn window_total_in(cwd: &str, root: &str) -> Option<f64> {
         let dir = tempfile::tempdir().unwrap();
-        let text = pi_priced("").replace("/work/proj", cwd);
+        let text = pi_priced("").replace("/work/proj", &json_text(cwd));
         let homes = homes_with_pi(dir.path(), "pi", &text);
         let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
         let got = paseo_window_cost(&homes, "ag-1", Path::new(root), from, to)
@@ -1152,17 +1165,19 @@ mod tests {
 
     #[test]
     fn window_cost_is_known_for_the_root_a_subdirectory_and_a_worktree() {
-        assert_eq!(window_total_in("/work/proj", "/work/proj"), Some(0.75));
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj");
+        fs::create_dir_all(root.join("crates").join("x")).unwrap();
+        fs::create_dir_all(base.join("proj--wt--feat").join("crates").join("x")).unwrap();
+        assert_eq!(window_total_under(dir.path(), &root, &root), Some(0.75));
+        let sub = root.join("crates").join("x");
+        assert_eq!(window_total_under(dir.path(), &sub, &root), Some(0.75));
+        let worktree = base.join("proj--wt--feat");
+        assert_eq!(window_total_under(dir.path(), &worktree, &root), Some(0.75));
+        let worktree_sub = worktree.join("crates").join("x");
         assert_eq!(
-            window_total_in("/work/proj/crates/x", "/work/proj"),
-            Some(0.75)
-        );
-        assert_eq!(
-            window_total_in("/work/proj--wt--feat", "/work/proj"),
-            Some(0.75)
-        );
-        assert_eq!(
-            window_total_in("/work/proj--wt--feat/crates/x", "/work/proj"),
+            window_total_under(dir.path(), &worktree_sub, &root),
             Some(0.75)
         );
     }
@@ -1176,7 +1191,7 @@ mod tests {
     }
 
     fn window_total_under(dir: &Path, cwd: &Path, root: &Path) -> Option<f64> {
-        let text = pi_priced("").replace("/work/proj", &cwd.to_string_lossy());
+        let text = pi_at(cwd, "");
         let homes = homes_with_pi(dir, "pi", &text);
         let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
         paseo_window_cost(&homes, "ag-1", root, from, to)
@@ -1274,6 +1289,32 @@ mod tests {
             window_total_under(dir.path(), &link.join("gone"), &root),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn window_cost_is_unknown_for_a_symlink_a_dot_dot_replay_uncovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj-1");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+        std::os::unix::fs::symlink(base.join("proj-2"), base.join("proj-1--wt--f")).unwrap();
+        std::os::unix::fs::symlink(base.join("proj-2"), root.join("link-out--wt--g")).unwrap();
+        let sibling = root
+            .join("gone")
+            .join("..")
+            .join("..")
+            .join("proj-1--wt--f");
+        assert_eq!(window_total_under(dir.path(), &sibling, &root), None);
+        assert_eq!(
+            window_total_under(dir.path(), &sibling.join("x"), &root),
+            None
+        );
+        let inside = root.join("gone").join("..").join("link-out--wt--g");
+        assert_eq!(window_total_under(dir.path(), &inside, &root), None);
+        let kept = root.join("gone").join("..").join("kept--wt--h");
+        assert_eq!(window_total_under(dir.path(), &kept, &root), Some(0.75));
     }
 
     #[cfg(unix)]
