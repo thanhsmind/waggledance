@@ -711,7 +711,7 @@ fn resolve(p: &Path) -> PathBuf {
 fn session_dir_is_local(cwd: &str, canonical_root: &Path) -> bool {
     let cwd = Path::new(cwd);
     cwd.is_absolute()
-        && (fold_worktree(&resolve(cwd)).starts_with(canonical_root)
+        && (resolve(&fold_worktree(&resolve(cwd))).starts_with(canonical_root)
             || resolve(&fold_worktree(cwd)).starts_with(canonical_root))
 }
 
@@ -1221,6 +1221,25 @@ mod tests {
         assert_eq!(window_total_under(dir.path(), &gone, &root), None);
         let inside = root.join("kept").join("x");
         assert_eq!(window_total_under(dir.path(), &inside, &root), Some(0.75));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn window_cost_is_unknown_for_a_worktree_named_after_a_symlink_out_of_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj-1");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(base.join("proj-2")).unwrap();
+        std::os::unix::fs::symlink(base.join("proj-2"), root.join("link-out")).unwrap();
+        let worktree = root.join("link-out--wt--f");
+        fs::create_dir_all(&worktree).unwrap();
+        assert_eq!(window_total_under(dir.path(), &worktree, &root), None);
+        let gone = root.join("link-out--wt--f").join("x");
+        assert_eq!(window_total_under(dir.path(), &gone, &root), None);
+        let kept = root.join("kept--wt--f");
+        fs::create_dir_all(&kept).unwrap();
+        assert_eq!(window_total_under(dir.path(), &kept, &root), Some(0.75));
     }
 
     #[test]
