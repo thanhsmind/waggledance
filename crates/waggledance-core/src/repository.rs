@@ -759,8 +759,10 @@ impl SqliteStore {
                 |r| r.get(0),
             )
             .optional()?;
+        let unparseable = OffsetDateTime::parse(generated_at, &Rfc3339).is_err();
         let from_the_future = is_past_receipt(generated_at, &row.received_at, FUTURE_SKEW_SECS);
         let stale = claimed_stale
+            || unparseable
             || from_the_future
             || newest.is_some_and(|newest| is_older(generated_at, &newest));
         let n = c.execute(
@@ -2403,7 +2405,7 @@ fn is_past_receipt(generated_at: &str, received_at: &str, skew_secs: i64) -> boo
         OffsetDateTime::parse(generated_at, &Rfc3339),
         OffsetDateTime::parse(received_at, &Rfc3339),
     ) {
-        (Ok(generated), Ok(received)) => (generated - received).whole_seconds() > skew_secs,
+        (Ok(generated), Ok(received)) => generated - received > time::Duration::seconds(skew_secs),
         _ => false,
     }
 }
@@ -3389,6 +3391,23 @@ mod tests {
         assert_eq!(honest, VerdictStored::Stale);
         let latest = s.latest_run_result("run-a").unwrap().unwrap();
         assert_eq!(latest.digest, "d2");
+    }
+
+    #[test]
+    fn the_future_skew_compares_below_a_second() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        let received = "2026-12-18T00:00:00.900Z";
+        let row = |digest: &str| result_row("req-a", digest, "bee-verdict/1", received);
+        let over = s
+            .insert_verdict_result(&row("d1"), "e1", "2026-12-18T00:05:01Z", false)
+            .unwrap();
+        assert_eq!(over, VerdictStored::Stale);
+        let under = s
+            .insert_verdict_result(&row("d2"), "e2", "2026-12-18T00:05:00.800Z", false)
+            .unwrap();
+        assert_eq!(under, VerdictStored::New);
     }
 
     #[test]
