@@ -91,7 +91,7 @@ fn collect_markers(dir: &Path, found: &mut Vec<String>) {
 
 fn ci_from_runs(root: &Path, runs_file: Option<String>) -> CiCheck {
     let root = root.to_path_buf();
-    Box::new(move |run_id, sha| {
+    Box::new(move |run_id, sha, _| {
         let file = runs_file
             .as_deref()
             .ok_or("no ci runs file for this sample")?;
