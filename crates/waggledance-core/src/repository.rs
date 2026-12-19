@@ -676,11 +676,21 @@ impl SqliteStore {
     }
 
     pub fn insert_run_result(&self, row: &RunResultRow) -> Result<bool> {
+        Ok(self.insert_legacy_result(row)? != VerdictStored::Duplicate)
+    }
+
+    pub fn insert_legacy_result(&self, row: &RunResultRow) -> Result<VerdictStored> {
         let c = self.conn.lock().unwrap();
+        let has_verdict: i64 = c.query_row(
+            "SELECT count(*) FROM run_results
+             WHERE project_id=?1 AND request_id IS ?2 AND generated_at IS NOT NULL",
+            params![row.project_id, row.request_id],
+            |r| r.get(0),
+        )?;
         let n = c.execute(
             "INSERT OR IGNORE INTO run_results
-             (run_id, request_id, project_id, schema, digest, raw, verification, reasons, bee_claim, received_at, late)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+             (run_id, request_id, project_id, schema, digest, raw, verification, reasons, bee_claim, received_at, late, stale)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 row.run_id,
                 row.request_id,
@@ -692,10 +702,15 @@ impl SqliteStore {
                 row.reasons,
                 row.bee_claim,
                 row.received_at,
-                row.late
+                row.late,
+                has_verdict > 0
             ],
         )?;
-        Ok(n == 1)
+        Ok(match (n, has_verdict > 0) {
+            (0, _) => VerdictStored::Duplicate,
+            (_, true) => VerdictStored::Stale,
+            _ => VerdictStored::New,
+        })
     }
 
     pub fn set_run_request_body(&self, id: &str, request_json: &str) -> Result<()> {
@@ -744,7 +759,12 @@ impl SqliteStore {
                 |r| r.get(0),
             )
             .optional()?;
-        let stale = claimed_stale || newest.is_some_and(|newest| is_older(generated_at, &newest));
+        let unparseable = OffsetDateTime::parse(generated_at, &Rfc3339).is_err();
+        let from_the_future = is_past_receipt(generated_at, &row.received_at, FUTURE_SKEW_SECS);
+        let stale = claimed_stale
+            || unparseable
+            || from_the_future
+            || newest.is_some_and(|newest| is_older(generated_at, &newest));
         let n = c.execute(
             "INSERT OR IGNORE INTO run_results
              (run_id, request_id, project_id, schema, digest, raw, verification, reasons, bee_claim, received_at, late, event_id, generated_at, stale)
@@ -2376,6 +2396,20 @@ pub enum VerdictStored {
     Duplicate,
 }
 
+const FUTURE_SKEW_SECS: i64 = 300;
+
+fn is_past_receipt(generated_at: &str, received_at: &str, skew_secs: i64) -> bool {
+    use time::format_description::well_known::Rfc3339;
+    use time::OffsetDateTime;
+    match (
+        OffsetDateTime::parse(generated_at, &Rfc3339),
+        OffsetDateTime::parse(received_at, &Rfc3339),
+    ) {
+        (Ok(generated), Ok(received)) => generated - received > time::Duration::seconds(skew_secs),
+        _ => false,
+    }
+}
+
 fn is_older(candidate: &str, newest: &str) -> bool {
     use time::format_description::well_known::Rfc3339;
     use time::OffsetDateTime;
@@ -3318,6 +3352,90 @@ mod tests {
         };
         assert_eq!(verification("d1"), "unverified");
         assert_eq!(verification("d2"), "verified");
+    }
+
+    fn result_row(request: &str, digest: &str, schema: &str, received_at: &str) -> RunResultRow {
+        RunResultRow {
+            run_id: Some("run-a".into()),
+            request_id: Some(request.into()),
+            project_id: "p1".into(),
+            schema: Some(schema.into()),
+            digest: digest.into(),
+            raw: "{}".into(),
+            verification: "verified".into(),
+            reasons: "[]".into(),
+            bee_claim: None,
+            received_at: received_at.into(),
+            late: false,
+        }
+    }
+
+    #[test]
+    fn a_generated_at_past_the_skew_after_receipt_is_stale_and_never_newest() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        let received = "2026-12-19T00:00:00Z";
+        let row = |digest: &str| result_row("req-a", digest, "bee-verdict/1", received);
+        let future = s
+            .insert_verdict_result(&row("d1"), "e1", "2026-12-19T00:05:01Z", false)
+            .unwrap();
+        assert_eq!(future, VerdictStored::Stale);
+        let edge = s
+            .insert_verdict_result(&row("d2"), "e2", "2026-12-19T00:05:00Z", false)
+            .unwrap();
+        assert_eq!(edge, VerdictStored::New);
+        let honest = s
+            .insert_verdict_result(&row("d3"), "e3", "2026-12-19T00:06:00Z", false)
+            .unwrap();
+        assert_eq!(honest, VerdictStored::Stale);
+        let latest = s.latest_run_result("run-a").unwrap().unwrap();
+        assert_eq!(latest.digest, "d2");
+    }
+
+    #[test]
+    fn the_future_skew_compares_below_a_second() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        let received = "2026-12-18T00:00:00.900Z";
+        let row = |digest: &str| result_row("req-a", digest, "bee-verdict/1", received);
+        let over = s
+            .insert_verdict_result(&row("d1"), "e1", "2026-12-18T00:05:01Z", false)
+            .unwrap();
+        assert_eq!(over, VerdictStored::Stale);
+        let under = s
+            .insert_verdict_result(&row("d2"), "e2", "2026-12-18T00:05:00.800Z", false)
+            .unwrap();
+        assert_eq!(under, VerdictStored::New);
+    }
+
+    #[test]
+    fn a_legacy_row_after_a_verdict_row_is_stale_and_one_before_it_is_not() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        leader_after(&s, "run-a", "req-a", &[]);
+        let at = "2026-12-19T00:00:00Z";
+        let first = s
+            .insert_legacy_result(&result_row("req-a", "l1", "bee.result/v1", at))
+            .unwrap();
+        assert_eq!(first, VerdictStored::New);
+        s.insert_verdict_result(
+            &result_row("req-a", "v1", "bee-verdict/1", at),
+            "e1",
+            "2026-12-19T00:00:01Z",
+            false,
+        )
+        .unwrap();
+        let after = s
+            .insert_legacy_result(&result_row("req-a", "l2", "bee.result/v1", at))
+            .unwrap();
+        assert_eq!(after, VerdictStored::Stale);
+        assert_eq!(s.latest_run_result("run-a").unwrap().unwrap().digest, "v1");
+        let other = s
+            .insert_legacy_result(&result_row("req-z", "l3", "bee.result/v1", at))
+            .unwrap();
+        assert_eq!(other, VerdictStored::New);
     }
 
     #[test]

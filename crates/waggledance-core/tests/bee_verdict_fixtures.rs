@@ -91,7 +91,7 @@ fn collect_markers(dir: &Path, found: &mut Vec<String>) {
 
 fn ci_from_runs(root: &Path, runs_file: Option<String>) -> CiCheck {
     let root = root.to_path_buf();
-    Box::new(move |run_id, sha| {
+    Box::new(move |run_id, sha, _| {
         let file = runs_file
             .as_deref()
             .ok_or("no ci runs file for this sample")?;
@@ -747,4 +747,153 @@ fn bee_verdict_adversarial_f_no_required_criterion_never_reads_verified() {
     }
     let control = read_value(&f01_value(), &f01_request());
     assert_eq!(control.verification(), Verification::Verified);
+}
+
+fn wg47t_fixture_mode(mut verdict: Value, project: &Project) -> Value {
+    verdict["evidence_mode"] = json!("fixture");
+    verdict["reasons"] = json!([{"code": "fixture_evidence"}]);
+    verdict["acceptance"] = json!({
+        "state": "accepted", "by": "human", "at": "2026-12-18T10:30:00Z",
+        "scope": {"goal_id": "g-1", "task_id": "t-1", "revision": SHA},
+        "confirmation_ref": human_confirmation(project)
+    });
+    verdict
+}
+
+#[test]
+fn wg47t_fixture_mode_ci_refs_the_check_cannot_find_never_read_verified() {
+    for reference in [
+        json!(null),
+        json!(""),
+        json!("ci:"),
+        json!(format!("ci:999999@{SHA}")),
+        json!(format!("ci:F01@{SHA}")),
+        json!(format!("ci:fixture-101@{SHA}")),
+    ] {
+        let project = Project::new();
+        let mut verdict = wg47t_fixture_mode(ci_verdict(), &project);
+        verdict["criteria"][1]["evidence_ref"] = reference.clone();
+        let read = read_value_in(project, &verdict, &ci_request());
+        assert_eq!(
+            read.verification(),
+            Verification::Unverified,
+            "{reference}: {:?}",
+            read.derived
+        );
+        assert_eq!(read.acceptance, AcceptanceState::Pending, "{reference}");
+        assert!(
+            read.wd_codes().contains(&ReasonCode::CiMissing)
+                || read.wd_codes().contains(&ReasonCode::DanglingEvidence),
+            "{reference}: {:?}",
+            read.derived
+        );
+    }
+    let project = Project::new();
+    let control = wg47t_fixture_mode(ci_verdict(), &project);
+    let control = read_value_in(project, &control, &ci_request());
+    assert_eq!(
+        control.verification(),
+        Verification::Verified,
+        "{:?}",
+        control.derived
+    );
+    assert_eq!(control.acceptance, AcceptanceState::Pending);
+}
+
+#[test]
+fn wg47t_the_criterion_id_reaches_the_ci_check_as_the_check_name() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let read_as = |name: &str| {
+        let project = Project::new();
+        let seen = Rc::new(RefCell::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let resolver = ProjectResolver::new(
+            project.root().to_path_buf(),
+            Box::new(move |run_id, sha, check| {
+                log.borrow_mut().push(check.to_string());
+                if run_id == "101" && sha == SHA && check == "CI" {
+                    Ok(())
+                } else {
+                    Err(format!("no completed success of {check:?}"))
+                }
+            }),
+        );
+        let mut request = ci_request();
+        request["criteria"][1]["criterion_id"] = json!(name);
+        request["ci"]["checks"] = json!([name]);
+        let mut verdict = ci_verdict();
+        verdict["criteria"][1]["criterion_id"] = json!(name);
+        let wd = wd_request(&request);
+        let verdict = parse_verdict(&verdict.to_string()).unwrap();
+        let derived = rederive(&verdict, &wd, &resolver);
+        let checks = seen.borrow().clone();
+        (derived, checks)
+    };
+    let (matching, checks) = read_as("CI");
+    assert_eq!(
+        matching.verification,
+        Verification::Verified,
+        "{matching:?}"
+    );
+    assert!(
+        !checks.is_empty() && checks.iter().all(|c| c == "CI"),
+        "{checks:?}"
+    );
+    let (other, checks) = read_as("Windows");
+    assert_ne!(other.verification, Verification::Verified, "{other:?}");
+    assert!(
+        !checks.is_empty() && checks.iter().all(|c| c == "Windows"),
+        "{checks:?}"
+    );
+}
+
+#[test]
+fn wg48t_required_ci_is_met_only_by_a_ci_run_ref_for_every_executor() {
+    let report = std::fs::read(bundle().join("fixtures/store/audit/report.md")).unwrap();
+    let digest: String = Sha256::digest(&report)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let refs = [
+        format!("bee-test-record:.bee/logs/test-results.json#{SHA}"),
+        format!("artifact:audit/report.md@{digest}"),
+        format!("CI:101@{SHA}"),
+        format!(" ci:101@{SHA}"),
+        "https://github.com/o/r/actions/runs/101".to_string(),
+    ];
+    for reference in &refs {
+        for executor in [
+            "bee-test",
+            "ci:github",
+            "rerun:isolated-worktree",
+            "reviewer",
+            "self-reported",
+            "human",
+            "made-up",
+        ] {
+            let mut verdict = ci_verdict();
+            verdict["criteria"][1]["evidence_ref"] = json!(reference);
+            verdict["criteria"][1]["executor"] = json!(executor);
+            let read = read_value(&verdict, &ci_request());
+            assert_eq!(
+                read.verification(),
+                Verification::Unverified,
+                "{executor} {reference}: {:?}",
+                read.derived
+            );
+            assert!(
+                read.wd_codes().contains(&ReasonCode::CiMissing),
+                "{executor} {reference}: {:?}",
+                read.derived
+            );
+        }
+    }
+    let control = read_value(&ci_verdict(), &ci_request());
+    assert_eq!(
+        control.verification(),
+        Verification::Verified,
+        "{:?}",
+        control.derived
+    );
 }
