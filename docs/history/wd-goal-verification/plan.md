@@ -33,7 +33,7 @@ Added once the first wave lands, so their briefs cite the real code: WD-04 deps,
 
 ## Cells — current slice (preview)
 
-Slice 3 (plan rev 18; rev 18 adds wg-36t/wg-36/wg-36t2 for the residual P3 of wg-35t (julianday keeps milliseconds while times are written in nanoseconds, so a result mail under 1 ms before a run may release a hold), probed also under other offsets and across a restart, fixed only if the probe shows a defect, and wg-37t, a sandbox comparison of position-first and score-first ranking for a policy with no order that changes no policy (owner decides, audit f6be6e78); rev 17 rev 17 adds wg-35/wg-35t after the independent review of rev 16: a requeued run of another corr kept a leader's hold until expiry (P2-1), so only a working or blocked run counts as waiting, and mail and run times are compared as instants instead of text (P3-1); rev 16 rev 16 adds wg-32/wg-32t, wg-33/wg-33t and wg-34t after the owner's review of 0b46c88: the daily budget never holds upkeep because report_rows hardcodes run cost unknown, so wg-32 records each pi or opencode run's cost from its own runner transcript by exact Paseo id join and wg-32t drives known, equal, over and unknown budgets through the real tick; D-1 (a result mail for one corr ends another corr's wait on a shared leader) gets a minimal cross-corr hold ownership check with the repro kept as a negative test (wg-33); case 3 coverage returns on the PRD branch through neutral probes that a mail never stands in for a human decision (wg-33t); and WD-09 is compared against the benchmark order in a sandbox instead of the old DB's zero fallbacks (wg-34t); rev 15 rev 15 adds wg-30/wg-30t/wg-31t after the owner's review of 44a2b3b: the handoff note of run-7bc1e7509186b17d named leader 5c90bd55 (the grandparent's) instead of 5eb37190, because a fresh leader's pane stays `paseo:pending` until its first turn ends; the wider result-mail release of wg-29 needs an independent edge-case probe; and the daily budget must be driven through the real delivery tick; rev 14 rev 14 adds wg-29/wg-29t after a read-only copy of the live DB showed run-6ebbbaecd1f7a25e queued 31 minutes after its family's work was reported: the result mail for an owner-dispatched corr (no wd task row) never releases the hold the handed-off leader set, so the parent run stays working until the 120-minute hold expires and its follow-ups wait; rev 13 adds wg-28/wg-28t after ci 50355992531 at cb2ad7e showed test-windows hang 41 minutes in the e2e_daemon restart test: the detached daemon inherits the `waggledance restart` stdout pipe on Windows, so a caller reading it never sees EOF; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
+Slice 3 (plan rev 27; rev 27 adds docs cell wg-46 + tester wg-46t: the rev26 independent review found P3-2, the knowledge text gives the wrong cause for F-43t-2 and reads as denying the post-fold resolve; after wg-45t in series; rev 26 adds wg-45 + wg-45t: the rev25 independent review found P2-1, resolve pops a .. lexically after the first missing component so a .. across an existing symlink into another project counts; resolve now follows every existing component of the tail; after wg-44t in series; rev 26 adds wg-45 + wg-45t: the rev25 independent review found P2-1, resolve pops a .. lexically after the first missing component so a .. across an existing symlink into another project counts; resolve now follows every existing component of the tail; after wg-44t in series; rev 25 adds wg-44 + wg-44t: the rev24 independent review found P2-A, a .. after a missing component lands on an existing --wt-- symlink that resolve never follows and the fold strips, so another project's cost counts; P3-A, the new agent_usage fixtures cannot pass on Windows; P3-B, the knowledge text overstates a --wt-- root; the guard now folds only a fully physical path; after wg-43t in series; rev 24 adds wg-43 + wg-43t: the rev23 independent review found P2-1, the fold-first branch trusts a raw --wt-- spelling so a sibling worktree symlink into another project counts, P2-2, a dangling or looping symlink inside the root is judged by its spelling, and P3-1, a root whose own name holds --wt-- never counts; the guard now trusts only resolved paths; after wg-42t in series; rev 23 adds wg-42 + wg-42t: wg-41t found D-41t-1, folding a resolved path can uncover a symlink that points into another project, so the folded path is resolved again; wg-42 also syncs the knowledge line; a nested registered project (O-41t-1) is reported as a limit; after wg-41t in series; rev 22 adds wg-41 + wg-41t: wg-40t found D-40t-1, the registered-spelling branch counts a session in a symlink inside the root that points into another project, so a directory is local only through its resolved path or its resolved folded worktree, and a relative directory is unknown; after wg-40t in series; rev 21 adds wg-40 + wg-40t: wg-38t2 found D-38t2-1..3, the session directory guard compares a removed or ..-spelled cwd lexically and against the canonical root only, so a removed ../proj-2 path counts another project and a symlink-registered root drops its own cost; wg-40 judges the resolved path and the registered spelling, after wg-39t2 in series; rev 20 adds wg-38 + wg-38t2: wg-38t found D-38t-1, a run whose OpenCode or pi session sits in another directory is costed as its own, so the cost reads unknown unless the session directory is the run's project root, below it or its worktree; and wg-39 + wg-39t2: CI 50432246718 test-windows showed the new-leader mode check can run twice when the run ends during the mode settle, so the check runs once; all four touch delivery.rs and run in series; rev 19 rev 22 adds wg-41 + wg-41t: wg-40t found D-40t-1, the registered-spelling branch counts a session in a symlink inside the root that points into another project, so a directory is local only through its resolved path or its resolved folded worktree, and a relative directory is unknown; after wg-40t in series; rev 21 adds wg-40 + wg-40t: wg-38t2 found D-38t2-1..3, the session directory guard compares a removed or ..-spelled cwd lexically and against the canonical root only, so a removed ../proj-2 path counts another project and a symlink-registered root drops its own cost; wg-40 judges the resolved path and the registered spelling, after wg-39t2 in series; rev 20 adds wg-38 + wg-38t2: wg-38t found D-38t-1, a run whose OpenCode or pi session sits in another directory is costed as its own, so the cost reads unknown unless the session directory is the run's project root, below it or its worktree; and wg-39 + wg-39t2: CI 50432246718 test-windows showed the new-leader mode check can run twice when the run ends during the mode settle, so the check runs once; all four touch delivery.rs and run in series; rev 19 rev 21 adds wg-40 + wg-40t: wg-38t2 found D-38t2-1..3, the session directory guard compares a removed or ..-spelled cwd lexically and against the canonical root only, so a removed ../proj-2 path counts another project and a symlink-registered root drops its own cost; wg-40 judges the resolved path and the registered spelling, after wg-39t2 in series; rev 20 adds wg-38 + wg-38t2: wg-38t found D-38t-1, a run whose OpenCode or pi session sits in another directory is costed as its own, so the cost reads unknown unless the session directory is the run's project root, below it or its worktree; and wg-39 + wg-39t2: CI 50432246718 test-windows showed the new-leader mode check can run twice when the run ends during the mode settle, so the check runs once; all four touch delivery.rs and run in series; rev 19 rev 20 adds wg-38 + wg-38t2: wg-38t found D-38t-1, a run whose OpenCode or pi session sits in another directory is costed as its own, so the cost reads unknown unless the session directory is the run's project root, below it or its worktree; and wg-39 + wg-39t2: CI 50432246718 test-windows showed the new-leader mode check can run twice when the run ends during the mode settle, so the check runs once; all four touch delivery.rs and run in series; rev 19 rev 19 adds wg-38t: wg-32t proved the daily budget only with pi transcripts, so an OpenCode-format store in a sandbox home is driven through the real delivery tick (own-window cost, session reuse, unknown when missing, upkeep held at or over the budget while owner work goes on); a fix cell follows only if it finds a defect; rev 18 rev 18 adds wg-36t/wg-36/wg-36t2 for the residual P3 of wg-35t (julianday keeps milliseconds while times are written in nanoseconds, so a result mail under 1 ms before a run may release a hold), probed also under other offsets and across a restart, fixed only if the probe shows a defect, and wg-37t, a sandbox comparison of position-first and score-first ranking for a policy with no order that changes no policy (owner decides, audit f6be6e78); rev 17 rev 17 adds wg-35/wg-35t after the independent review of rev 16: a requeued run of another corr kept a leader's hold until expiry (P2-1), so only a working or blocked run counts as waiting, and mail and run times are compared as instants instead of text (P3-1); rev 16 rev 16 adds wg-32/wg-32t, wg-33/wg-33t and wg-34t after the owner's review of 0b46c88: the daily budget never holds upkeep because report_rows hardcodes run cost unknown, so wg-32 records each pi or opencode run's cost from its own runner transcript by exact Paseo id join and wg-32t drives known, equal, over and unknown budgets through the real tick; D-1 (a result mail for one corr ends another corr's wait on a shared leader) gets a minimal cross-corr hold ownership check with the repro kept as a negative test (wg-33); case 3 coverage returns on the PRD branch through neutral probes that a mail never stands in for a human decision (wg-33t); and WD-09 is compared against the benchmark order in a sandbox instead of the old DB's zero fallbacks (wg-34t); rev 15 rev 15 adds wg-30/wg-30t/wg-31t after the owner's review of 44a2b3b: the handoff note of run-7bc1e7509186b17d named leader 5c90bd55 (the grandparent's) instead of 5eb37190, because a fresh leader's pane stays `paseo:pending` until its first turn ends; the wider result-mail release of wg-29 needs an independent edge-case probe; and the daily budget must be driven through the real delivery tick; rev 14 rev 14 adds wg-29/wg-29t after a read-only copy of the live DB showed run-6ebbbaecd1f7a25e queued 31 minutes after its family's work was reported: the result mail for an owner-dispatched corr (no wd task row) never releases the hold the handed-off leader set, so the parent run stays working until the 120-minute hold expires and its follow-ups wait; rev 13 adds wg-28/wg-28t after ci 50355992531 at cb2ad7e showed test-windows hang 41 minutes in the e2e_daemon restart test: the detached daemon inherits the `waggledance restart` stdout pipe on Windows, so a caller reading it never sees EOF; rev 12 adds wg-27 after `cargo fmt --all --check`, the first CI step, reported three diffs in reply.rs and waggledance_home.rs at ed48662, and drops the doc comment wg-23 added to data_dir_choice; rev 11 adds wg-23/wg-23t, wg-24/wg-24t and wg-25/wg-25t after the owner directive run-9a1470150d4a2439 lifted the Windows seams: WAGGLEDANCE_HOME data dir isolation (32 Windows reds at 0bf0b5d), the reply timeout tree kill and the doctor CRLF snippet, plus the WD-04 transitive and replay cycle refusal, the WD-09 final status assertion and the ETXTBSY upkeep flake; the release.yml macos-15 and dry-run change waits for a human-approved owner-first gate; rev 10 adds wg-21/wg-21t and wg-22/wg-22t after the owner asked to check WD-01 and WD-08 against their criteria and the leader found at 65f1fcd that no test reopens a file-backed DB with the nine old runs and applies again, and no test drains an upkeep queue over several rounds of a slow mock; rev 9 adds wg-20/wg-20t after wg-14r reported, and the leader reproduced through the real binary on a temp DB at ea9d33f, that `result ingest` prints acceptance not_required for F02 and F07 while `result show` prints pending for the same row; CONTEXT D3 and protocol section 5 make pending the answer, so ingest is the bug; rev 8 adds wg-18/wg-18t after ci 50301588704 at 7be9c93 showed the Linux test job red only in bee_wg14_recheck, which read a local-only /tmp bundle the repo already vendors, and wg-19/wg-19t for the Windows failures traced to test fixtures that assume Unix (CRLF checkout of a digest fixture, raw Windows paths spliced into JSON, verbatim canonical paths given to git, a mixed-separator expected path); the CLI tests whose temp HOME is ignored on Windows because data_dir uses dirs::home_dir, the e2e daemon tests, the reply timeout kill and the doctor CRLF snippet stay out, owner gate; rev 7 adds wg-17/wg-17t after ci 50294760979 at 95d54a5 showed test-windows stop after its first binary with 11 failures, each traced to a test fixture that assumes Unix (verbatim canonical paths given to git, a raw Windows path in a JSON literal, /bin/sh and /bin/echo argv, a Unix absolute path), and wg-14r to re-confirm independently the two production fixes tester wg-14t made; the doctor CRLF snippet failure and the delivery mode flake stay out, owner gate; rev 6 adds wg-16 after the owner's 2026-12-18 review reproduced at ceccf1f that a confirmation file a worker writes itself, with correct path, hash, scope and by=human, reads accepted, and that a request with no required criterion reads verified on a bare claim; rev 5 adds wg-15 after the first ci run at 9da2a34 showed the Windows job never compiled: Unix-only test code without a cfg(unix) gate; rev 3 added wg-14b after wg-14 left identity adopted from the verdict when no request was stored; rev 4 adds wg-14c after a sibling reconciliation reproduced on a42bf2c a dangling evidence ref read as verified and an agent-made acceptance read as accepted, and widens wg-14t to all 17 Bee samples, store-level F08/F09 on a temporary DB and five adversarial cases with positive controls). Slices 1 and 2 (wg-1..wg-13t) are capped and merged at 3ebc2f4.
 
 | id | title | files | deps | you see | proof |
 |---|---|---|---|---|---|
@@ -78,6 +78,25 @@ Slice 3 (plan rev 18; rev 18 adds wg-36t/wg-36/wg-36t2 for the residual P3 of wg
 | wg-36 | Order a result mail and a run by their full sub-millisecond instant (NOOP if wg-36t finds no defect) | repository.rs, mail.rs, delivery.rs | wg-36t | wg-36t repro red then green | fmt + clippy + core result_mail + delivery:: + mail:: |
 | wg-36t2 | Independently probe the hold release after wg-36, with a mutation check | delivery.rs, reports/wg-36t2.md | wg-36 | per-probe table + mutation result | fmt + clippy + core result_mail + delivery:: + mail:: |
 | wg-37t | Compare position-first and score-first ranking for a no-order policy in a sandbox, no policy change | routing.rs, reports/wg-37t.md | wg-34t | per-scenario table + pros/cons | fmt + clippy + routing:: |
+| wg-38t | Drive the daily budget with OpenCode-format run cost through the real delivery tick | delivery.rs, reports/wg-38t.md | wg-36t2 | per-case table + SQL reconcile, exact repro per defect | fmt + clippy + delivery:: |
+| wg-38 | Read a run's cost as unknown when its runner session belongs to another directory | agent_usage.rs, delivery.rs | wg-38t | red-first D-38t-1 repro + agent_usage unit tests | fmt + clippy + agent_usage:: + delivery:: |
+| wg-38t2 | Independently probe the foreign-session cost guard through delivery | delivery.rs, reports/wg-38t2.md | wg-38 | probes + mutation | fmt + clippy + delivery:: |
+| wg-39 | Check a new leader's mode once even when its run ends during the mode settle | delivery.rs | wg-38t2 | deterministic red-first double set_mode test | fmt + clippy + delivery:: |
+| wg-39t2 | Independently probe the single mode check under run-end races | delivery.rs, reports/wg-39t2.md | wg-39 | four orderings + 20-run loop + mutation | fmt + clippy + delivery:: |
+| wg-40 | Judge a session directory by its resolved path and its registered spelling | agent_usage.rs, delivery.rs | wg-39t2 | red-first wg38t2_repro tests + agent_usage unit tests | fmt + clippy + agent_usage:: + delivery:: |
+| wg-40t | Independently probe the resolved session directory guard | delivery.rs, reports/wg-40t.md | wg-40 | probes + mutation | fmt + clippy + delivery:: |
+| wg-41 | Resolve the folded worktree path instead of trusting the registered spelling | agent_usage.rs, delivery.rs | wg-40t | red-first wg40t_repro + agent_usage unit tests | fmt + clippy + agent_usage:: + delivery:: |
+| wg-41t | Independently probe the resolved-only session directory guard | delivery.rs, reports/wg-41t.md | wg-41 | probes + mutation | fmt + clippy + delivery:: |
+| wg-42 | Follow a symlink the worktree fold uncovers before judging the session directory | agent_usage.rs, delivery.rs, supervisor-daemon.md | wg-41t | red-first wg41t_repro + agent_usage unit test | fmt + clippy + agent_usage:: + delivery:: |
+| wg-42t | Independently probe the twice-resolved session directory guard | delivery.rs, reports/wg-42t.md | wg-42 | probes + mutation | fmt + clippy + delivery:: |
+| wg-43 | Judge a session directory only by where it physically resolves | agent_usage.rs, delivery.rs, supervisor-daemon.md | wg-42t | red-first per review case + agent_usage unit tests | fmt + clippy + agent_usage:: + delivery:: |
+| wg-43t | Independently probe the physical-location session directory guard | delivery.rs, reports/wg-43t.md | wg-43 | probes + mutations | fmt + clippy + delivery:: |
+| wg-44 | Follow every symlink a dot-dot replay uncovers before judging a session directory | agent_usage.rs, delivery.rs, supervisor-daemon.md | wg-43t | red-first per review case + agent_usage unit tests | fmt + clippy + agent_usage:: + delivery:: |
+| wg-44t | Independently probe dot-dot spellings against the session directory guard | delivery.rs, reports/wg-44t.md | wg-44 | probes + mutations | fmt + clippy + delivery:: |
+| wg-45 | Follow every existing component while replaying a session directory tail | agent_usage.rs, delivery.rs, supervisor-daemon.md | wg-44t | red-first per review case + agent_usage unit tests | fmt + clippy + agent_usage:: + delivery:: |
+| wg-45t | Independently probe dot-dot replays across existing symlinks | delivery.rs, reports/wg-45t.md | wg-45 | probes + mutations | fmt + clippy + delivery:: |
+| wg-46 | State the real reason a --wt-- root's own worktrees read unknown | supervisor-daemon.md | wg-45t | wording check against agent_usage.rs | rg pointer check |
+| wg-46t | Independently check the --wt-- root wording against the code | reports/wg-46t.md | wg-46 | trace each claim to agent_usage.rs | agent_usage:: |
 
 Cell packets for the current slice:
 
@@ -2156,6 +2175,685 @@ Cell packets for the current slice:
    ]
   },
   "action": "Sandbox comparison only, no policy change. In routing.rs tests, for policies with no `order`: (1) list p20:0.2, p70:0.7, p90:0.9, p50:0.5; (2) list already in score order; (3) ties in score with different cost; (4) one provider disabled; (5) first-ranked provider unavailable (excluded or failed) so the fallback chain is compared. For each, assert the order routing::pick produces today (option A, declared position first) and the order produced when the same policy is given explicit `order` values equal to the descending-score rank (option B, benchmark first), so both are real pick() outputs. Do not edit pick or rank. Write reports/wg-37t.md: per-scenario table (policy, A order, B order, differs?), then pros and cons of A (predictable, the operator's list is the contract, matches policy_order_wins_over_score and the knowledge doc; but a stale list ignores newer benchmarks) and B (follows the benchmark automatically; but a score change silently reorders, ties fall to cost, needs trustworthy scores), plus what switching to B would touch (rank closure, the inverted existing test, the knowledge doc). State plainly: current policy unchanged, owner decides. Run tests with TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-37t`. When you cap, pass --deviation (\"followed the plan\" or \"<what> — <why> — <kind>\")."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-38t",
+  "role": "test",
+  "deps": [
+   "wg-36t2"
+  ],
+  "title": "Drive the daily budget with OpenCode-format run cost through the real delivery tick",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-38t.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-32t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "an OpenCode-format store in a sandbox home gives each opencode run the cost of its own session only, through the real Delivery tick on a file-backed DB",
+    "a session reused by two runs is never counted twice, and an overlapping or foreign session reads unknown",
+    "a run with no matching OpenCode data reads unknown, never zero, and no price is inferred",
+    "a known spend equal to or over daily_budget_usd holds upkeep while owner work is still sent; under it both are sent",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "WD-08: wg-32t proved the budget only with pi transcripts; the opencode join (agent_usage read_opencode, opencode_runs) was never driven through delivery.",
+   "out_of_scope": [
+    "production code changes",
+    "re-running the pi-only wg32t cases",
+    "real transcripts under ~/.local/share/opencode, ~/.pi or ~/.paseo",
+    "any price table or self-declared cost",
+    "real daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Test-only probe, mirror the wg-32t rig in crates/waggledance/src/delivery.rs tests (two Delivery instances in a row on one file-backed registry.db, homes_in(tempdir), Paseo agent records with provider opencode and persistence.sessionId) but put the run cost in an OpenCode-format SQLite store under the sandbox opencode home (homes.opencode, see delivery.rs ~1767 and agent_usage.rs read_opencode / opencode_runs / the opencode_fixture schema: session, message with data JSON role/providerID/modelID/cost/tokens, part). Cases: (1) two opencode runs, sessions ses_1 cost 1.0 and ses_2 cost 2.0, inside each run's window: each run stores its own cost, spend Known(3.0); then budget 4.0 sends upkeep and owner work, 3.0 and 2.0 hold every upkeep run with the queued header while owner runs are sent; (2) session reuse: a follow-up run on the same session id adds messages after its start: each run gets only the cost inside its own window and the day total equals the sum of message costs once (no double count), or, if the code reads it as unknown, record that; (3) a run whose session is missing, foreign (other directory/project) or has messages outside its window reads NULL/unknown, with AtLeast spend and the not-enforced warning behavior as in wg-32t; (4) a message without cost reads unknown, never 0 and never priced from tokens; (5) a subagent child session (parent_id set) is attributed as the code intends, stated in the report. Report each stored cost against SELECT cost_usd FROM runs and the report totals as wg-32t did. Every probe that shows correct behavior is committed as a passing test. For any wrong behavior do NOT commit a failing or ignored test: put the exact test body and failing output in reports/wg-38t.md under 'Defects'. Run tests with TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-38t`. When you cap, pass --deviation (\"followed the plan\" or \"<what> — <why> — <kind>\")."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-38",
+  "role": "code",
+  "deps": [
+   "wg-38t"
+  ],
+  "title": "Read a run's cost as unknown when its runner session belongs to another directory",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance/src/delivery.rs"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-38t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "a run whose pi or opencode session directory, folded through fold_worktree, is not the run's project root or below it stores cost NULL (unknown), never that session's cost",
+    "a run whose session directory is the project root, a path below it, or its --wt-- worktree keeps its own known cost as before",
+    "the D-38t-1 repro (wg38t foreign session) is committed as a passing test that was red before the fix",
+    "every existing wg32t and wg38t test stays green with no change to its assertions"
+   ],
+   "why": "WD-08 D-38t-1: paseo_window_cost trusts persistence.sessionId alone, so another project's OpenCode session spend counts toward this project's budget.",
+   "out_of_scope": [
+    "child-session attribution and overlap split (reported limits)",
+    "price tables or token-based cost",
+    "schema changes",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Red first: add the D-38t-1 repro from reports/wg-38t.md (Defects) to delivery.rs mod tests and watch it fail with left Some(2.0). Then the minimal fix: give agent_usage::paseo_window_cost the run's project root (delivery.rs record_cost passes the project's root path it already resolves for the run) and return total None when the matched run's cwd, folded through fold_worktree and canonicalized like project_for does, is empty or not the root or below it. Keep the key so record_run_cost still records the source. Add agent_usage unit tests for root, subdir, --wt-- worktree, foreign dir and empty cwd. TMPDIR=/var/tmp for every cargo command. No code comments. Commit with trailer `cell: wg-38`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-38t2",
+  "role": "test",
+  "deps": [
+   "wg-38"
+  ],
+  "title": "Independently probe the foreign-session cost guard through delivery",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-38t2.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-38t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "through the real Delivery tick on a file-backed DB, an opencode and a pi run whose session directory is another project store NULL and spend reads AtLeast with the not-enforced warning",
+    "a session in the project's --wt-- worktree or a subdirectory keeps its known cost",
+    "a mutation that removes the directory check makes at least one new probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "Independent tester for wg-38: the implementer never certifies its own fix.",
+   "out_of_scope": [
+    "production code changes",
+    "re-running wg32t or wg38t cases",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Do not read the wg-38 implementer's reasoning; read the diff and the cell truths. Add delivery.rs probes mirroring the wg38t rig: foreign directory (opencode and pi), symlinked root, --wt-- worktree, subdirectory, sibling dir sharing a name prefix (e.g. proj-1-other). Mutation: revert the directory check locally, show which probes go red, restore, do not commit the mutation. Report in reports/wg-38t2.md. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-38t2`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-39",
+  "role": "code",
+  "deps": [
+   "wg-38t2"
+  ],
+  "title": "Check a new leader's mode once even when its run ends during the mode settle",
+  "files": [
+   "crates/waggledance/src/delivery.rs"
+  ],
+  "read_first": [
+   ".bee/tmp/wdprd/finding-win-race.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "when run_and_wait resolves after the leader was found and set_mode was asked but before the mode check returns, set_mode is called exactly once and the check completes",
+    "a deterministic test reproduces the double set_mode on the old code without relying on timer resolution",
+    "a_new_leader_still_in_the_wrong_mode_is_named_in_the_reply_and_the_run_ends_done and the other mode tests stay green unchanged",
+    "a run whose leader is never found before run_and_wait resolves still gets one mode check"
+   ],
+   "why": "CI 50432246718 test-windows red: the finder future is dropped mid-check_mode inside tokio::select and check_mode runs again, calling set_mode twice (also red at d587279).",
+   "out_of_scope": [
+    "mode policy changes",
+    "settle or poll durations in production",
+    "real daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Red first: write a delivery.rs test with a Paseo test double (like the wrappers around inner FakePaseo near the existing set_mode delegations) that makes run_and_wait resolve right after set_mode is called and before the second settle read returns; assert set_modes == one call; watch it fail on the current code. Minimal fix in the start loop (~delivery.rs 1013-1045): once the finder has started the check (found is Some), await the pinned finder to completion instead of running check_mode a second time; keep the path where the leader was not found. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-39`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-39t2",
+  "role": "test",
+  "deps": [
+   "wg-39"
+  ],
+  "title": "Independently probe the single mode check under run-end races",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-39t2.md"
+  ],
+  "read_first": [
+   ".bee/tmp/wdprd/finding-win-race.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "run_and_wait resolving before the leader is found, after it is found, after set_mode, and after the check each give exactly one mode check and the recorded effective mode",
+    "the mode-mismatch transcript line appears once",
+    "a mutation restoring the old select handling makes at least one new probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "Independent tester for wg-39.",
+   "out_of_scope": [
+    "production code changes",
+    "real daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-39 diff and truths only. Add deterministic probes (no wall-clock races) for the four orderings, with stuck and fixable modes. Run the delivery:: mode tests 20 times in a loop with TMPDIR=/var/tmp and report the count. Mutation check as described, not committed. Report in reports/wg-39t2.md. No code comments. Commit with trailer `cell: wg-39t2`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-40",
+  "role": "code",
+  "deps": [
+   "wg-39t2"
+  ],
+  "title": "Judge a session directory by its resolved path and its registered spelling",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance/src/delivery.rs"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-38t2.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "a removed session cwd spelled with .. into another project (<root>/../proj-2/x) stores cost NULL (unknown), never that project's cost (D-38t2-3)",
+    "a --wt-- worktree of a root registered through a symlink keeps its known cost (D-38t2-1)",
+    "a removed directory spelled under a root registered through a symlink keeps its known cost (D-38t2-2)",
+    "a removed directory below the project root is judged against the canonical root through its longest existing ancestor, so the Windows \\\\?\\ prefix cannot make it unknown",
+    "the three wg38t2_repro tests from reports/wg-38t2.md are committed passing and were red before the fix; every existing wg32t, wg38t, wg38t2 and agent_usage test stays green with no change to its assertions"
+   ],
+   "why": "WD-08 D-38t2-3: the foreign-session guard compares a non-canonicalisable path lexically, so a removed ../proj-2 path counts another project's cost; D-38t2-1/2 drop a project's own cost when its root is registered through a symlink.",
+   "out_of_scope": [
+    "child-session attribution and overlap split",
+    "schema changes",
+    "price tables",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Red first: apply the repro patch from reports/wg-38t2.md (Defects) to delivery.rs mod tests and watch the three wg38t2_repro tests fail. Minimal fix in agent_usage.rs paseo_window_cost: resolve a cwd by canonicalizing its longest existing ancestor and appending the rest with . and .. folded lexically; the cwd is local when fold_worktree of that resolved path starts with canonical(root), or when the raw cwd has no .. component and fold_worktree of it starts with the registered root spelling. Empty cwd stays unknown. Add agent_usage unit tests for each case. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-40`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-40t",
+  "role": "test",
+  "deps": [
+   "wg-40"
+  ],
+  "title": "Independently probe the resolved session directory guard",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-40t.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-38t2.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "through the real Delivery tick, removed, symlinked, ..-spelled and worktree session directories each read known or unknown as the wg-40 truths say, for opencode and pi",
+    "a ..-spelled path through a symlink inside the root that really leaves the project reads unknown",
+    "a mutation that drops the resolved-path check or the no-.. condition makes at least one probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "independent tester for wg-40 (tester rule).",
+   "out_of_scope": [
+    "production code changes",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-40 diff and truths only. Add probes through delivery for opencode and pi, plus a mutation run restored by git checkout. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-40t`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-41",
+  "role": "code",
+  "deps": [
+   "wg-40t"
+  ],
+  "title": "Resolve the folded worktree path instead of trusting the registered spelling",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance/src/delivery.rs"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-40t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "a session cwd under the root through a symlink that points into another project stores cost NULL whether the directory exists or was removed (D-40t-1)",
+    "a relative session cwd stores cost NULL regardless of the daemon's working directory",
+    "a cwd is local only when fold_worktree(resolve(cwd)) or resolve(fold_worktree(cwd)) starts with the canonical root; no branch accepts a raw spelling",
+    "the wg40t_repro test from reports/wg-40t.md is committed passing and was red before the fix; every existing wg38t, wg38t2, wg40t, delivery and agent_usage test stays green with no change to its assertions, including the symlink-registered root worktree and removed-dir cases"
+   ],
+   "why": "WD-08 D-40t-1: wg-40's registered-spelling branch accepts any no-.. spelling under the root, so a symlink inside the root into another project counts that project's cost (unknown before 0bfca97).",
+   "out_of_scope": [
+    "child-session attribution and overlap split",
+    "schema changes",
+    "price tables",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Red first: apply the repro patch from reports/wg-40t.md (D-40t-1) to delivery.rs mod tests and watch wg40t_repro fail. Minimal fix in agent_usage.rs session_dir_is_local: unknown when the cwd is empty or not absolute; local when fold_worktree(resolve(cwd)) starts with the canonical root or resolve(fold_worktree(cwd)) starts with the canonical root; remove the raw registered-spelling branch (the root parameter may go if unused). Add agent_usage unit tests for the symlink-out (exists and removed), relative cwd and symlink-registered-root worktree cases. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-41`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-41t",
+  "role": "test",
+  "deps": [
+   "wg-41"
+  ],
+  "title": "Independently probe the resolved-only session directory guard",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-41t.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-40t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "through the real Delivery tick, every directory case in reports/wg-38t2.md and reports/wg-40t.md reads as the wg-41 truths say, for opencode and pi",
+    "a worktree whose name folds to a symlink inside the root that points out reads unknown",
+    "a mutation that restores the raw-spelling branch or drops the resolve(fold_worktree) branch makes at least one probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "independent tester for wg-41 (tester rule).",
+   "out_of_scope": [
+    "production code changes",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-41 diff and truths only. Add probes through delivery for opencode and pi, plus mutations restored by git checkout. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-41t`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-42",
+  "role": "code",
+  "deps": [
+   "wg-41t"
+  ],
+  "title": "Follow a symlink the worktree fold uncovers before judging the session directory",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance/src/delivery.rs",
+   "docs/knowledge/areas/supervisor-daemon.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-41t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "a session cwd <root>/link-out--wt--f, where <root>/link-out is a symlink into another project, stores cost NULL whether the directory exists or was removed (D-41t-1)",
+    "the first branch judges resolve(fold_worktree(resolve(cwd))) against the canonical root; the second branch and the absolute-path rule are unchanged",
+    "the wg41t_repro test from reports/wg-41t.md is committed passing and was red before the fix; every existing wg38t, wg38t2, wg40t, wg41t, delivery and agent_usage test stays green with no change to its assertions",
+    "docs/knowledge/areas/supervisor-daemon.md states the final session-directory rule"
+   ],
+   "why": "WD-08 D-41t-1: fold_worktree after resolve can uncover a symlink that is never followed, so a --wt-- directory named after a symlink pointing into another project counts that project's cost.",
+   "out_of_scope": [
+    "child-session attribution and overlap split",
+    "schema changes",
+    "price tables",
+    "real transcripts, daemon, registry, queue or Paseo",
+    "nested registered projects (O-41t-1, reported as a limit)"
+   ]
+  },
+  "action": "Red first: apply the repro patch from reports/wg-41t.md (D-41t-1) to delivery.rs mod tests and watch wg41t_repro fail. Minimal fix in agent_usage.rs session_dir_is_local: the first branch becomes resolve(&fold_worktree(&resolve(cwd))).starts_with(canonical_root). Add an agent_usage unit test for the case. Then the knowledge sync: File: docs/knowledge/areas/supervisor-daemon.md line 106. Replace the last sentence (\"A session whose directory, folded through the `--wt--` worktree suffix, ... (WD-08 D-38t-1).\") with: A session's directory must prove the session belongs to this project, because the Paseo record's sessionId alone does not (WD-08 D-38t-1): the cost is known only when the directory is absolute and, resolved through its longest existing ancestor with `.` and `..` folded, then folded through the `--wt--` worktree suffix (or folded first, then resolved), it is the canonical project root or below it (`agent_usage::session_dir_is_local`). A raw spelling is never trusted, so a symlink inside the root that points into another project, a removed `../other` path and a relative directory all read unknown, while a root registered through a symlink keeps its worktrees and removed subdirectories (D-38t2-1..3, D-40t-1).  TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-42`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-42t",
+  "role": "test",
+  "deps": [
+   "wg-42"
+  ],
+  "title": "Independently probe the twice-resolved session directory guard",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-42t.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-41t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "through the real Delivery tick, every directory case in reports/wg-38t2.md, wg-40t.md and wg-41t.md reads as the wg-41 and wg-42 truths say, for opencode and pi",
+    "a chain of two symlinks, and a --wt-- name nested twice, each read as their physical location says",
+    "a mutation that drops the second resolve in the first branch makes at least one probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "independent tester for wg-42 (tester rule).",
+   "out_of_scope": [
+    "production code changes",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-42 diff and truths only. Add probes through delivery for opencode and pi, plus a mutation restored by git checkout. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-42t`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-43",
+  "role": "code",
+  "deps": [
+   "wg-42t"
+  ],
+  "title": "Judge a session directory only by where it physically resolves",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance/src/delivery.rs",
+   "docs/knowledge/areas/supervisor-daemon.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-42t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "a session cwd <base>/proj-1--wt--f or <base>/proj-1--wt--f/x, where <base>/proj-1--wt--f is a symlink into another project, stores cost NULL (review P2-1)",
+    "a session cwd through a symlink inside the root whose target is missing, looping or unreadable stores cost NULL, while a removed plain directory below the root keeps its cost (review P2-2)",
+    "a session cwd equal to or below a registered root whose own name contains --wt-- keeps its cost (review P3-1)",
+    "the guard trusts no raw spelling: it accepts resolve(cwd) under the canonical root or resolve(fold_worktree(resolve(cwd))) under it, resolve reports a symlink it cannot follow as unresolvable, and the absolute-path rule is unchanged",
+    "each new case has a test that was red before the fix; every existing wg38t, wg38t2, wg40t, wg41t, wg42t, delivery and agent_usage test stays green with no change to its assertions",
+    "docs/knowledge/areas/supervisor-daemon.md states the final session-directory rule"
+   ],
+   "why": "rev23 independent review (f89e6a9): P2-1 the fold-first branch resolve(fold_worktree(cwd)) trusts a raw --wt-- spelling, so a sibling <root>--wt--f symlink into another project counts that project's cost; P2-2 resolve climbs past a dangling, looping or unreadable symlink and appends the rest lexically, so it is judged by its spelling; P3-1 folding the root's own --wt-- name means such a root never counts its own sessions.",
+   "out_of_scope": [
+    "child-session attribution and overlap split",
+    "schema changes",
+    "price tables",
+    "real transcripts, daemon, registry, queue or Paseo",
+    "nested registered projects (O-41t-1, reported as a limit)",
+    "new-fixture timing margins on slow CI (review P3-2, reported as a limit)"
+   ]
+  },
+  "action": "Red first, one test per case in agent_usage.rs tests and through delivery for opencode: (1) <base>/proj-1--wt--f is a symlink to <base>/proj-2, cwd <base>/proj-1--wt--f and /x expect None; (2) <root>/dangling is a symlink to <base>/proj-2/gone (missing), cwd <root>/dangling and /y expect None, and a symlink loop inside the root expects None; (3) a root named <base>/proj-1--wt--a, cwd the root and the root/sub expect known. Watch each fail. Minimal fix in agent_usage.rs: drop the second branch resolve(&fold_worktree(cwd)); accept resolve(cwd) under the canonical root before folding; in resolve, when an ancestor step passes a component whose fs::symlink_metadata is a symlink, or canonicalize fails with an error other than NotFound, the directory is unresolvable and reads unknown. Keep the conservative direction. Knowledge sync: in docs/knowledge/areas/supervisor-daemon.md line 106 rewrite the session-directory sentence so it states exactly the final rule: absolute; resolved through its longest existing ancestor with . and .. folded, where a symlink that cannot be followed makes it unknown; known when that resolved path, or the resolved path folded through the --wt-- suffix and resolved again, is the canonical root or below it; cite D-38t2-1..3, D-40t-1, D-41t-1 and the rev23 review. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-43`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-43t",
+  "role": "test",
+  "deps": [
+   "wg-43"
+  ],
+  "title": "Independently probe the physical-location session directory guard",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-43t.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-42t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "through the real Delivery tick, every directory case in reports/wg-38t2.md, wg-40t.md, wg-41t.md and wg-42t.md reads as the wg-43 truths say, for opencode and pi",
+    "a sibling --wt-- symlink into another project, a dangling or looping symlink inside the root, and a root whose name contains --wt-- each read as their physical location says",
+    "a mutation that restores the fold-first branch, or lets resolve climb past a dangling symlink, makes at least one probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "independent tester for wg-43 (tester rule).",
+   "out_of_scope": [
+    "production code changes",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-43 diff and truths only. Add probes through delivery for opencode and pi, plus mutations restored by git checkout. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-43t`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-44",
+  "role": "code",
+  "deps": [
+   "wg-43t"
+  ],
+  "title": "Follow every symlink a dot-dot replay uncovers before judging a session directory",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance/src/delivery.rs",
+   "docs/knowledge/areas/supervisor-daemon.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-43t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "a session cwd <root>/gone/../../proj-1--wt--f or <root>/gone/../../proj-1--wt--f/x, where <base>/proj-1--wt--f is a symlink into another project and <root>/gone is missing, stores cost NULL (rev24 review P2-A)",
+    "a session cwd <root>/gone/../link-out--wt--g, where <root>/link-out--wt--g is a symlink into another project, stores cost NULL (rev24 review P2-A)",
+    "the path the guard folds has every existing component physically resolved: a .. replayed after a missing component never leaves an existing symlink unfollowed, and a missing removed directory spelled with .. keeps the verdicts the DotDot* tests pin",
+    "the agent_usage tests that expect a known cost pass on Windows: their root and cwd are absolute on every platform and every path written into fixture JSON is escaped (rev24 review P3-A); no expected value changes",
+    "docs/knowledge/areas/supervisor-daemon.md says a root named with --wt-- keeps its own subdirectories and removed subdirectories while its own --wt-- worktrees read unknown (F-43t-2), and its never-trusted sentence holds for .. spellings (rev24 review P3-B)",
+    "each new P2-A case has a test that was red before the fix; every existing wg38t, wg38t2, wg40t, wg41t, wg42t, wg43, wg43t, delivery and agent_usage test stays green with no change to its assertions"
+   ],
+   "why": "rev24 independent review (266e4d0): P2-A resolve canonicalizes only the longest existing prefix and replays the tail lexically, so a .. after a missing component lands on an existing --wt-- symlink that is never followed and the fold strips it, counting another project's cost; P3-A the new non-unix agent_usage fixtures use /work/proj (not absolute on Windows) and splice raw paths into JSON; P3-B the knowledge text says a --wt-- root keeps its worktrees, which F-43t-2 shows it does not.",
+   "out_of_scope": [
+    "child-session attribution and overlap split",
+    "schema changes",
+    "price tables",
+    "real transcripts, daemon, registry, queue or Paseo",
+    "nested registered projects (O-41t-1, reported as a limit)",
+    "new-fixture timing margins on slow CI (review P3-2, reported as a limit)"
+   ]
+  },
+  "action": "Red first, in agent_usage.rs tests and through delivery for opencode: (1) <base>/proj-1--wt--f -> <base>/proj-2, cwd <root>/gone/../../proj-1--wt--f and /x expect None; (2) <root>/link-out--wt--g -> <base>/proj-2, cwd <root>/gone/../link-out--wt--g expects None. Watch each fail. Minimal fix in agent_usage.rs: make the path the guard folds physical before folding, for example resolve the output of resolve once more (its tail holds no . or .., so a second pass follows every existing component and is a fixed point), or re-canonicalize inside resolve when the replayed tail held a ParentDir. Keep the conservative direction and the wg-43 rule otherwise. Windows (P3-A): in the agent_usage tests that expect Some(..), use an absolute root on every platform (a tempdir or a cfg-chosen absolute path) and build the fixture JSON with serde_json so paths are escaped; do not change expected values. Knowledge sync: in docs/knowledge/areas/supervisor-daemon.md line 106 state the final rule (the folded path is fully physical) and the --wt-- root limit (F-43t-2); cite the rev24 review. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-44`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-44t",
+  "role": "test",
+  "deps": [
+   "wg-44"
+  ],
+  "title": "Independently probe dot-dot spellings against the session directory guard",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-44t.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-43t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "through the real Delivery tick, every directory case in reports/wg-43t.md reads the same after wg-44, for opencode and pi",
+    "a .. spelling after a missing component that lands on a sibling or inner --wt-- symlink into another project, on a symlink into another project, or on a chain of symlinks reads unknown, and one that lands back inside the root or its real worktree keeps its cost",
+    "a mutation that folds the single-resolve path as before wg-44 makes at least one probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "independent tester for wg-44 (tester rule).",
+   "out_of_scope": [
+    "production code changes",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-44 diff and truths only. Add probes through delivery for opencode and pi, plus mutations restored by git checkout. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-44t`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-45",
+  "role": "code",
+  "deps": [
+   "wg-44t"
+  ],
+  "title": "Follow every existing component while replaying a session directory tail",
+  "files": [
+   "crates/waggledance-core/src/agent_usage.rs",
+   "crates/waggledance/src/delivery.rs",
+   "docs/knowledge/areas/supervisor-daemon.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-44t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance-core -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage:: && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "a session cwd <root>/gone/../link-out/../proj-2/x, where <root>/link-out is a symlink to <base>/proj-2 and <root>/gone is missing, stores cost NULL (rev25 review P2-1)",
+    "a session cwd <root>/gone/../link-sub/../x or <root>/gone/../link-sub/.., where <root>/link-sub is a symlink to <base>/proj-2/sub, stores cost NULL (rev25 review P2-1)",
+    "resolve follows every component of the replayed tail that exists before applying the next one: a .. never pops lexically across an existing symlink, an existing symlink it cannot follow makes the directory unresolvable, and a missing removed directory spelled with .. keeps the verdicts the DotDot* tests pin",
+    "docs/knowledge/areas/supervisor-daemon.md states exactly what resolve now does for a .. in the tail and keeps the --wt-- root limit (F-43t-2)",
+    "each new case has a test that was red before the fix; every existing wg38t, wg38t2, wg40t, wg41t, wg42t, wg43, wg43t, wg44, wg44t, delivery and agent_usage test stays green with no change to its assertions"
+   ],
+   "why": "rev25 independent review (a8c6d25): P2-1 resolve replays .. with a lexical pop after the first missing component, so <root>/gone/../link-out/../proj-2/x lands on <root>/proj-2/x although the kernel places it in proj-2; the second resolve cannot undo a pop already made; the knowledge text claims every .. spelling is physical.",
+   "out_of_scope": [
+    "child-session attribution and overlap split",
+    "schema changes",
+    "price tables",
+    "real transcripts, daemon, registry, queue or Paseo",
+    "nested registered projects (O-41t-1, reported as a limit)",
+    "new-fixture timing margins on slow CI (review P3-2, reported as a limit)",
+    "the whole-path fold of an outside --wt-- component at any depth (rev25 review P3-1, reported as a limit)"
+   ]
+  },
+  "action": "Red first, in agent_usage.rs tests and through delivery for opencode: <root>/link-out -> <base>/proj-2 and <root>/link-sub -> <base>/proj-2/sub; cwd <root>/gone/../link-out/../proj-2/x, <root>/gone/../link-sub/../x and <root>/gone/../link-sub/.. expect None. Watch each fail. Minimal fix in resolve (agent_usage.rs): while replaying the tail, after each Normal push, if fs::symlink_metadata of the path so far succeeds, replace it by fs::canonicalize of it (an error gives None, so a dangling, looping or unreadable link stays unknown); only then apply the next component, so .. pops a physical path. Keep the second resolve only if it still earns its place, and keep the conservative direction. Knowledge sync: docs/knowledge/areas/supervisor-daemon.md line 106 states exactly that rule; cite the rev25 review. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-45`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-45t",
+  "role": "test",
+  "deps": [
+   "wg-45"
+  ],
+  "title": "Independently probe dot-dot replays across existing symlinks",
+  "files": [
+   "crates/waggledance/src/delivery.rs",
+   "docs/history/wd-goal-verification/reports/wg-45t.md"
+  ],
+  "read_first": [
+   "docs/history/wd-goal-verification/reports/wg-44t.md"
+  ],
+  "verify": "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo fmt --all --check && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo clippy -p waggledance --all-targets -- -D warnings && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance delivery::",
+  "must_haves": {
+   "truths": [
+    "through the real Delivery tick, every directory case in reports/wg-43t.md and wg-44t.md reads the same after wg-45, for opencode and pi",
+    "a .. in the tail that crosses an existing symlink into another project, or into the root, reads by where the kernel places it, including chains, dangling and looping links and several .. in a row",
+    "a mutation that pops .. lexically in the replay as before wg-45 makes at least one probe fail",
+    "the report lists each defect with an exact repro instead of a failing or ignored test"
+   ],
+   "why": "independent tester for wg-45 (tester rule).",
+   "out_of_scope": [
+    "production code changes",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-45 diff and truths only. Add probes through delivery for opencode and pi, plus mutations restored by git checkout. TMPDIR=/var/tmp. No code comments. Commit with trailer `cell: wg-45t`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-46",
+  "role": "docs",
+  "deps": [
+   "wg-45t"
+  ],
+  "title": "State the real reason a --wt-- root's own worktrees read unknown",
+  "files": [
+   "docs/knowledge/areas/supervisor-daemon.md"
+  ],
+  "read_first": [
+   "crates/waggledance-core/src/agent_usage.rs"
+  ],
+  "verify": "rg -n 'F-43t-2' docs/knowledge/areas/supervisor-daemon.md && ! rg -n 'so there is none|never strips the root.s own name' docs/knowledge/areas/supervisor-daemon.md",
+  "must_haves": {
+   "truths": [
+    "docs/knowledge/areas/supervisor-daemon.md says a --wt-- root's own worktree reads unknown because that worktree lies outside the root, so the whole resolved path is folded at its first --wt--, which cuts inside the root's own name and lands on a path that is not the root (F-43t-2)",
+    "the same text no longer says there is no second resolve: it says wg-44's resolve(resolve(cwd)) was removed because it cannot undo a pop already made, and keeps the single resolve after the fold",
+    "every other statement of that knowledge entry is unchanged in meaning, and no code changes"
+   ],
+   "why": "rev26 independent review (2d23ac5) P3-2: the knowledge line gives the wrong cause for F-43t-2 and reads as denying the post-fold resolve that session_dir_is_local performs.",
+   "out_of_scope": [
+    "code changes",
+    "rev26 review P3-1 (out-of-root fold through a symlink back into the root, reported as a limit)"
+   ]
+  },
+  "action": "Read session_dir_is_local and fold_worktree in crates/waggledance-core/src/agent_usage.rs to confirm the facts, then edit only the two phrases of docs/knowledge/areas/supervisor-daemon.md line 106 named in the truths; cite the rev26 review P3-2. Run the verify. Commit with trailer `cell: wg-46`. When you cap, pass --deviation."
+ },
+ {
+  "feature": "wd-goal-verification",
+  "lane": "standard",
+  "affects_skills": [],
+  "affects_specs": [],
+  "id": "wg-46t",
+  "role": "test",
+  "deps": [
+   "wg-46"
+  ],
+  "title": "Independently check the --wt-- root wording against the code",
+  "files": [
+   "docs/history/wd-goal-verification/reports/wg-46t.md"
+  ],
+  "read_first": [
+   "docs/knowledge/areas/supervisor-daemon.md"
+  ],
+  "verify": "test -s docs/history/wd-goal-verification/reports/wg-46t.md && PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\" cargo test -p waggledance-core agent_usage::",
+  "must_haves": {
+   "truths": [
+    "each claim of the edited knowledge sentences about F-43t-2 and the post-fold resolve is traced to agent_usage.rs (session_dir_is_local, fold_worktree, resolve) with file:line and judged true or false",
+    "a --wt-- root's own worktree is shown to read unknown by an existing passing test or a stated trace, and the report names which",
+    "the report lists each wording defect with the exact sentence instead of editing the knowledge file"
+   ],
+   "why": "independent tester for wg-46 (tester rule).",
+   "out_of_scope": [
+    "code or knowledge edits",
+    "real transcripts, daemon, registry, queue or Paseo"
+   ]
+  },
+  "action": "Read the wg-46 diff and truths only. Trace each edited claim to the code, run cargo test -p waggledance-core agent_usage:: with TMPDIR=/var/tmp, write reports/wg-46t.md. No code comments. Commit with trailer `cell: wg-46t`. When you cap, pass --deviation."
  }
 ]
 ```

@@ -1036,7 +1036,9 @@ impl Delivery {
             };
             match result {
                 Ok((id, end)) => {
-                    if !checked {
+                    if !checked && found.lock().unwrap().is_some() {
+                        finder.await;
+                    } else if !checked {
                         if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
                             olds.iter()
                                 .for_each(|old| self.retire(old.clone(), deadline));
@@ -1616,7 +1618,16 @@ impl Delivery {
         let (Some(agent), Some(from), Some(to)) = (leader, from, rfc3339_ms(ended_at)) else {
             return;
         };
-        let window = match agent_usage::paseo_window_cost(&self.homes, agent, from, to) {
+        let Some(project) = self.engine.get_project(&run.project_id).ok().flatten() else {
+            return;
+        };
+        let window = match agent_usage::paseo_window_cost(
+            &self.homes,
+            agent,
+            &project.root_path,
+            from,
+            to,
+        ) {
             Ok(Some(window)) => window,
             Ok(None) => return,
             Err(e) => {
@@ -2738,6 +2749,82 @@ mod tests {
         }
     }
 
+    struct EndsAfterSetMode {
+        inner: Arc<FakePaseo>,
+        asked: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl Paseo for EndsAfterSetMode {
+        async fn run_leaders(&self, project_id: &str, run_id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.run_leaders(project_id, run_id).await
+        }
+        async fn all_leaders(&self) -> paseo::Result<Vec<String>> {
+            self.inner.all_leaders().await
+        }
+        async fn inspect(&self, id: &str) -> paseo::Result<paseo::AgentState> {
+            self.inner.inspect(id).await
+        }
+        async fn children(&self, id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.children(id).await
+        }
+        async fn workspaces(&self) -> paseo::Result<Vec<paseo::Workspace>> {
+            self.inner.workspaces().await
+        }
+        async fn providers(&self) -> paseo::Result<Vec<String>> {
+            self.inner.providers().await
+        }
+        fn stored_workspaces(&self) -> Vec<paseo::StoredWorkspace> {
+            self.inner.stored_workspaces()
+        }
+        async fn create_workspace(&self, path: &std::path::Path) -> paseo::Result<String> {
+            self.inner.create_workspace(path).await
+        }
+        async fn run_and_wait(
+            &self,
+            spec: &paseo::RunSpec,
+            timeout: Duration,
+        ) -> paseo::Result<(String, TurnEnd)> {
+            let ended = self.inner.run_and_wait(spec, timeout).await;
+            self.asked.notified().await;
+            ended
+        }
+        async fn send_and_wait(
+            &self,
+            id: &str,
+            text: &str,
+            timeout: Duration,
+        ) -> paseo::Result<TurnEnd> {
+            self.inner.send_and_wait(id, text, timeout).await
+        }
+        async fn send(&self, id: &str, text: &str) -> paseo::Result<()> {
+            self.inner.send(id, text).await
+        }
+        async fn wait(&self, id: &str, timeout: Duration) -> paseo::Result<TurnEnd> {
+            self.inner.wait(id, timeout).await
+        }
+        async fn logs_since(&self, id: &str, since: &str) -> paseo::Result<String> {
+            self.inner.logs_since(id, since).await
+        }
+        async fn archive(&self, id: &str) -> paseo::Result<()> {
+            self.inner.archive(id).await
+        }
+        async fn permit(&self, id: &str, req_id: &str, allow: bool) -> paseo::Result<()> {
+            self.inner.permit(id, req_id, allow).await
+        }
+        async fn permits(&self) -> paseo::Result<Vec<paseo::Permit>> {
+            self.inner.permits().await
+        }
+        async fn runtime_mode(&self, id: &str) -> paseo::Result<Option<String>> {
+            self.inner.runtime_mode(id).await
+        }
+        async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
+            let set = self.inner.set_mode(id, mode).await;
+            self.asked.notify_one();
+            set
+        }
+    }
+
     struct ThreeOffered {
         inner: Arc<FakePaseo>,
     }
@@ -2809,6 +2896,256 @@ mod tests {
         async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
             self.inner.set_mode(id, mode).await
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_ends_while_the_mode_check_settles_still_asks_for_the_mode_once() {
+        let mut r = rig();
+        root_workspace(&r);
+        r.fake.script_modes("agent-1", &[Some("default")], true);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        let gated = Arc::new(EndsAfterSetMode {
+            inner: r.fake.clone(),
+            asked: tokio::sync::Notify::new(),
+        });
+        r.delivery.paseo = gated.clone();
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(
+            set_modes(&r),
+            [("agent-1".to_string(), "bypassPermissions".to_string())]
+        );
+        assert_eq!(r.status("run-1"), "done");
+        assert!(r
+            .transcript("run-1")
+            .contains("leader agent-1 runs in mode default, asked bypassPermissions"));
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum RunEnds {
+        BeforeFound,
+        AfterFound,
+        AfterSetMode,
+        InSecondSettle,
+        AfterCheck,
+    }
+
+    struct EndsAt {
+        inner: Arc<FakePaseo>,
+        engine: Arc<Engine>,
+        point: RunEnds,
+        ended: std::sync::atomic::AtomicBool,
+        parked: std::sync::atomic::AtomicBool,
+        set_asked: std::sync::atomic::AtomicBool,
+        reached: tokio::sync::Notify,
+        released: tokio::sync::Notify,
+    }
+
+    impl EndsAt {
+        fn new(r: &Rig, point: RunEnds) -> Arc<Self> {
+            Arc::new(Self {
+                inner: r.fake.clone(),
+                engine: r.engine.clone(),
+                point,
+                ended: Default::default(),
+                parked: Default::default(),
+                set_asked: Default::default(),
+                reached: tokio::sync::Notify::new(),
+                released: tokio::sync::Notify::new(),
+            })
+        }
+
+        async fn park_if(&self, point: RunEnds) {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.point == point && !self.parked.swap(true, SeqCst) {
+                self.reached.notify_one();
+                self.released.notified().await;
+                assert!(self.ended.load(SeqCst));
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Paseo for EndsAt {
+        async fn run_leaders(&self, project_id: &str, run_id: &str) -> paseo::Result<Vec<String>> {
+            if self.point == RunEnds::BeforeFound
+                && !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(Vec::new());
+            }
+            self.inner.run_leaders(project_id, run_id).await
+        }
+        async fn all_leaders(&self) -> paseo::Result<Vec<String>> {
+            self.inner.all_leaders().await
+        }
+        async fn inspect(&self, id: &str) -> paseo::Result<paseo::AgentState> {
+            self.inner.inspect(id).await
+        }
+        async fn children(&self, id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.children(id).await
+        }
+        async fn workspaces(&self) -> paseo::Result<Vec<paseo::Workspace>> {
+            self.inner.workspaces().await
+        }
+        async fn providers(&self) -> paseo::Result<Vec<String>> {
+            self.inner.providers().await
+        }
+        fn stored_workspaces(&self) -> Vec<paseo::StoredWorkspace> {
+            self.inner.stored_workspaces()
+        }
+        async fn create_workspace(&self, path: &std::path::Path) -> paseo::Result<String> {
+            self.inner.create_workspace(path).await
+        }
+        async fn run_and_wait(
+            &self,
+            spec: &paseo::RunSpec,
+            timeout: Duration,
+        ) -> paseo::Result<(String, TurnEnd)> {
+            let ended = self.inner.run_and_wait(spec, timeout).await;
+            match self.point {
+                RunEnds::BeforeFound => {}
+                RunEnds::AfterCheck => {
+                    while self.engine.run_modes("run-1").unwrap().1.is_none() {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
+                _ => self.reached.notified().await,
+            }
+            self.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.released.notify_one();
+            ended
+        }
+        async fn send_and_wait(
+            &self,
+            id: &str,
+            text: &str,
+            timeout: Duration,
+        ) -> paseo::Result<TurnEnd> {
+            self.inner.send_and_wait(id, text, timeout).await
+        }
+        async fn send(&self, id: &str, text: &str) -> paseo::Result<()> {
+            self.inner.send(id, text).await
+        }
+        async fn wait(&self, id: &str, timeout: Duration) -> paseo::Result<TurnEnd> {
+            self.inner.wait(id, timeout).await
+        }
+        async fn logs_since(&self, id: &str, since: &str) -> paseo::Result<String> {
+            self.inner.logs_since(id, since).await
+        }
+        async fn archive(&self, id: &str) -> paseo::Result<()> {
+            self.inner.archive(id).await
+        }
+        async fn permit(&self, id: &str, req_id: &str, allow: bool) -> paseo::Result<()> {
+            self.inner.permit(id, req_id, allow).await
+        }
+        async fn permits(&self) -> paseo::Result<Vec<paseo::Permit>> {
+            self.inner.permits().await
+        }
+        async fn runtime_mode(&self, id: &str) -> paseo::Result<Option<String>> {
+            let read = self.inner.runtime_mode(id).await;
+            self.park_if(RunEnds::AfterFound).await;
+            if self.set_asked.load(std::sync::atomic::Ordering::SeqCst) {
+                self.park_if(RunEnds::InSecondSettle).await;
+            }
+            read
+        }
+        async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
+            let set = self.inner.set_mode(id, mode).await;
+            self.set_asked
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.park_if(RunEnds::AfterSetMode).await;
+            set
+        }
+    }
+
+    async fn mode_check_when_the_run_ends(point: RunEnds, stuck: bool) {
+        let mut r = rig();
+        root_workspace(&r);
+        r.fake.script_modes("agent-1", &[Some("default")], stuck);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        let gated = EndsAt::new(&r, point);
+        r.delivery.paseo = gated.clone();
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        let case = format!("{point:?} stuck={stuck}");
+        assert_eq!(
+            set_modes(&r),
+            [("agent-1".to_string(), "bypassPermissions".to_string())],
+            "{case}"
+        );
+        let calls = r.fake.calls();
+        let asked = calls
+            .iter()
+            .position(|c| matches!(c, Call::SetMode(..)))
+            .unwrap();
+        let reads_after = calls[asked..]
+            .iter()
+            .filter(|c| matches!(c, Call::RuntimeMode(_)))
+            .count();
+        let effective = if stuck {
+            "default"
+        } else {
+            "bypassPermissions"
+        };
+        assert_eq!(
+            r.engine.run_modes("run-1").unwrap(),
+            (
+                Some("bypassPermissions".to_string()),
+                Some(effective.to_string())
+            ),
+            "{case}"
+        );
+        if !stuck {
+            assert_eq!(reads_after, 1, "{case}");
+        }
+        let line = "[waggledance] leader agent-1 runs in mode default, asked bypassPermissions; set it in Paseo";
+        let transcript = r.transcript("run-1");
+        assert_eq!(
+            transcript.matches(line).count(),
+            usize::from(stuck),
+            "{case}: {transcript}"
+        );
+        assert_eq!(r.status("run-1"), "done", "{case}");
+        assert!(
+            gated.ended.load(std::sync::atomic::Ordering::SeqCst),
+            "{case}"
+        );
+        if !matches!(point, RunEnds::BeforeFound | RunEnds::AfterCheck) {
+            assert!(
+                gated.parked.load(std::sync::atomic::Ordering::SeqCst),
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_before_its_leader_is_found_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::BeforeFound, true).await;
+        mode_check_when_the_run_ends(RunEnds::BeforeFound, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_once_its_leader_is_found_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::AfterFound, true).await;
+        mode_check_when_the_run_ends(RunEnds::AfterFound, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_right_after_set_mode_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::AfterSetMode, true).await;
+        mode_check_when_the_run_ends(RunEnds::AfterSetMode, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_during_the_second_settle_read_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::InSecondSettle, true).await;
+        mode_check_when_the_run_ends(RunEnds::InSecondSettle, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_after_the_mode_check_checks_the_mode_once() {
+        mode_check_when_the_run_ends(RunEnds::AfterCheck, true).await;
+        mode_check_when_the_run_ends(RunEnds::AfterCheck, false).await;
     }
 
     #[tokio::test]
@@ -6358,7 +6695,8 @@ mod tests {
             "{}\n",
             serde_json::json!({
                 "type": "session", "version": 3, "id": session,
-                "timestamp": rfc3339_ms(0), "cwd": "/work/proj"
+                "timestamp": rfc3339_ms(0),
+                "cwd": r.engine.get_project("proj-1").unwrap().unwrap().root_path
             })
         );
         for (at, cost) in events {
@@ -6582,12 +6920,13 @@ mod tests {
         .unwrap();
     }
 
-    fn pi_session(homes: &AgentHomes, session: &str, events: &[(i64, f64)]) {
+    fn pi_session(homes: &AgentHomes, cwd: &std::path::Path, session: &str, events: &[(i64, f64)]) {
         let dir = homes.pi.join("agent").join("sessions").join("wg32t");
         std::fs::create_dir_all(&dir).unwrap();
         let mut text = format!(
-            r#"{{"type":"session","version":3,"id":"{session}","timestamp":"{}","cwd":"/work/wg32t"}}"#,
-            stamp(events[0].0 - 60_000)
+            r#"{{"type":"session","version":3,"id":"{session}","timestamp":"{}","cwd":{}}}"#,
+            stamp(events[0].0 - 60_000),
+            serde_json::json!(cwd)
         );
         for (at, cost) in events {
             text.push_str(&format!(
@@ -6599,7 +6938,14 @@ mod tests {
         std::fs::write(dir.join(format!("{session}.jsonl")), text).unwrap();
     }
 
-    async fn end_an_earlier_run(r: &Rig, n: usize, provider: &str, cost: f64) -> String {
+    async fn end_a_run_in(
+        r: &Rig,
+        n: usize,
+        provider: &str,
+        cost: f64,
+        at_dir: SessionDir,
+    ) -> String {
+        let cwd = session_dir(r, at_dir);
         let id = format!("run-earlier-{n}");
         let agent = format!("agent-{n}");
         let session = format!("sess-{n}");
@@ -6617,6 +6963,7 @@ mod tests {
             let at = wall_ms();
             pi_session(
                 &r.delivery.homes,
+                &cwd,
                 &session,
                 &[(at - 3_600_000, 40.0), (at, cost), (at + 3_600_000, 80.0)],
             );
@@ -6717,17 +7064,41 @@ mod tests {
         noise: bool,
         logs: &LogSink,
     ) -> BudgetCase {
+        let runners: Vec<_> = runners
+            .iter()
+            .map(|(provider, cost)| (*provider, *cost, SessionDir::Root))
+            .collect();
+        budget_case_in(usd, &runners, noise, logs).await
+    }
+
+    async fn budget_case_in(
+        usd: f64,
+        runners: &[(&str, f64, SessionDir)],
+        noise: bool,
+        logs: &LogSink,
+    ) -> BudgetCase {
         let home = tempfile::tempdir().unwrap();
         let db = db_of(&home);
         let earlier = {
             let r = rig_on(SqliteStore::open(&db).unwrap(), Config::default());
             r.delivery.state.lock().unwrap().recovered = true;
             let mut earlier = Vec::new();
-            for (n, (provider, cost)) in runners.iter().enumerate() {
-                earlier.push(end_an_earlier_run(&r, n + 1, provider, *cost).await);
+            for (n, (provider, cost, at_dir)) in runners.iter().enumerate() {
+                earlier.push(end_a_run_in(&r, n + 1, provider, *cost, *at_dir).await);
             }
             earlier
         };
+        budget_tick_after(home, db, earlier, usd, noise, logs).await
+    }
+
+    async fn budget_tick_after(
+        home: tempfile::TempDir,
+        db: PathBuf,
+        earlier: Vec<String>,
+        usd: f64,
+        noise: bool,
+        logs: &LogSink,
+    ) -> BudgetCase {
         let mut config = limited(budget(usd));
         if noise {
             config.routing.providers = vec![waggledance_core::config::RouteProvider {
@@ -6919,6 +7290,1838 @@ mod tests {
         let after = t.r.engine.spend_since(&day_start_rfc3339()).unwrap();
         assert_eq!(after, Spend::AtLeast(3.0));
         assert_eq!(t.reconcile("noise"), (Some(3.0), 5));
+    }
+
+    const HOUR_MS: i64 = 3_600_000;
+
+    struct OcRun {
+        session: &'static str,
+        msgs: Vec<(&'static str, i64, Option<f64>)>,
+    }
+
+    fn oc_run(session: &'static str, msgs: &[(&'static str, i64, Option<f64>)]) -> OcRun {
+        OcRun {
+            session,
+            msgs: msgs.to_vec(),
+        }
+    }
+
+    fn oc_store(homes: &AgentHomes) -> rusqlite::Connection {
+        std::fs::create_dir_all(&homes.opencode).unwrap();
+        let conn = rusqlite::Connection::open(homes.opencode.join("opencode.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session (id text PRIMARY KEY, project_id text, parent_id text, directory text NOT NULL, title text NOT NULL, time_created integer, time_updated integer);
+             CREATE TABLE IF NOT EXISTS message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer, data text NOT NULL);
+             CREATE TABLE IF NOT EXISTS part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer, data text NOT NULL);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn oc_message(
+        conn: &rusqlite::Connection,
+        id: &str,
+        session: &str,
+        at: i64,
+        cost: Option<f64>,
+    ) {
+        let mut data = serde_json::json!({
+            "role": "assistant",
+            "providerID": "anthropic",
+            "modelID": "claude-sonnet-5-5",
+            "tokens": { "input": 90000, "output": 40000, "reasoning": 5000, "cache": { "read": 700000, "write": 60000 } },
+            "time": { "created": at }
+        });
+        if let Some(cost) = cost {
+            data["cost"] = serde_json::json!(cost);
+        }
+        conn.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?3, ?4)",
+            rusqlite::params![id, session, at, data.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            rusqlite::params![
+                format!("part-{id}"),
+                id,
+                session,
+                at,
+                r#"{"type":"tool","tool":"bash"}"#
+            ],
+        )
+        .unwrap();
+    }
+
+    async fn end_opencode_runs(r: &Rig, group: &[OcRun], agents: &mut usize) -> Vec<String> {
+        let mut ids = Vec::new();
+        for (k, run) in group.iter().enumerate() {
+            *agents += 1;
+            let id = format!("run-oc-{agents}");
+            paseo_record(
+                &r.delivery.homes,
+                &format!("agent-{agents}"),
+                "opencode",
+                run.session,
+            );
+            let project = if k % 2 == 0 { "proj-1" } else { "proj-2" };
+            r.queue_at(
+                project,
+                &id,
+                &format!("opencode work {agents}"),
+                Some("lead"),
+                &now_rfc3339(),
+            );
+            ids.push(id);
+        }
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(400);
+        let runner = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let at = wall_ms();
+            let conn = oc_store(&r.delivery.homes);
+            for (id, run) in ids.iter().zip(group) {
+                for (n, (session, offset, cost)) in run.msgs.iter().enumerate() {
+                    oc_message(&conn, &format!("msg-{id}-{n}"), session, at + offset, *cost);
+                }
+            }
+        };
+        tokio::join!(r.tick(), runner);
+        for id in &ids {
+            let run = r.engine.get_run(id).unwrap().unwrap();
+            assert_eq!(run.status, "done", "{id}");
+            assert!(
+                run.pane_id.starts_with("paseo:agent-"),
+                "{id} {}",
+                run.pane_id
+            );
+        }
+        ids
+    }
+
+    const OC_FOREIGN_DIR: &str = "/elsewhere/other-project";
+
+    async fn oc_case(
+        usd: f64,
+        sessions: &[(&str, Option<&str>, bool)],
+        groups: Vec<Vec<OcRun>>,
+        logs: &LogSink,
+    ) -> BudgetCase {
+        let sessions: Vec<_> = sessions
+            .iter()
+            .map(|(id, parent, foreign)| {
+                let at_dir = if *foreign {
+                    SessionDir::Elsewhere
+                } else {
+                    SessionDir::Root
+                };
+                (*id, *parent, at_dir)
+            })
+            .collect();
+        oc_case_in(usd, &sessions, groups, logs).await
+    }
+
+    async fn oc_case_in(
+        usd: f64,
+        sessions: &[(&str, Option<&str>, SessionDir)],
+        groups: Vec<Vec<OcRun>>,
+        logs: &LogSink,
+    ) -> BudgetCase {
+        let home = tempfile::tempdir().unwrap();
+        let db = db_of(&home);
+        let earlier = {
+            let r = rig_on(SqliteStore::open(&db).unwrap(), Config::default());
+            r.delivery.state.lock().unwrap().recovered = true;
+            let conn = oc_store(&r.delivery.homes);
+            for (id, parent, at_dir) in sessions {
+                let dir = session_dir(&r, *at_dir).display().to_string();
+                conn.execute(
+                    "INSERT INTO session VALUES (?1, 'prj', ?2, ?3, ?4, 0, 0)",
+                    rusqlite::params![id, parent, dir, format!("title {id}")],
+                )
+                .unwrap();
+            }
+            drop(conn);
+            let mut agents = 0;
+            let mut earlier = Vec::new();
+            for group in &groups {
+                earlier.extend(end_opencode_runs(&r, group, &mut agents).await);
+            }
+            earlier
+        };
+        budget_tick_after(home, db, earlier, usd, false, logs).await
+    }
+
+    fn oc_two_sessions() -> Vec<Vec<OcRun>> {
+        vec![
+            vec![oc_run(
+                "ses_1",
+                &[
+                    ("ses_1", -HOUR_MS, Some(40.0)),
+                    ("ses_1", 0, Some(1.0)),
+                    ("ses_1", HOUR_MS, Some(80.0)),
+                ],
+            )],
+            vec![oc_run(
+                "ses_2",
+                &[
+                    ("ses_2", -HOUR_MS, Some(40.0)),
+                    ("ses_2", 0, Some(2.0)),
+                    ("ses_2", HOUR_MS, Some(80.0)),
+                ],
+            )],
+        ]
+    }
+
+    const OC_OWN: [(&str, Option<&str>, bool); 2] =
+        [("ses_1", None, false), ("ses_2", None, false)];
+
+    #[tokio::test]
+    async fn wg38t_two_opencode_runs_under_a_budget_of_four_store_their_own_session_cost_and_send_all(
+    ) {
+        let (logs, _guard) = capture_logs();
+        let t = oc_case(4.0, &OC_OWN, oc_two_sessions(), &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_all_sent(&t, "oc-under");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-under"), (Some(3.0), 5));
+    }
+
+    #[tokio::test]
+    async fn wg38t_an_opencode_spend_equal_to_the_budget_holds_upkeep_and_sends_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = oc_case(3.0, &OC_OWN, oc_two_sessions(), &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 3 reached (3 spent today)",
+            "oc-equal",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-equal"), (Some(3.0), 2));
+    }
+
+    #[tokio::test]
+    async fn wg38t_an_opencode_spend_over_the_budget_holds_upkeep_and_sends_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = oc_case(2.0, &OC_OWN, oc_two_sessions(), &logs).await;
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            "oc-over",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-over"), (Some(3.0), 2));
+    }
+
+    #[tokio::test]
+    async fn wg38t_a_follow_up_run_on_the_same_session_counts_only_its_own_window() {
+        let (logs, _guard) = capture_logs();
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run(
+                "ses_1",
+                &[("ses_1", 0, Some(2.0)), ("ses_1", HOUR_MS, Some(80.0))],
+            )],
+        ];
+        let t = oc_case(4.0, &OC_OWN, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_all_sent(&t, "oc-reuse");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-reuse"), (Some(3.0), 5));
+    }
+
+    #[tokio::test]
+    async fn wg38t_two_concurrent_runs_on_one_session_count_its_cost_once() {
+        let (logs, _guard) = capture_logs();
+        let groups = vec![vec![
+            oc_run("ses_1", &[("ses_1", 0, Some(1.0))]),
+            oc_run("ses_1", &[("ses_1", 1, Some(2.0))]),
+        ]];
+        let t = oc_case(4.0, &OC_OWN, groups, &logs).await;
+        let mut stored = vec![t.stored(&t.earlier[0]), t.stored(&t.earlier[1])];
+        stored.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(stored, vec![None, Some(3.0)]);
+        assert_eq!(t.before, Spend::AtLeast(3.0));
+        assert_all_sent(&t, "oc-overlap");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        assert_eq!(t.reconcile("oc-overlap"), (Some(3.0), 6));
+    }
+
+    #[tokio::test]
+    async fn wg38t_missing_and_out_of_window_sessions_read_unknown_and_the_budget_warns_once() {
+        let (logs, _guard) = capture_logs();
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run("ses_none", &[("ses_2", 0, Some(9.0))])],
+            vec![oc_run(
+                "ses_2",
+                &[
+                    ("ses_2", -HOUR_MS, Some(40.0)),
+                    ("ses_2", HOUR_MS, Some(80.0)),
+                ],
+            )],
+        ];
+        let t = oc_case(2.0, &OC_OWN, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), None);
+        assert_eq!(t.stored(&t.earlier[2]), None);
+        assert_eq!(t.before, Spend::AtLeast(1.0));
+        assert_all_sent(&t, "oc-unknown");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        let view = crate::upkeep::status(&t.r.engine).unwrap().limits;
+        assert_eq!(view.spent_today_usd, None);
+        assert_eq!(
+            view.warning.as_deref(),
+            Some("daily_budget_usd is set but run cost is unknown: budget not enforced")
+        );
+        assert_eq!(t.reconcile("oc-unknown"), (Some(1.0), 7));
+    }
+
+    #[tokio::test]
+    async fn wg38t_an_unknown_opencode_run_beside_a_known_part_over_the_budget_holds_upkeep() {
+        let (logs, _guard) = capture_logs();
+        let mut groups = oc_two_sessions();
+        groups.push(vec![oc_run("ses_none", &[])]);
+        let t = oc_case(2.0, &OC_OWN, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[2]), None);
+        assert_eq!(t.before, Spend::AtLeast(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            "oc-at-least-over",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-at-least-over"), (Some(3.0), 3));
+    }
+
+    #[tokio::test]
+    async fn wg38t_a_message_without_cost_reads_unknown_never_zero_or_priced_from_tokens() {
+        let (logs, _guard) = capture_logs();
+        let sessions = [
+            ("ses_1", None, false),
+            ("ses_2", None, false),
+            ("ses_3", None, false),
+        ];
+        let groups = vec![
+            vec![oc_run(
+                "ses_1",
+                &[("ses_1", 0, Some(1.0)), ("ses_1", 1, None)],
+            )],
+            vec![oc_run("ses_2", &[("ses_2", 0, None)])],
+            vec![oc_run("ses_3", &[("ses_3", 0, Some(2.0))])],
+        ];
+        let t = oc_case(4.0, &sessions, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), None);
+        assert_eq!(t.stored(&t.earlier[1]), None);
+        assert_eq!(t.stored(&t.earlier[2]), Some(2.0));
+        assert_eq!(t.before, Spend::AtLeast(2.0));
+        assert_all_sent(&t, "oc-no-cost");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        assert_eq!(t.reconcile("oc-no-cost"), (Some(2.0), 7));
+    }
+
+    #[tokio::test]
+    async fn wg38t_probe_foreign_session() {
+        let (logs, _guard) = capture_logs();
+        let sessions = [("ses_1", None, false), ("ses_far", None, true)];
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run("ses_far", &[("ses_far", 0, Some(2.0))])],
+        ];
+        let t = oc_case(2.0, &sessions, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), None);
+        assert_eq!(t.before, Spend::AtLeast(1.0));
+        assert_all_sent(&t, "oc-foreign");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+    }
+
+    #[tokio::test]
+    async fn wg38t_a_child_session_cost_is_not_counted_on_its_parent_run() {
+        let (logs, _guard) = capture_logs();
+        let sessions = [("ses_1", None, false), ("ses_c", Some("ses_1"), false)];
+        let groups = vec![vec![oc_run(
+            "ses_1",
+            &[("ses_1", 0, Some(1.0)), ("ses_c", 1, Some(5.0))],
+        )]];
+        let t = oc_case(2.0, &sessions, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.before, Spend::Known(1.0));
+        assert_all_sent(&t, "oc-child");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-child"), (Some(1.0), 5));
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum SessionDir {
+        Root,
+        Elsewhere,
+        OtherProject,
+        Sibling,
+        Subdir,
+        Worktree,
+        WorktreeSubdir,
+        #[cfg(unix)]
+        Gone,
+        #[cfg(unix)]
+        GoneWorktree,
+        #[cfg(unix)]
+        LinkToRoot,
+        #[cfg(unix)]
+        LinkedRootReal,
+        #[cfg(unix)]
+        LinkedRootWorktree,
+        #[cfg(unix)]
+        LinkedRootGone,
+        #[cfg(unix)]
+        DotDotGone,
+        #[cfg(unix)]
+        DotDotDeeper,
+        #[cfg(unix)]
+        DotDotInside,
+        #[cfg(unix)]
+        LinkedRootDotDot,
+        #[cfg(unix)]
+        LinkedRootGoneWorktree,
+        #[cfg(unix)]
+        LinkOutDotDotGone,
+        #[cfg(unix)]
+        LinkOutDotDotProject,
+        #[cfg(unix)]
+        LinkInDotDotGone,
+        #[cfg(unix)]
+        DotDotSiblingLink,
+        #[cfg(unix)]
+        DotDotSiblingLinkSub,
+        #[cfg(unix)]
+        DotDotLinkOutWorktree,
+        #[cfg(unix)]
+        DdSiblingLinkGoneBelow,
+        #[cfg(unix)]
+        DdLinkOut,
+        #[cfg(unix)]
+        DdLinkOutBack,
+        #[cfg(unix)]
+        DdLinkSubBack,
+        #[cfg(unix)]
+        DdLinkSubUp,
+        #[cfg(unix)]
+        DdLinkOutSub,
+        #[cfg(unix)]
+        DdChain,
+        #[cfg(unix)]
+        DdChainWorktree,
+        #[cfg(unix)]
+        DdDangling,
+        #[cfg(unix)]
+        DdDanglingWorktree,
+        #[cfg(unix)]
+        DdTwoUpLinkOutWorktree,
+        #[cfg(unix)]
+        DdSub,
+        #[cfg(unix)]
+        DdRealWorktreeSub,
+        #[cfg(unix)]
+        DdLinkBack,
+        #[cfg(unix)]
+        W45LinkOutBack,
+        #[cfg(unix)]
+        W45LinkSubBack,
+        #[cfg(unix)]
+        W45LinkSubUp,
+        #[cfg(unix)]
+        W45LinkSubHome,
+        #[cfg(unix)]
+        W45LinkBackUp,
+        #[cfg(unix)]
+        W45ChainUp,
+        #[cfg(unix)]
+        W45ChainBackUp,
+        #[cfg(unix)]
+        W45DanglingUp,
+        #[cfg(unix)]
+        W45LoopUp,
+        #[cfg(unix)]
+        W45TwoUp,
+        #[cfg(unix)]
+        W45DeepTwoUpHome,
+        #[cfg(unix)]
+        W45SlashUp,
+        #[cfg(unix)]
+        W45SiblingWtUp,
+        #[cfg(unix)]
+        LinkOut,
+        #[cfg(unix)]
+        LinkOutGone,
+        #[cfg(unix)]
+        LinkedRootGoneWorktreeBare,
+        #[cfg(unix)]
+        LinkOutSlash,
+        #[cfg(unix)]
+        LinkedRootGoneSlash,
+        RootSlash,
+        SubdirSlash,
+        WorktreeSlash,
+        OtherProjectSlash,
+        InsideNestedRoot,
+        InOuterProject,
+        #[cfg(unix)]
+        RelativeIntoRoot,
+        #[cfg(unix)]
+        LinkOutWorktree,
+        #[cfg(unix)]
+        LinkOutWorktreeGone,
+        #[cfg(unix)]
+        ChainOut,
+        #[cfg(unix)]
+        ChainOutGone,
+        #[cfg(unix)]
+        ChainOutWorktree,
+        #[cfg(unix)]
+        ChainOutWorktreeGone,
+        #[cfg(unix)]
+        ChainViaOutsideWorktree,
+        #[cfg(unix)]
+        ChainViaOutsideWorktreeGone,
+        #[cfg(unix)]
+        ChainBackInWorktree,
+        #[cfg(unix)]
+        ChainBackInWorktreeGone,
+        #[cfg(unix)]
+        LinkInWorktree,
+        #[cfg(unix)]
+        LinkInWorktreeGone,
+        #[cfg(unix)]
+        LinkBackInWorktree,
+        #[cfg(unix)]
+        LinkBackInWorktreeGone,
+        #[cfg(unix)]
+        SiblingWorktreeLink,
+        #[cfg(unix)]
+        SiblingWorktreeLinkSub,
+        #[cfg(unix)]
+        DanglingLink,
+        #[cfg(unix)]
+        DanglingLinkSub,
+        #[cfg(unix)]
+        LoopLink,
+        #[cfg(unix)]
+        LoopLinkSub,
+        WtRoot,
+        WtRootSub,
+        #[cfg(unix)]
+        SiblingWorktreeLinkGone,
+        #[cfg(unix)]
+        DanglingSiblingWorktree,
+        #[cfg(unix)]
+        DanglingSiblingWorktreeSub,
+        #[cfg(unix)]
+        DanglingInsideRoot,
+        #[cfg(unix)]
+        DanglingInsideRootSub,
+        #[cfg(unix)]
+        UnreadableLink,
+        #[cfg(unix)]
+        LoopSiblingWorktree,
+        #[cfg(unix)]
+        GoneDeep,
+        #[cfg(unix)]
+        LinkOutWorktreeBare,
+        WtRootGone,
+        WtRootFoldedInside,
+        WtRootDoubled,
+        WtRootOriginal,
+        WtRootPeer,
+        DoubleWorktree,
+        DoubleWorktreeGone,
+        DoubleWorktreeOfOther,
+        DoubleWorktreeOtherFirst,
+        WorktreeInWorktree,
+        WorktreeInOtherWorktree,
+        NestedInsideRoot,
+        Relative,
+        Empty,
+    }
+
+    fn session_dir(r: &Rig, at_dir: SessionDir) -> PathBuf {
+        let base = r._dir.path();
+        let root = base.join("proj-1");
+        let (dir, exists) = match at_dir {
+            SessionDir::Root => (root, true),
+            SessionDir::Elsewhere => (PathBuf::from(OC_FOREIGN_DIR), false),
+            SessionDir::OtherProject => (base.join("proj-2"), true),
+            SessionDir::Sibling => (base.join("proj-1-other"), true),
+            SessionDir::Subdir => (root.join("crates").join("x"), true),
+            SessionDir::Worktree => (base.join("proj-1--wt--feat"), true),
+            SessionDir::WorktreeSubdir => (base.join("proj-1--wt--feat").join("crates"), true),
+            #[cfg(unix)]
+            SessionDir::Gone => (root.join("removed"), false),
+            #[cfg(unix)]
+            SessionDir::GoneWorktree => (base.join("proj-1--wt--gone"), false),
+            #[cfg(unix)]
+            SessionDir::LinkToRoot => {
+                let alias = base.join("alias");
+                if !alias.exists() {
+                    std::os::unix::fs::symlink(&root, &alias).unwrap();
+                }
+                (alias, false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkedRootReal => (link_the_root(r), true),
+            #[cfg(unix)]
+            SessionDir::LinkedRootWorktree => {
+                link_the_root(r);
+                (base.join("proj-1-link--wt--feat"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkedRootGone => {
+                link_the_root(r);
+                (base.join("proj-1-link").join("removed"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DotDotGone => (root.join("..").join("proj-2").join("removed"), false),
+            #[cfg(unix)]
+            SessionDir::DotDotDeeper => (
+                root.join("gone")
+                    .join("..")
+                    .join("..")
+                    .join("proj-2")
+                    .join("removed"),
+                false,
+            ),
+            #[cfg(unix)]
+            SessionDir::DotDotInside => (root.join("gone").join("..").join("kept"), false),
+            #[cfg(unix)]
+            SessionDir::LinkedRootDotDot => {
+                link_the_root(r);
+                (
+                    base.join("proj-1-link")
+                        .join("..")
+                        .join("proj-2")
+                        .join("removed"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::LinkedRootGoneWorktree => {
+                link_the_root(r);
+                (base.join("proj-1-link--wt--gone").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOutDotDotGone => (
+                link_inside(r, "link-out", &base.join("proj-2"))
+                    .join("..")
+                    .join("y"),
+                false,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkOutDotDotProject => (
+                link_inside(r, "link-out", &base.join("proj-2"))
+                    .join("..")
+                    .join("proj-2")
+                    .join("removed"),
+                false,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkInDotDotGone => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                (
+                    link_inside(r, "link-in", &root.join("sub"))
+                        .join("..")
+                        .join("y"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DotDotSiblingLink => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("..")
+                        .join("proj-1--wt--f"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DotDotSiblingLinkSub => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("..")
+                        .join("proj-1--wt--f")
+                        .join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DotDotLinkOutWorktree => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_at(&root.join("link-out--wt--g"), &base.join("proj-2"));
+                (root.join("gone").join("..").join("link-out--wt--g"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdSiblingLinkGoneBelow => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("..")
+                        .join("proj-1--wt--f")
+                        .join("gone-below"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkOut => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (root.join("gone").join("..").join("link-out"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkOutBack => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("link-out")
+                        .join("..")
+                        .join("proj-2")
+                        .join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkSubBack => {
+                std::fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+                link_inside(r, "link-sub", &base.join("proj-2").join("sub"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("link-sub")
+                        .join("..")
+                        .join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkSubUp => {
+                std::fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+                link_inside(r, "link-sub", &base.join("proj-2").join("sub"));
+                (
+                    root.join("gone").join("..").join("link-sub").join(".."),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkOutSub => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (
+                    root.join("gone").join("..").join("link-out").join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdChain => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                chain_out(r);
+                (root.join("gone").join("..").join("chain-1"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdChainWorktree => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_inside(r, "chain-2", &base.join("proj-2"));
+                link_inside(r, "chain-1--wt--c", &root.join("chain-2"));
+                (root.join("gone").join("..").join("chain-1--wt--c"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdDangling => {
+                link_inside(r, "dangling", &base.join("proj-2").join("gone"));
+                (root.join("gone").join("..").join("dangling"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdDanglingWorktree => {
+                link_inside(r, "dangling--wt--d", &base.join("proj-2").join("gone"));
+                (root.join("gone").join("..").join("dangling--wt--d"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdTwoUpLinkOutWorktree => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_at(&root.join("link-out--wt--g"), &base.join("proj-2"));
+                (
+                    root.join("a")
+                        .join("b")
+                        .join("..")
+                        .join("..")
+                        .join("link-out--wt--g"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdSub => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                (root.join("gone").join("..").join("sub"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdRealWorktreeSub => {
+                std::fs::create_dir_all(base.join("proj-1--wt--real")).unwrap();
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("..")
+                        .join("proj-1--wt--real")
+                        .join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkBack => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_inside(r, "link-back", &root.join("sub"));
+                (root.join("gone").join("..").join("link-back"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkOutBack => {
+                w45_links(r);
+                (w45_gone(r, &["link-out", "..", "proj-2", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkSubBack => {
+                w45_links(r);
+                (w45_gone(r, &["link-sub", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkSubUp => {
+                w45_links(r);
+                (w45_gone(r, &["link-sub", ".."]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkSubHome => {
+                w45_links(r);
+                (w45_gone(r, &["link-sub", "..", "..", "proj-1", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkBackUp => {
+                w45_links(r);
+                (w45_gone(r, &["link-back", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45ChainUp => {
+                std::fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+                link_inside(r, "w45-c2", &base.join("proj-2").join("sub"));
+                link_inside(r, "w45-c1", &root.join("w45-c2"));
+                (w45_gone(r, &["w45-c1", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45ChainBackUp => {
+                std::fs::create_dir_all(root.join("sub").join("deep")).unwrap();
+                link_at(&base.join("w45-hop"), &root.join("sub").join("deep"));
+                link_inside(r, "w45-b1", &base.join("w45-hop"));
+                (w45_gone(r, &["w45-b1", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45DanglingUp => {
+                link_inside(r, "dangling", &base.join("proj-2").join("gone"));
+                (w45_gone(r, &["dangling", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LoopUp => {
+                loop_inside(r);
+                (w45_gone(r, &["loop-a", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45TwoUp => {
+                w45_links(r);
+                (w45_gone(r, &["link-sub", "..", "..", "proj-2", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45DeepTwoUpHome => {
+                std::fs::create_dir_all(base.join("proj-2").join("a").join("b")).unwrap();
+                link_inside(r, "link-deep", &base.join("proj-2").join("a").join("b"));
+                (
+                    w45_gone(r, &["link-deep", "..", "..", "proj-1", "x"]),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::W45SlashUp => {
+                link_inside(r, "link-slash", std::path::Path::new("/"));
+                (w45_gone(r, &["link-slash", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45SiblingWtUp => {
+                std::fs::create_dir_all(base.join("proj-2").join("deep")).unwrap();
+                link_at(
+                    &base.join("proj-1--wt--f"),
+                    &base.join("proj-2").join("deep"),
+                );
+                (
+                    w45_gone(r, &["..", "proj-1--wt--f", "..", "proj-1", "x"]),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOut => (
+                link_inside(r, "link-out", &base.join("proj-2")).join("x"),
+                true,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkOutGone => (
+                link_inside(r, "link-out", &base.join("proj-2")).join("gone"),
+                false,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkedRootGoneWorktreeBare => {
+                link_the_root(r);
+                (base.join("proj-1-link--wt--gone"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOutSlash => (
+                link_inside(r, "link-out", &base.join("proj-2"))
+                    .join("x")
+                    .join(""),
+                true,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkedRootGoneSlash => {
+                link_the_root(r);
+                (base.join("proj-1-link").join("removed").join(""), false)
+            }
+            SessionDir::RootSlash => (root.join(""), true),
+            SessionDir::SubdirSlash => (root.join("crates").join("x").join(""), true),
+            SessionDir::WorktreeSlash => (base.join("proj-1--wt--feat").join(""), true),
+            SessionDir::OtherProjectSlash => (base.join("proj-2").join(""), true),
+            SessionDir::InsideNestedRoot => {
+                register_proj_2(r, base.to_path_buf());
+                (root.join("x"), true)
+            }
+            SessionDir::InOuterProject => {
+                register_proj_2(r, base.to_path_buf());
+                (base.join("proj-2").join("x"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOutWorktree => {
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (root.join("link-out--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOutWorktreeGone => {
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (root.join("link-out--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainOut => (chain_out(r).join("x"), true),
+            #[cfg(unix)]
+            SessionDir::ChainOutGone => (chain_out(r).join("gone"), false),
+            #[cfg(unix)]
+            SessionDir::ChainOutWorktree => {
+                chain_out(r);
+                (root.join("chain-1--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainOutWorktreeGone => {
+                chain_out(r);
+                (root.join("chain-1--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainViaOutsideWorktree => {
+                link_at(&base.join("hop-out"), &base.join("proj-2"));
+                link_inside(r, "via-out", &base.join("hop-out"));
+                (root.join("via-out--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainViaOutsideWorktreeGone => {
+                link_at(&base.join("hop-out"), &base.join("proj-2"));
+                link_inside(r, "via-out", &base.join("hop-out"));
+                (root.join("via-out--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainBackInWorktree => {
+                chain_back_in(r);
+                (root.join("back-1--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainBackInWorktreeGone => {
+                chain_back_in(r);
+                (root.join("back-1--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkInWorktree => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_inside(r, "link-in", &root.join("sub"));
+                (root.join("link-in--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkInWorktreeGone => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_inside(r, "link-in", &root.join("sub"));
+                (root.join("link-in--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkBackInWorktree => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_at(&base.join("back-out"), &root.join("sub"));
+                (base.join("back-out--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkBackInWorktreeGone => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_at(&base.join("back-out"), &root.join("sub"));
+                (base.join("back-out--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::SiblingWorktreeLink => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (base.join("proj-1--wt--f"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::SiblingWorktreeLinkSub => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (base.join("proj-1--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingLink => {
+                link_inside(r, "dangling", &base.join("proj-2").join("gone"));
+                (root.join("dangling"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingLinkSub => {
+                link_inside(r, "dangling", &base.join("proj-2").join("gone"));
+                (root.join("dangling").join("y"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LoopLink => {
+                loop_inside(r);
+                (root.join("loop-a"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LoopLinkSub => {
+                loop_inside(r);
+                (root.join("loop-a").join("z"), false)
+            }
+            SessionDir::WtRoot => (wt_root(r), true),
+            SessionDir::WtRootSub => (wt_root(r).join("sub"), true),
+            #[cfg(unix)]
+            SessionDir::SiblingWorktreeLinkGone => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (base.join("proj-1--wt--f").join("gone"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingSiblingWorktree => {
+                link_at(&base.join("proj-1--wt--g"), &base.join("nowhere"));
+                (base.join("proj-1--wt--g"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingSiblingWorktreeSub => {
+                link_at(&base.join("proj-1--wt--g"), &base.join("nowhere"));
+                (base.join("proj-1--wt--g").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingInsideRoot => {
+                link_inside(r, "dangling-in", &root.join("missing"));
+                (root.join("dangling-in"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingInsideRootSub => {
+                link_inside(r, "dangling-in", &root.join("missing"));
+                (root.join("dangling-in").join("y"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::UnreadableLink => {
+                use std::os::unix::fs::PermissionsExt;
+                let locked = root.join("locked");
+                std::fs::create_dir_all(&locked).unwrap();
+                link_inside(r, "unreadable", &locked.join("inner"));
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+                (root.join("unreadable"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LoopSiblingWorktree => {
+                link_at(&base.join("proj-1--wt--l"), &base.join("hop-l"));
+                link_at(&base.join("hop-l"), &base.join("proj-1--wt--l"));
+                (base.join("proj-1--wt--l").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::GoneDeep => (root.join("removed").join("z"), false),
+            #[cfg(unix)]
+            SessionDir::LinkOutWorktreeBare => {
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (root.join("link-out--wt--f"), false)
+            }
+            SessionDir::WtRootGone => (wt_root(r).join("gone"), false),
+            SessionDir::WtRootFoldedInside => (wt_root(r).join("sub--wt--x"), true),
+            SessionDir::WtRootDoubled => {
+                wt_root(r);
+                (base.join("proj-1--wt--a--wt--b"), true)
+            }
+            SessionDir::WtRootOriginal => {
+                wt_root(r);
+                (root, true)
+            }
+            SessionDir::WtRootPeer => {
+                wt_root(r);
+                (base.join("proj-1--wt--b"), true)
+            }
+            SessionDir::DoubleWorktree => (base.join("proj-1--wt--a--wt--b"), true),
+            SessionDir::DoubleWorktreeGone => (base.join("proj-1--wt--a--wt--b").join("x"), false),
+            SessionDir::DoubleWorktreeOfOther => (base.join("proj-2--wt--a--wt--b"), true),
+            SessionDir::DoubleWorktreeOtherFirst => (base.join("proj-2--wt--proj-1--wt--b"), true),
+            SessionDir::WorktreeInWorktree => {
+                (base.join("proj-1--wt--a").join("inner--wt--b"), true)
+            }
+            SessionDir::WorktreeInOtherWorktree => {
+                (base.join("proj-2--wt--a").join("proj-1--wt--b"), true)
+            }
+            SessionDir::NestedInsideRoot => {
+                register_proj_2(r, root.join("nested"));
+                (root.join("nested").join("x"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::RelativeIntoRoot => {
+                let up: PathBuf = std::iter::repeat_n("..", 64).collect();
+                (up.join(root.strip_prefix("/").unwrap()).join("x"), true)
+            }
+            SessionDir::Relative => (PathBuf::from("crates").join("x"), false),
+            SessionDir::Empty => (PathBuf::new(), false),
+        };
+        if exists {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        dir
+    }
+
+    #[cfg(unix)]
+    fn link_the_root(r: &Rig) -> PathBuf {
+        let root = r._dir.path().join("proj-1");
+        let link = r._dir.path().join("proj-1-link");
+        if !link.exists() {
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            let mut project = r.engine.get_project("proj-1").unwrap().unwrap();
+            project.root_path = link;
+            r.engine.store.upsert_project(&project).unwrap();
+        }
+        root
+    }
+
+    #[cfg(unix)]
+    fn link_at(link: &std::path::Path, target: &std::path::Path) {
+        if link.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(target, link).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn w45_links(r: &Rig) {
+        let base = r._dir.path();
+        let root = base.join("proj-1");
+        std::fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        link_inside(r, "link-out", &base.join("proj-2"));
+        link_inside(r, "link-sub", &base.join("proj-2").join("sub"));
+        link_inside(r, "link-back", &root.join("sub"));
+    }
+
+    #[cfg(unix)]
+    fn w45_gone(r: &Rig, tail: &[&str]) -> PathBuf {
+        let mut dir = r._dir.path().join("proj-1").join("gone").join("..");
+        for part in tail {
+            dir.push(part);
+        }
+        dir
+    }
+
+    #[cfg(unix)]
+    fn chain_out(r: &Rig) -> PathBuf {
+        let base = r._dir.path();
+        link_inside(r, "chain-2", &base.join("proj-2"));
+        link_inside(r, "chain-1", &base.join("proj-1").join("chain-2"))
+    }
+
+    #[cfg(unix)]
+    fn chain_back_in(r: &Rig) -> PathBuf {
+        let base = r._dir.path();
+        std::fs::create_dir_all(base.join("proj-1").join("sub")).unwrap();
+        link_at(&base.join("hop-in"), &base.join("proj-1").join("sub"));
+        link_inside(r, "back-1", &base.join("hop-in"))
+    }
+
+    #[cfg(unix)]
+    fn loop_inside(r: &Rig) {
+        let root = r._dir.path().join("proj-1");
+        let (a, b) = (root.join("loop-a"), root.join("loop-b"));
+        if a.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(&b, &a).unwrap();
+            std::os::unix::fs::symlink(&a, &b).unwrap();
+        }
+    }
+
+    fn wt_root(r: &Rig) -> PathBuf {
+        let root = r._dir.path().join("proj-1--wt--a");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut project = r.engine.get_project("proj-1").unwrap().unwrap();
+        project.root_path = root.clone();
+        r.engine.store.upsert_project(&project).unwrap();
+        root
+    }
+
+    fn register_proj_2(r: &Rig, root: PathBuf) {
+        std::fs::create_dir_all(&root).unwrap();
+        let mut project = r.engine.get_project("proj-2").unwrap().unwrap();
+        project.root_path = root;
+        r.engine.store.upsert_project(&project).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn link_inside(r: &Rig, name: &str, target: &std::path::Path) -> PathBuf {
+        let link = r._dir.path().join("proj-1").join(name);
+        if link.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(target, &link).unwrap();
+        }
+        link
+    }
+
+    async fn wg38t2_opencode(at_dir: SessionDir, logs: &LogSink) -> BudgetCase {
+        let sessions = [("ses_1", None, SessionDir::Root), ("ses_x", None, at_dir)];
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run("ses_x", &[("ses_x", 0, Some(2.0))])],
+        ];
+        oc_case_in(2.0, &sessions, groups, logs).await
+    }
+
+    async fn wg38t2_pi(at_dir: SessionDir, logs: &LogSink) -> BudgetCase {
+        let runners = [("pi", 1.0, SessionDir::Root), ("pi", 2.0, at_dir)];
+        budget_case_in(2.0, &runners, false, logs).await
+    }
+
+    fn assert_foreign(t: &BudgetCase, logs: &LogSink, case: &str) {
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0), "{case}");
+        assert_eq!(t.stored(&t.earlier[1]), None, "{case}");
+        assert_eq!(t.before, Spend::AtLeast(1.0), "{case}");
+        assert_all_sent(t, case);
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1, "{case}");
+    }
+
+    fn assert_local(t: &BudgetCase, logs: &LogSink, case: &str) {
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0), "{case}");
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0), "{case}");
+        assert_eq!(t.before, Spend::Known(3.0), "{case}");
+        assert_upkeep_held(
+            t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            case,
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0, "{case}");
+    }
+
+    const WG38T2_FOREIGN: [SessionDir; 3] = [
+        SessionDir::OtherProject,
+        SessionDir::Sibling,
+        SessionDir::Elsewhere,
+    ];
+
+    const WG38T2_LOCAL: [SessionDir; 3] = [
+        SessionDir::Subdir,
+        SessionDir::Worktree,
+        SessionDir::WorktreeSubdir,
+    ];
+
+    #[tokio::test]
+    async fn wg38t2_an_opencode_session_in_another_project_or_a_prefix_sibling_stores_null_and_warns(
+    ) {
+        for at_dir in WG38T2_FOREIGN {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn wg38t2_a_pi_session_in_another_project_or_a_prefix_sibling_stores_null_and_warns() {
+        for at_dir in WG38T2_FOREIGN {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn wg38t2_an_opencode_session_in_a_subdirectory_or_worktree_keeps_its_cost() {
+        for at_dir in WG38T2_LOCAL {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("opencode {at_dir:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn wg38t2_a_pi_session_in_a_subdirectory_or_worktree_keeps_its_cost() {
+        for at_dir in WG38T2_LOCAL {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[cfg(unix)]
+    const WG38T2_LINKED_OR_GONE: [SessionDir; 4] = [
+        SessionDir::Gone,
+        SessionDir::GoneWorktree,
+        SessionDir::LinkToRoot,
+        SessionDir::LinkedRootReal,
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg38t2_a_removed_or_symlinked_session_directory_of_the_project_keeps_its_cost() {
+        for at_dir in WG38T2_LINKED_OR_GONE {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg38t2_repro_a_worktree_of_a_symlinked_root_keeps_its_cost() {
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_pi(SessionDir::LinkedRootWorktree, &logs).await;
+        assert_local(&t, &logs, "pi LinkedRootWorktree");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg38t2_repro_a_removed_directory_under_a_symlinked_root_keeps_its_cost() {
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_pi(SessionDir::LinkedRootGone, &logs).await;
+        assert_local(&t, &logs, "pi LinkedRootGone");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg38t2_repro_a_removed_dot_dot_path_into_another_project_stores_null() {
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_opencode(SessionDir::DotDotGone, &logs).await;
+        assert_foreign(&t, &logs, "opencode DotDotGone");
+    }
+
+    #[cfg(unix)]
+    const WG40T_LOCAL: [SessionDir; 5] = [
+        SessionDir::LinkedRootWorktree,
+        SessionDir::LinkedRootGone,
+        SessionDir::LinkedRootGoneWorktree,
+        SessionDir::DotDotInside,
+        SessionDir::LinkInDotDotGone,
+    ];
+
+    #[cfg(unix)]
+    const WG40T_FOREIGN: [SessionDir; 5] = [
+        SessionDir::DotDotGone,
+        SessionDir::DotDotDeeper,
+        SessionDir::LinkedRootDotDot,
+        SessionDir::LinkOutDotDotGone,
+        SessionDir::LinkOutDotDotProject,
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg40t_a_symlinked_root_or_a_dot_dot_spelling_that_stays_in_the_project_keeps_its_cost()
+    {
+        for at_dir in WG40T_LOCAL {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg40t_a_dot_dot_spelling_that_really_leaves_the_project_stores_null() {
+        for at_dir in WG40T_FOREIGN {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn wg40t_a_relative_or_empty_session_directory_stores_null() {
+        for at_dir in [SessionDir::Relative, SessionDir::Empty] {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg40t_repro_a_symlink_inside_the_root_into_another_project_stores_null() {
+        for at_dir in [SessionDir::LinkOut, SessionDir::LinkOutGone] {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[cfg(unix)]
+    const WG41T_LOCAL_UNIX: [SessionDir; 2] = [
+        SessionDir::LinkedRootGoneWorktreeBare,
+        SessionDir::LinkedRootGoneSlash,
+    ];
+
+    const WG41T_LOCAL: [SessionDir; 5] = [
+        SessionDir::RootSlash,
+        SessionDir::SubdirSlash,
+        SessionDir::WorktreeSlash,
+        SessionDir::InsideNestedRoot,
+        SessionDir::Root,
+    ];
+
+    const WG41T_FOREIGN: [SessionDir; 2] =
+        [SessionDir::OtherProjectSlash, SessionDir::InOuterProject];
+
+    async fn wg41t_both(at_dir: SessionDir, local: bool) {
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_opencode(at_dir, &logs).await;
+        let case = format!("opencode {at_dir:?}");
+        if local {
+            assert_local(&t, &logs, &case);
+        } else {
+            assert_foreign(&t, &logs, &case);
+        }
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_pi(at_dir, &logs).await;
+        let case = format!("pi {at_dir:?}");
+        if local {
+            assert_local(&t, &logs, &case);
+        } else {
+            assert_foreign(&t, &logs, &case);
+        }
+    }
+
+    #[tokio::test]
+    async fn wg41t_a_trailing_slash_or_a_root_nested_in_another_project_keeps_its_cost() {
+        for at_dir in WG41T_LOCAL {
+            wg41t_both(at_dir, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn wg41t_a_trailing_slash_or_the_outer_project_of_a_nested_root_stores_null() {
+        for at_dir in WG41T_FOREIGN {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg41t_a_removed_worktree_or_a_slashed_removed_dir_of_a_symlinked_root_keeps_its_cost()
+    {
+        for at_dir in WG41T_LOCAL_UNIX {
+            wg41t_both(at_dir, true).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg41t_a_slashed_symlink_inside_the_root_into_another_project_stores_null() {
+        wg41t_both(SessionDir::LinkOutSlash, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg41t_a_relative_session_directory_that_resolves_into_the_root_stores_null() {
+        wg41t_both(SessionDir::RelativeIntoRoot, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg41t_repro_a_worktree_named_after_a_symlink_out_of_the_root_stores_null() {
+        for at_dir in [SessionDir::LinkOutWorktree, SessionDir::LinkOutWorktreeGone] {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    const WG42T_FOREIGN_UNIX: [SessionDir; 6] = [
+        SessionDir::ChainOut,
+        SessionDir::ChainOutGone,
+        SessionDir::ChainOutWorktree,
+        SessionDir::ChainOutWorktreeGone,
+        SessionDir::ChainViaOutsideWorktree,
+        SessionDir::ChainViaOutsideWorktreeGone,
+    ];
+
+    #[cfg(unix)]
+    const WG42T_LOCAL_UNIX: [SessionDir; 6] = [
+        SessionDir::ChainBackInWorktree,
+        SessionDir::ChainBackInWorktreeGone,
+        SessionDir::LinkInWorktree,
+        SessionDir::LinkInWorktreeGone,
+        SessionDir::LinkBackInWorktree,
+        SessionDir::LinkBackInWorktreeGone,
+    ];
+
+    const WG42T_LOCAL: [SessionDir; 4] = [
+        SessionDir::DoubleWorktree,
+        SessionDir::DoubleWorktreeGone,
+        SessionDir::WorktreeInWorktree,
+        SessionDir::NestedInsideRoot,
+    ];
+
+    const WG42T_FOREIGN: [SessionDir; 3] = [
+        SessionDir::DoubleWorktreeOfOther,
+        SessionDir::DoubleWorktreeOtherFirst,
+        SessionDir::WorktreeInOtherWorktree,
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg42t_a_chain_of_two_symlinks_out_of_the_root_stores_null_with_or_without_a_worktree_suffix(
+    ) {
+        for at_dir in WG42T_FOREIGN_UNIX {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg42t_a_worktree_fold_that_lands_on_a_symlink_back_into_the_root_keeps_its_cost() {
+        for at_dir in WG42T_LOCAL_UNIX {
+            wg41t_both(at_dir, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn wg42t_a_worktree_name_nested_twice_of_the_project_keeps_its_cost() {
+        for at_dir in WG42T_LOCAL {
+            wg41t_both(at_dir, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn wg42t_a_worktree_name_nested_twice_of_another_project_stores_null() {
+        for at_dir in WG42T_FOREIGN {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg44_a_dot_dot_replay_that_lands_on_a_symlink_into_another_project_stores_null() {
+        for at_dir in [
+            SessionDir::DotDotSiblingLink,
+            SessionDir::DotDotSiblingLinkSub,
+            SessionDir::DotDotLinkOutWorktree,
+        ] {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    const WG44T_DOT_DOT: [(SessionDir, bool); 17] = [
+        (SessionDir::DotDotSiblingLink, false),
+        (SessionDir::DotDotSiblingLinkSub, false),
+        (SessionDir::DdSiblingLinkGoneBelow, false),
+        (SessionDir::DotDotLinkOutWorktree, false),
+        (SessionDir::DdLinkOut, false),
+        (SessionDir::DdLinkOutSub, false),
+        (SessionDir::DdLinkOutBack, false),
+        (SessionDir::DdLinkSubBack, false),
+        (SessionDir::DdLinkSubUp, false),
+        (SessionDir::DdChain, false),
+        (SessionDir::DdChainWorktree, false),
+        (SessionDir::DdDangling, false),
+        (SessionDir::DdDanglingWorktree, false),
+        (SessionDir::DdTwoUpLinkOutWorktree, false),
+        (SessionDir::DdSub, true),
+        (SessionDir::DdRealWorktreeSub, true),
+        (SessionDir::DdLinkBack, true),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg44t_a_dot_dot_after_a_missing_component_reads_by_where_it_physically_lands() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG44T_DOT_DOT).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    const WG45T_ACROSS_LINKS: [(SessionDir, bool); 13] = [
+        (SessionDir::W45LinkOutBack, false),
+        (SessionDir::W45LinkSubBack, false),
+        (SessionDir::W45LinkSubUp, false),
+        (SessionDir::W45LinkSubHome, true),
+        (SessionDir::W45LinkBackUp, true),
+        (SessionDir::W45ChainUp, false),
+        (SessionDir::W45ChainBackUp, true),
+        (SessionDir::W45DanglingUp, false),
+        (SessionDir::W45LoopUp, false),
+        (SessionDir::W45TwoUp, false),
+        (SessionDir::W45DeepTwoUpHome, false),
+        (SessionDir::W45SlashUp, false),
+        (SessionDir::W45SiblingWtUp, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg45t_a_dot_dot_across_an_existing_symlink_reads_where_the_kernel_places_it() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG45T_ACROSS_LINKS).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    const WG43T_FOREIGN_UNIX: [SessionDir; 6] = [
+        SessionDir::SiblingWorktreeLink,
+        SessionDir::SiblingWorktreeLinkSub,
+        SessionDir::DanglingLink,
+        SessionDir::DanglingLinkSub,
+        SessionDir::LoopLink,
+        SessionDir::LoopLinkSub,
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg43t_a_sibling_worktree_symlink_or_an_unfollowable_symlink_stores_null() {
+        for at_dir in WG43T_FOREIGN_UNIX {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn wg43t_a_root_named_with_a_worktree_suffix_keeps_its_cost() {
+        let (logs, _guard) = capture_logs();
+        let sessions = [
+            ("ses_1", None, SessionDir::WtRoot),
+            ("ses_x", None, SessionDir::WtRootSub),
+        ];
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run("ses_x", &[("ses_x", 0, Some(2.0))])],
+        ];
+        let t = oc_case_in(2.0, &sessions, groups, &logs).await;
+        assert_local(&t, &logs, "opencode WtRoot");
+        let (logs, _guard) = capture_logs();
+        let runners = [
+            ("pi", 1.0, SessionDir::WtRoot),
+            ("pi", 2.0, SessionDir::WtRootSub),
+        ];
+        let t = budget_case_in(2.0, &runners, false, &logs).await;
+        assert_local(&t, &logs, "pi WtRoot");
+    }
+
+    async fn wg43tp_misreads(first: SessionDir, cases: &[(SessionDir, bool)]) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for &(at_dir, local) in cases {
+            for runner in ["opencode", "pi"] {
+                let (logs, _guard) = capture_logs();
+                let t = if runner == "opencode" {
+                    let sessions = [("ses_1", None, first), ("ses_x", None, at_dir)];
+                    let groups = vec![
+                        vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+                        vec![oc_run("ses_x", &[("ses_x", 0, Some(2.0))])],
+                    ];
+                    oc_case_in(2.0, &sessions, groups, &logs).await
+                } else {
+                    let runners = [("pi", 1.0, first), ("pi", 2.0, at_dir)];
+                    budget_case_in(2.0, &runners, false, &logs).await
+                };
+                let case = format!("{runner} {at_dir:?}");
+                match (t.stored(&t.earlier[1]).is_some(), local) {
+                    (true, true) => assert_local(&t, &logs, &case),
+                    (false, false) => assert_foreign(&t, &logs, &case),
+                    (known, _) => wrong.push(format!("{case}: known={known}, expected {local}")),
+                }
+            }
+        }
+        wrong
+    }
+
+    const WG43TP_EARLIER: [(SessionDir, bool); 22] = [
+        (SessionDir::Root, true),
+        (SessionDir::Subdir, true),
+        (SessionDir::Worktree, true),
+        (SessionDir::WorktreeSubdir, true),
+        (SessionDir::RootSlash, true),
+        (SessionDir::SubdirSlash, true),
+        (SessionDir::WorktreeSlash, true),
+        (SessionDir::InsideNestedRoot, true),
+        (SessionDir::DoubleWorktree, true),
+        (SessionDir::DoubleWorktreeGone, true),
+        (SessionDir::WorktreeInWorktree, true),
+        (SessionDir::NestedInsideRoot, true),
+        (SessionDir::OtherProject, false),
+        (SessionDir::Sibling, false),
+        (SessionDir::Elsewhere, false),
+        (SessionDir::OtherProjectSlash, false),
+        (SessionDir::InOuterProject, false),
+        (SessionDir::Relative, false),
+        (SessionDir::Empty, false),
+        (SessionDir::DoubleWorktreeOfOther, false),
+        (SessionDir::DoubleWorktreeOtherFirst, false),
+        (SessionDir::WorktreeInOtherWorktree, false),
+    ];
+
+    #[cfg(unix)]
+    const WG43TP_EARLIER_UNIX: [(SessionDir, bool); 39] = [
+        (SessionDir::Gone, true),
+        (SessionDir::GoneWorktree, true),
+        (SessionDir::LinkToRoot, true),
+        (SessionDir::LinkedRootReal, true),
+        (SessionDir::LinkedRootWorktree, true),
+        (SessionDir::LinkedRootGone, true),
+        (SessionDir::LinkedRootGoneWorktree, true),
+        (SessionDir::DotDotInside, true),
+        (SessionDir::LinkInDotDotGone, true),
+        (SessionDir::LinkedRootGoneWorktreeBare, true),
+        (SessionDir::LinkedRootGoneSlash, true),
+        (SessionDir::ChainBackInWorktree, true),
+        (SessionDir::ChainBackInWorktreeGone, true),
+        (SessionDir::LinkInWorktree, true),
+        (SessionDir::LinkInWorktreeGone, true),
+        (SessionDir::LinkBackInWorktree, true),
+        (SessionDir::LinkBackInWorktreeGone, true),
+        (SessionDir::DotDotGone, false),
+        (SessionDir::DotDotDeeper, false),
+        (SessionDir::LinkedRootDotDot, false),
+        (SessionDir::LinkOutDotDotGone, false),
+        (SessionDir::LinkOutDotDotProject, false),
+        (SessionDir::LinkOut, false),
+        (SessionDir::LinkOutGone, false),
+        (SessionDir::LinkOutSlash, false),
+        (SessionDir::RelativeIntoRoot, false),
+        (SessionDir::LinkOutWorktree, false),
+        (SessionDir::LinkOutWorktreeGone, false),
+        (SessionDir::ChainOut, false),
+        (SessionDir::ChainOutGone, false),
+        (SessionDir::ChainOutWorktree, false),
+        (SessionDir::ChainOutWorktreeGone, false),
+        (SessionDir::ChainViaOutsideWorktree, false),
+        (SessionDir::ChainViaOutsideWorktreeGone, false),
+        (SessionDir::SiblingWorktreeLink, false),
+        (SessionDir::SiblingWorktreeLinkSub, false),
+        (SessionDir::DanglingLink, false),
+        (SessionDir::DanglingLinkSub, false),
+        (SessionDir::LoopLink, false),
+    ];
+
+    #[cfg(unix)]
+    const WG43TP_PHYSICAL_UNIX: [(SessionDir, bool); 11] = [
+        (SessionDir::LoopLinkSub, false),
+        (SessionDir::SiblingWorktreeLinkGone, false),
+        (SessionDir::DanglingSiblingWorktree, false),
+        (SessionDir::DanglingSiblingWorktreeSub, false),
+        (SessionDir::DanglingInsideRoot, false),
+        (SessionDir::DanglingInsideRootSub, false),
+        (SessionDir::UnreadableLink, false),
+        (SessionDir::LoopSiblingWorktree, false),
+        (SessionDir::LinkOutWorktreeBare, false),
+        (SessionDir::Gone, true),
+        (SessionDir::GoneDeep, true),
+    ];
+
+    const WG43TP_WT_ROOT: [(SessionDir, bool); 7] = [
+        (SessionDir::WtRoot, true),
+        (SessionDir::WtRootSub, true),
+        (SessionDir::WtRootGone, true),
+        (SessionDir::WtRootFoldedInside, true),
+        (SessionDir::WtRootDoubled, false),
+        (SessionDir::WtRootOriginal, false),
+        (SessionDir::WtRootPeer, false),
+    ];
+
+    #[tokio::test]
+    async fn wg43tp_every_earlier_portable_known_case_reads_the_same_for_opencode_and_pi() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_EARLIER[..12]).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[tokio::test]
+    async fn wg43tp_every_earlier_portable_unknown_case_reads_the_same_for_opencode_and_pi() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_EARLIER[12..]).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg43tp_every_earlier_symlink_known_case_reads_the_same_for_opencode_and_pi() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_EARLIER_UNIX[..17]).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg43tp_every_earlier_symlink_unknown_case_reads_the_same_for_opencode_and_pi() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_EARLIER_UNIX[17..]).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg43tp_an_unfollowable_or_foreign_symlink_stores_null_and_a_removed_plain_dir_keeps_its_cost(
+    ) {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_PHYSICAL_UNIX).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[tokio::test]
+    async fn wg43tp_a_root_named_with_a_worktree_suffix_reads_by_physical_location() {
+        let wrong = wg43tp_misreads(SessionDir::WtRoot, &WG43TP_WT_ROOT).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg42t_every_earlier_table_case_reads_the_same_for_opencode_and_pi() {
+        for at_dir in [
+            SessionDir::LinkedRootWorktree,
+            SessionDir::LinkedRootGone,
+            SessionDir::DotDotGone,
+            SessionDir::Gone,
+            SessionDir::GoneWorktree,
+            SessionDir::LinkToRoot,
+            SessionDir::LinkedRootReal,
+            SessionDir::Subdir,
+            SessionDir::Worktree,
+            SessionDir::WorktreeSubdir,
+        ] {
+            let local = !matches!(at_dir, SessionDir::DotDotGone);
+            wg41t_both(at_dir, local).await;
+        }
+        for at_dir in WG38T2_FOREIGN {
+            wg41t_both(at_dir, false).await;
+        }
     }
 
     const CORR_P: &str = "corr-P";
