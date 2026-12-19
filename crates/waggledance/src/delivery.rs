@@ -7731,6 +7731,32 @@ mod tests {
         #[cfg(unix)]
         DdLinkBack,
         #[cfg(unix)]
+        W45LinkOutBack,
+        #[cfg(unix)]
+        W45LinkSubBack,
+        #[cfg(unix)]
+        W45LinkSubUp,
+        #[cfg(unix)]
+        W45LinkSubHome,
+        #[cfg(unix)]
+        W45LinkBackUp,
+        #[cfg(unix)]
+        W45ChainUp,
+        #[cfg(unix)]
+        W45ChainBackUp,
+        #[cfg(unix)]
+        W45DanglingUp,
+        #[cfg(unix)]
+        W45LoopUp,
+        #[cfg(unix)]
+        W45TwoUp,
+        #[cfg(unix)]
+        W45DeepTwoUpHome,
+        #[cfg(unix)]
+        W45SlashUp,
+        #[cfg(unix)]
+        W45SiblingWtUp,
+        #[cfg(unix)]
         LinkOut,
         #[cfg(unix)]
         LinkOutGone,
@@ -8068,6 +8094,86 @@ mod tests {
                 (root.join("gone").join("..").join("link-back"), false)
             }
             #[cfg(unix)]
+            SessionDir::W45LinkOutBack => {
+                w45_links(r);
+                (w45_gone(r, &["link-out", "..", "proj-2", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkSubBack => {
+                w45_links(r);
+                (w45_gone(r, &["link-sub", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkSubUp => {
+                w45_links(r);
+                (w45_gone(r, &["link-sub", ".."]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkSubHome => {
+                w45_links(r);
+                (w45_gone(r, &["link-sub", "..", "..", "proj-1", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LinkBackUp => {
+                w45_links(r);
+                (w45_gone(r, &["link-back", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45ChainUp => {
+                std::fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+                link_inside(r, "w45-c2", &base.join("proj-2").join("sub"));
+                link_inside(r, "w45-c1", &root.join("w45-c2"));
+                (w45_gone(r, &["w45-c1", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45ChainBackUp => {
+                std::fs::create_dir_all(root.join("sub").join("deep")).unwrap();
+                link_at(&base.join("w45-hop"), &root.join("sub").join("deep"));
+                link_inside(r, "w45-b1", &base.join("w45-hop"));
+                (w45_gone(r, &["w45-b1", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45DanglingUp => {
+                link_inside(r, "dangling", &base.join("proj-2").join("gone"));
+                (w45_gone(r, &["dangling", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45LoopUp => {
+                loop_inside(r);
+                (w45_gone(r, &["loop-a", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45TwoUp => {
+                w45_links(r);
+                (w45_gone(r, &["link-sub", "..", "..", "proj-2", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45DeepTwoUpHome => {
+                std::fs::create_dir_all(base.join("proj-2").join("a").join("b")).unwrap();
+                link_inside(r, "link-deep", &base.join("proj-2").join("a").join("b"));
+                (
+                    w45_gone(r, &["link-deep", "..", "..", "proj-1", "x"]),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::W45SlashUp => {
+                link_inside(r, "link-slash", std::path::Path::new("/"));
+                (w45_gone(r, &["link-slash", "..", "x"]), false)
+            }
+            #[cfg(unix)]
+            SessionDir::W45SiblingWtUp => {
+                std::fs::create_dir_all(base.join("proj-2").join("deep")).unwrap();
+                link_at(
+                    &base.join("proj-1--wt--f"),
+                    &base.join("proj-2").join("deep"),
+                );
+                (
+                    w45_gone(r, &["..", "proj-1--wt--f", "..", "proj-1", "x"]),
+                    false,
+                )
+            }
+            #[cfg(unix)]
             SessionDir::LinkOut => (
                 link_inside(r, "link-out", &base.join("proj-2")).join("x"),
                 true,
@@ -8318,6 +8424,26 @@ mod tests {
         if link.symlink_metadata().is_err() {
             std::os::unix::fs::symlink(target, link).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    fn w45_links(r: &Rig) {
+        let base = r._dir.path();
+        let root = base.join("proj-1");
+        std::fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        link_inside(r, "link-out", &base.join("proj-2"));
+        link_inside(r, "link-sub", &base.join("proj-2").join("sub"));
+        link_inside(r, "link-back", &root.join("sub"));
+    }
+
+    #[cfg(unix)]
+    fn w45_gone(r: &Rig, tail: &[&str]) -> PathBuf {
+        let mut dir = r._dir.path().join("proj-1").join("gone").join("..");
+        for part in tail {
+            dir.push(part);
+        }
+        dir
     }
 
     #[cfg(unix)]
@@ -8748,6 +8874,30 @@ mod tests {
     #[tokio::test]
     async fn wg44t_a_dot_dot_after_a_missing_component_reads_by_where_it_physically_lands() {
         let wrong = wg43tp_misreads(SessionDir::Root, &WG44T_DOT_DOT).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    const WG45T_ACROSS_LINKS: [(SessionDir, bool); 13] = [
+        (SessionDir::W45LinkOutBack, false),
+        (SessionDir::W45LinkSubBack, false),
+        (SessionDir::W45LinkSubUp, false),
+        (SessionDir::W45LinkSubHome, true),
+        (SessionDir::W45LinkBackUp, true),
+        (SessionDir::W45ChainUp, false),
+        (SessionDir::W45ChainBackUp, true),
+        (SessionDir::W45DanglingUp, false),
+        (SessionDir::W45LoopUp, false),
+        (SessionDir::W45TwoUp, false),
+        (SessionDir::W45DeepTwoUpHome, false),
+        (SessionDir::W45SlashUp, false),
+        (SessionDir::W45SiblingWtUp, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg45t_a_dot_dot_across_an_existing_symlink_reads_where_the_kernel_places_it() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG45T_ACROSS_LINKS).await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
