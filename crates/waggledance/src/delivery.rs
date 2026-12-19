@@ -7756,6 +7756,29 @@ mod tests {
         LoopLinkSub,
         WtRoot,
         WtRootSub,
+        #[cfg(unix)]
+        SiblingWorktreeLinkGone,
+        #[cfg(unix)]
+        DanglingSiblingWorktree,
+        #[cfg(unix)]
+        DanglingSiblingWorktreeSub,
+        #[cfg(unix)]
+        DanglingInsideRoot,
+        #[cfg(unix)]
+        DanglingInsideRootSub,
+        #[cfg(unix)]
+        UnreadableLink,
+        #[cfg(unix)]
+        LoopSiblingWorktree,
+        #[cfg(unix)]
+        GoneDeep,
+        #[cfg(unix)]
+        LinkOutWorktreeBare,
+        WtRootGone,
+        WtRootFoldedInside,
+        WtRootDoubled,
+        WtRootOriginal,
+        WtRootPeer,
         DoubleWorktree,
         DoubleWorktreeGone,
         DoubleWorktreeOfOther,
@@ -7999,6 +8022,68 @@ mod tests {
             }
             SessionDir::WtRoot => (wt_root(r), true),
             SessionDir::WtRootSub => (wt_root(r).join("sub"), true),
+            #[cfg(unix)]
+            SessionDir::SiblingWorktreeLinkGone => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (base.join("proj-1--wt--f").join("gone"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingSiblingWorktree => {
+                link_at(&base.join("proj-1--wt--g"), &base.join("nowhere"));
+                (base.join("proj-1--wt--g"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingSiblingWorktreeSub => {
+                link_at(&base.join("proj-1--wt--g"), &base.join("nowhere"));
+                (base.join("proj-1--wt--g").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingInsideRoot => {
+                link_inside(r, "dangling-in", &root.join("missing"));
+                (root.join("dangling-in"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingInsideRootSub => {
+                link_inside(r, "dangling-in", &root.join("missing"));
+                (root.join("dangling-in").join("y"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::UnreadableLink => {
+                use std::os::unix::fs::PermissionsExt;
+                let locked = root.join("locked");
+                std::fs::create_dir_all(&locked).unwrap();
+                link_inside(r, "unreadable", &locked.join("inner"));
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+                (root.join("unreadable"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LoopSiblingWorktree => {
+                link_at(&base.join("proj-1--wt--l"), &base.join("hop-l"));
+                link_at(&base.join("hop-l"), &base.join("proj-1--wt--l"));
+                (base.join("proj-1--wt--l").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::GoneDeep => (root.join("removed").join("z"), false),
+            #[cfg(unix)]
+            SessionDir::LinkOutWorktreeBare => {
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (root.join("link-out--wt--f"), false)
+            }
+            SessionDir::WtRootGone => (wt_root(r).join("gone"), false),
+            SessionDir::WtRootFoldedInside => (wt_root(r).join("sub--wt--x"), true),
+            SessionDir::WtRootDoubled => {
+                wt_root(r);
+                (base.join("proj-1--wt--a--wt--b"), true)
+            }
+            SessionDir::WtRootOriginal => {
+                wt_root(r);
+                (root, true)
+            }
+            SessionDir::WtRootPeer => {
+                wt_root(r);
+                (base.join("proj-1--wt--b"), true)
+            }
             SessionDir::DoubleWorktree => (base.join("proj-1--wt--a--wt--b"), true),
             SessionDir::DoubleWorktreeGone => (base.join("proj-1--wt--a--wt--b").join("x"), false),
             SessionDir::DoubleWorktreeOfOther => (base.join("proj-2--wt--a--wt--b"), true),
@@ -8476,6 +8561,166 @@ mod tests {
         ];
         let t = budget_case_in(2.0, &runners, false, &logs).await;
         assert_local(&t, &logs, "pi WtRoot");
+    }
+
+    async fn wg43tp_misreads(first: SessionDir, cases: &[(SessionDir, bool)]) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for &(at_dir, local) in cases {
+            for runner in ["opencode", "pi"] {
+                let (logs, _guard) = capture_logs();
+                let t = if runner == "opencode" {
+                    let sessions = [("ses_1", None, first), ("ses_x", None, at_dir)];
+                    let groups = vec![
+                        vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+                        vec![oc_run("ses_x", &[("ses_x", 0, Some(2.0))])],
+                    ];
+                    oc_case_in(2.0, &sessions, groups, &logs).await
+                } else {
+                    let runners = [("pi", 1.0, first), ("pi", 2.0, at_dir)];
+                    budget_case_in(2.0, &runners, false, &logs).await
+                };
+                let case = format!("{runner} {at_dir:?}");
+                match (t.stored(&t.earlier[1]).is_some(), local) {
+                    (true, true) => assert_local(&t, &logs, &case),
+                    (false, false) => assert_foreign(&t, &logs, &case),
+                    (known, _) => wrong.push(format!("{case}: known={known}, expected {local}")),
+                }
+            }
+        }
+        wrong
+    }
+
+    const WG43TP_EARLIER: [(SessionDir, bool); 22] = [
+        (SessionDir::Root, true),
+        (SessionDir::Subdir, true),
+        (SessionDir::Worktree, true),
+        (SessionDir::WorktreeSubdir, true),
+        (SessionDir::RootSlash, true),
+        (SessionDir::SubdirSlash, true),
+        (SessionDir::WorktreeSlash, true),
+        (SessionDir::InsideNestedRoot, true),
+        (SessionDir::DoubleWorktree, true),
+        (SessionDir::DoubleWorktreeGone, true),
+        (SessionDir::WorktreeInWorktree, true),
+        (SessionDir::NestedInsideRoot, true),
+        (SessionDir::OtherProject, false),
+        (SessionDir::Sibling, false),
+        (SessionDir::Elsewhere, false),
+        (SessionDir::OtherProjectSlash, false),
+        (SessionDir::InOuterProject, false),
+        (SessionDir::Relative, false),
+        (SessionDir::Empty, false),
+        (SessionDir::DoubleWorktreeOfOther, false),
+        (SessionDir::DoubleWorktreeOtherFirst, false),
+        (SessionDir::WorktreeInOtherWorktree, false),
+    ];
+
+    #[cfg(unix)]
+    const WG43TP_EARLIER_UNIX: [(SessionDir, bool); 39] = [
+        (SessionDir::Gone, true),
+        (SessionDir::GoneWorktree, true),
+        (SessionDir::LinkToRoot, true),
+        (SessionDir::LinkedRootReal, true),
+        (SessionDir::LinkedRootWorktree, true),
+        (SessionDir::LinkedRootGone, true),
+        (SessionDir::LinkedRootGoneWorktree, true),
+        (SessionDir::DotDotInside, true),
+        (SessionDir::LinkInDotDotGone, true),
+        (SessionDir::LinkedRootGoneWorktreeBare, true),
+        (SessionDir::LinkedRootGoneSlash, true),
+        (SessionDir::ChainBackInWorktree, true),
+        (SessionDir::ChainBackInWorktreeGone, true),
+        (SessionDir::LinkInWorktree, true),
+        (SessionDir::LinkInWorktreeGone, true),
+        (SessionDir::LinkBackInWorktree, true),
+        (SessionDir::LinkBackInWorktreeGone, true),
+        (SessionDir::DotDotGone, false),
+        (SessionDir::DotDotDeeper, false),
+        (SessionDir::LinkedRootDotDot, false),
+        (SessionDir::LinkOutDotDotGone, false),
+        (SessionDir::LinkOutDotDotProject, false),
+        (SessionDir::LinkOut, false),
+        (SessionDir::LinkOutGone, false),
+        (SessionDir::LinkOutSlash, false),
+        (SessionDir::RelativeIntoRoot, false),
+        (SessionDir::LinkOutWorktree, false),
+        (SessionDir::LinkOutWorktreeGone, false),
+        (SessionDir::ChainOut, false),
+        (SessionDir::ChainOutGone, false),
+        (SessionDir::ChainOutWorktree, false),
+        (SessionDir::ChainOutWorktreeGone, false),
+        (SessionDir::ChainViaOutsideWorktree, false),
+        (SessionDir::ChainViaOutsideWorktreeGone, false),
+        (SessionDir::SiblingWorktreeLink, false),
+        (SessionDir::SiblingWorktreeLinkSub, false),
+        (SessionDir::DanglingLink, false),
+        (SessionDir::DanglingLinkSub, false),
+        (SessionDir::LoopLink, false),
+    ];
+
+    #[cfg(unix)]
+    const WG43TP_PHYSICAL_UNIX: [(SessionDir, bool); 11] = [
+        (SessionDir::LoopLinkSub, false),
+        (SessionDir::SiblingWorktreeLinkGone, false),
+        (SessionDir::DanglingSiblingWorktree, false),
+        (SessionDir::DanglingSiblingWorktreeSub, false),
+        (SessionDir::DanglingInsideRoot, false),
+        (SessionDir::DanglingInsideRootSub, false),
+        (SessionDir::UnreadableLink, false),
+        (SessionDir::LoopSiblingWorktree, false),
+        (SessionDir::LinkOutWorktreeBare, false),
+        (SessionDir::Gone, true),
+        (SessionDir::GoneDeep, true),
+    ];
+
+    const WG43TP_WT_ROOT: [(SessionDir, bool); 7] = [
+        (SessionDir::WtRoot, true),
+        (SessionDir::WtRootSub, true),
+        (SessionDir::WtRootGone, true),
+        (SessionDir::WtRootFoldedInside, true),
+        (SessionDir::WtRootDoubled, false),
+        (SessionDir::WtRootOriginal, false),
+        (SessionDir::WtRootPeer, false),
+    ];
+
+    #[tokio::test]
+    async fn wg43tp_every_earlier_portable_known_case_reads_the_same_for_opencode_and_pi() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_EARLIER[..12]).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[tokio::test]
+    async fn wg43tp_every_earlier_portable_unknown_case_reads_the_same_for_opencode_and_pi() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_EARLIER[12..]).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg43tp_every_earlier_symlink_known_case_reads_the_same_for_opencode_and_pi() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_EARLIER_UNIX[..17]).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg43tp_every_earlier_symlink_unknown_case_reads_the_same_for_opencode_and_pi() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_EARLIER_UNIX[17..]).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg43tp_an_unfollowable_or_foreign_symlink_stores_null_and_a_removed_plain_dir_keeps_its_cost(
+    ) {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG43TP_PHYSICAL_UNIX).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[tokio::test]
+    async fn wg43tp_a_root_named_with_a_worktree_suffix_reads_by_physical_location() {
+        let wrong = wg43tp_misreads(SessionDir::WtRoot, &WG43TP_WT_ROOT).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[cfg(unix)]
