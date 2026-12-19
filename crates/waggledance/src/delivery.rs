@@ -8099,4 +8099,188 @@ mod tests {
             );
         }
     }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Reopen {
+        Never,
+        BeforeMail,
+        AfterMail,
+    }
+
+    async fn reopen_mid_probe(r: Rig, home: &tempfile::TempDir, set: &mut JoinSet<()>) -> Rig {
+        let r = reopened(r, &db_of(home));
+        r.fake.state.lock().unwrap().no_providers = true;
+        r.delivery.tick(set).await;
+        assert!(r.delivery.state.lock().unwrap().recovered);
+        r
+    }
+
+    async fn hold_after_sibling_result(
+        request: &str,
+        mail_corr: &str,
+        run_at: &str,
+        mail_at: &str,
+        reopen: Reopen,
+    ) -> bool {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.fake.add_leader(LEAD_A, "running", false);
+        r.engine
+            .set_hold(LEAD_A, "waiting on run-w", Some(120), &now_rfc3339())
+            .unwrap();
+        let pane = format!("{PASEO_PANE_PREFIX}{LEAD_A}");
+        open_on(&r, "run-w", request, &pane, "working", run_at);
+        open_on(
+            &r,
+            "run-s",
+            "corr-S",
+            &pane,
+            "working",
+            "2026-12-19T01:00:09Z",
+        );
+        let mut set = JoinSet::new();
+        let r = match reopen {
+            Reopen::BeforeMail => reopen_mid_probe(r, &home, &mut set).await,
+            _ => r,
+        };
+        r.engine
+            .insert_inbox_message("wd", mail_corr, "proj-1", "result", RESULT_BODY, mail_at)
+            .unwrap();
+        let r = match reopen {
+            Reopen::AfterMail => reopen_mid_probe(r, &home, &mut set).await,
+            _ => r,
+        };
+        assert_eq!(r.status("run-w"), "working");
+        assert_eq!(r.status("run-s"), "working");
+        assert!(held(&r, LEAD_A));
+        mail_result(&home, "corr-S");
+        let still = held(&r, LEAD_A);
+        set.abort_all();
+        still
+    }
+
+    async fn sibling_hold_cases(request: &str, mail_corr: &str, cases: &[(&str, &str, bool)]) {
+        let mut wrong = Vec::new();
+        for reopen in [Reopen::Never, Reopen::BeforeMail, Reopen::AfterMail] {
+            for &(run_at, mail_at, kept) in cases {
+                let still =
+                    hold_after_sibling_result(request, mail_corr, run_at, mail_at, reopen).await;
+                if still != kept {
+                    wrong.push(format!(
+                        "{reopen:?}: run {run_at}, mail {mail_at}: held={still}, want {kept}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[tokio::test]
+    async fn wg36t2_a_mail_a_third_of_a_millisecond_before_the_run_keeps_the_hold() {
+        sibling_hold_cases(
+            "corr-W",
+            "corr-W",
+            &[
+                (
+                    "2026-12-19T01:00:05.1243Z",
+                    "2026-12-19T01:00:05.1240Z",
+                    true,
+                ),
+                (
+                    "2026-12-19T01:00:05.1240Z",
+                    "2026-12-19T01:00:05.1243Z",
+                    false,
+                ),
+                (
+                    "2026-12-19T01:00:05.12400Z",
+                    "2026-12-19T01:00:05.12370Z",
+                    true,
+                ),
+                (
+                    "2026-12-19T01:00:05.12370Z",
+                    "2026-12-19T01:00:05.12400Z",
+                    false,
+                ),
+                (
+                    "2026-12-19T01:00:05.1243Z",
+                    "2026-12-19T01:00:05.1243Z",
+                    false,
+                ),
+                (
+                    "2026-12-19T01:00:05.124300Z",
+                    "2026-12-19T01:00:05.1243Z",
+                    false,
+                ),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn wg36t2_offset_writings_of_the_same_instants_decide_the_hold_alike() {
+        sibling_hold_cases(
+            "corr-W",
+            "corr-W",
+            &[
+                (
+                    "2026-12-19T01:00:05.1243Z",
+                    "2026-12-19T08:00:05.1240+07:00",
+                    true,
+                ),
+                (
+                    "2026-12-19T08:00:05.1243+07:00",
+                    "2026-12-19T01:00:05.1240Z",
+                    true,
+                ),
+                (
+                    "2026-12-19T08:00:05.1243+07:00",
+                    "2026-12-19T08:00:05.1240+07:00",
+                    true,
+                ),
+                (
+                    "2026-12-19T08:00:05.12400+07:00",
+                    "2026-12-19T01:00:05.12370Z",
+                    true,
+                ),
+                (
+                    "2026-12-19T01:00:05.1240Z",
+                    "2026-12-19T08:00:05.1243+07:00",
+                    false,
+                ),
+                (
+                    "2026-12-19T08:00:05.1240+07:00",
+                    "2026-12-19T01:00:05.1243Z",
+                    false,
+                ),
+                (
+                    "2026-12-19T08:00:05.1243+07:00",
+                    "2026-12-19T01:00:05.1243Z",
+                    false,
+                ),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn wg36t2_a_request_heads_mail_just_before_the_run_keeps_the_hold() {
+        sibling_hold_cases(
+            "head-w:r2",
+            "head-w",
+            &[
+                (
+                    "2026-12-19T01:00:05.1243Z",
+                    "2026-12-19T08:00:05.1240+07:00",
+                    true,
+                ),
+                (
+                    "2026-12-19T01:00:05.1240Z",
+                    "2026-12-19T01:00:05.1243Z",
+                    false,
+                ),
+            ],
+        )
+        .await;
+    }
 }
