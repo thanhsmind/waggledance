@@ -7517,6 +7517,22 @@ mod tests {
         LinkedRootGone,
         #[cfg(unix)]
         DotDotGone,
+        #[cfg(unix)]
+        DotDotDeeper,
+        #[cfg(unix)]
+        DotDotInside,
+        #[cfg(unix)]
+        LinkedRootDotDot,
+        #[cfg(unix)]
+        LinkedRootGoneWorktree,
+        #[cfg(unix)]
+        LinkOutDotDotGone,
+        #[cfg(unix)]
+        LinkOutDotDotProject,
+        #[cfg(unix)]
+        LinkInDotDotGone,
+        Relative,
+        Empty,
     }
 
     fn session_dir(r: &Rig, at_dir: SessionDir) -> PathBuf {
@@ -7556,6 +7572,60 @@ mod tests {
             }
             #[cfg(unix)]
             SessionDir::DotDotGone => (root.join("..").join("proj-2").join("removed"), false),
+            #[cfg(unix)]
+            SessionDir::DotDotDeeper => (
+                root.join("gone")
+                    .join("..")
+                    .join("..")
+                    .join("proj-2")
+                    .join("removed"),
+                false,
+            ),
+            #[cfg(unix)]
+            SessionDir::DotDotInside => (root.join("gone").join("..").join("kept"), false),
+            #[cfg(unix)]
+            SessionDir::LinkedRootDotDot => {
+                link_the_root(r);
+                (
+                    base.join("proj-1-link")
+                        .join("..")
+                        .join("proj-2")
+                        .join("removed"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::LinkedRootGoneWorktree => {
+                link_the_root(r);
+                (base.join("proj-1-link--wt--gone").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOutDotDotGone => (
+                link_inside(r, "link-out", &base.join("proj-2"))
+                    .join("..")
+                    .join("y"),
+                false,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkOutDotDotProject => (
+                link_inside(r, "link-out", &base.join("proj-2"))
+                    .join("..")
+                    .join("proj-2")
+                    .join("removed"),
+                false,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkInDotDotGone => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                (
+                    link_inside(r, "link-in", &root.join("sub"))
+                        .join("..")
+                        .join("y"),
+                    false,
+                )
+            }
+            SessionDir::Relative => (PathBuf::from("crates").join("x"), false),
+            SessionDir::Empty => (PathBuf::new(), false),
         };
         if exists {
             std::fs::create_dir_all(&dir).unwrap();
@@ -7574,6 +7644,15 @@ mod tests {
             r.engine.store.upsert_project(&project).unwrap();
         }
         root
+    }
+
+    #[cfg(unix)]
+    fn link_inside(r: &Rig, name: &str, target: &std::path::Path) -> PathBuf {
+        let link = r._dir.path().join("proj-1").join(name);
+        if link.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(target, &link).unwrap();
+        }
+        link
     }
 
     async fn wg38t2_opencode(at_dir: SessionDir, logs: &LogSink) -> BudgetCase {
@@ -7702,6 +7781,63 @@ mod tests {
         let (logs, _guard) = capture_logs();
         let t = wg38t2_opencode(SessionDir::DotDotGone, &logs).await;
         assert_foreign(&t, &logs, "opencode DotDotGone");
+    }
+
+    #[cfg(unix)]
+    const WG40T_LOCAL: [SessionDir; 5] = [
+        SessionDir::LinkedRootWorktree,
+        SessionDir::LinkedRootGone,
+        SessionDir::LinkedRootGoneWorktree,
+        SessionDir::DotDotInside,
+        SessionDir::LinkInDotDotGone,
+    ];
+
+    #[cfg(unix)]
+    const WG40T_FOREIGN: [SessionDir; 5] = [
+        SessionDir::DotDotGone,
+        SessionDir::DotDotDeeper,
+        SessionDir::LinkedRootDotDot,
+        SessionDir::LinkOutDotDotGone,
+        SessionDir::LinkOutDotDotProject,
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg40t_a_symlinked_root_or_a_dot_dot_spelling_that_stays_in_the_project_keeps_its_cost()
+    {
+        for at_dir in WG40T_LOCAL {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg40t_a_dot_dot_spelling_that_really_leaves_the_project_stores_null() {
+        for at_dir in WG40T_FOREIGN {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn wg40t_a_relative_or_empty_session_directory_stores_null() {
+        for at_dir in [SessionDir::Relative, SessionDir::Empty] {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
+        }
     }
 
     const CORR_P: &str = "corr-P";
