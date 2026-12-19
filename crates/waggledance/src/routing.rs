@@ -178,3 +178,131 @@ mod independent {
         assert!(!config.routing.is_set());
     }
 }
+
+#[cfg(test)]
+mod no_order_comparison {
+    use super::pick;
+    use waggledance_core::config::RouteProvider;
+
+    fn p(name: &str, score: f64, cost: f64) -> RouteProvider {
+        RouteProvider {
+            provider: name.into(),
+            score,
+            cost_per_run_usd: cost,
+            ..Default::default()
+        }
+    }
+
+    fn all(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn score_first(policy: &[RouteProvider]) -> Vec<RouteProvider> {
+        let mut scores: Vec<f64> = policy.iter().map(|e| e.score).collect();
+        scores.sort_by(|a, b| b.total_cmp(a));
+        scores.dedup();
+        policy
+            .iter()
+            .map(|e| {
+                let rank = scores.iter().position(|s| *s == e.score).unwrap();
+                RouteProvider {
+                    order: Some(rank as u32 + 1),
+                    ..e.clone()
+                }
+            })
+            .collect()
+    }
+
+    fn chain(policy: &[RouteProvider], up: &[String], failed: &[String]) -> Vec<String> {
+        let mut excluded = failed.to_vec();
+        let mut picked = Vec::new();
+        while let Some((next, _)) = pick(policy, up, &excluded) {
+            excluded.push(next.clone());
+            picked.push(next);
+        }
+        picked
+    }
+
+    fn compare(
+        policy: &[RouteProvider],
+        up: &[String],
+        failed: &[String],
+    ) -> (Vec<String>, Vec<String>) {
+        assert!(policy.iter().all(|e| e.order.is_none()));
+        (
+            chain(policy, up, failed),
+            chain(&score_first(policy), up, failed),
+        )
+    }
+
+    fn mixed() -> Vec<RouteProvider> {
+        vec![
+            p("p20", 0.2, 1.0),
+            p("p70", 0.7, 1.0),
+            p("p90", 0.9, 1.0),
+            p("p50", 0.5, 1.0),
+        ]
+    }
+
+    #[test]
+    fn a_list_out_of_score_order_ranks_differently_under_each_option() {
+        let up = all(&["p20", "p70", "p90", "p50"]);
+        let (a, b) = compare(&mixed(), &up, &[]);
+        assert_eq!(a, all(&["p20", "p70", "p90", "p50"]));
+        assert_eq!(b, all(&["p90", "p70", "p50", "p20"]));
+    }
+
+    #[test]
+    fn a_list_already_in_score_order_ranks_the_same_under_both_options() {
+        let policy = [
+            p("p90", 0.9, 1.0),
+            p("p70", 0.7, 1.0),
+            p("p50", 0.5, 1.0),
+            p("p20", 0.2, 1.0),
+        ];
+        let up = all(&["p90", "p70", "p50", "p20"]);
+        let (a, b) = compare(&policy, &up, &[]);
+        assert_eq!(a, all(&["p90", "p70", "p50", "p20"]));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_score_tie_keeps_list_position_under_a_and_falls_to_cost_under_b() {
+        let policy = [
+            p("dear", 0.7, 3.0),
+            p("top", 0.9, 1.0),
+            p("cheap", 0.7, 1.0),
+        ];
+        let up = all(&["dear", "top", "cheap"]);
+        let (a, b) = compare(&policy, &up, &[]);
+        assert_eq!(a, all(&["dear", "top", "cheap"]));
+        assert_eq!(b, all(&["top", "cheap", "dear"]));
+    }
+
+    #[test]
+    fn a_disabled_provider_is_skipped_under_both_options() {
+        let mut policy = mixed();
+        policy[2].enabled = false;
+        let up = all(&["p20", "p70", "p90", "p50"]);
+        let (a, b) = compare(&policy, &up, &[]);
+        assert_eq!(a, all(&["p20", "p70", "p50"]));
+        assert_eq!(b, all(&["p70", "p50", "p20"]));
+    }
+
+    #[test]
+    fn when_the_first_ranked_provider_fails_each_option_falls_back_along_its_own_chain() {
+        let up = all(&["p20", "p70", "p90", "p50"]);
+        let (a, _) = compare(&mixed(), &up, &all(&["p20"]));
+        let (_, b) = compare(&mixed(), &up, &all(&["p90"]));
+        assert_eq!(a, all(&["p70", "p90", "p50"]));
+        assert_eq!(b, all(&["p70", "p50", "p20"]));
+    }
+
+    #[test]
+    fn when_the_best_scored_provider_is_unavailable_the_chains_still_differ() {
+        let up = all(&["p20", "p70", "p50"]);
+        let (a, b) = compare(&mixed(), &up, &[]);
+        assert_eq!(a, all(&["p20", "p70", "p50"]));
+        assert_eq!(b, all(&["p70", "p50", "p20"]));
+    }
+}
