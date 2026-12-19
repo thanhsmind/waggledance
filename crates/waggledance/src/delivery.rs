@@ -7714,6 +7714,10 @@ mod tests {
         InOuterProject,
         #[cfg(unix)]
         RelativeIntoRoot,
+        #[cfg(unix)]
+        LinkOutWorktree,
+        #[cfg(unix)]
+        LinkOutWorktreeGone,
         Relative,
         Empty,
     }
@@ -7845,6 +7849,16 @@ mod tests {
             SessionDir::InOuterProject => {
                 register_proj_2(r, base.to_path_buf());
                 (base.join("proj-2").join("x"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOutWorktree => {
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (root.join("link-out--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkOutWorktreeGone => {
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (root.join("link-out--wt--f").join("x"), false)
             }
             #[cfg(unix)]
             SessionDir::RelativeIntoRoot => {
@@ -8156,6 +8170,14 @@ mod tests {
     #[tokio::test]
     async fn wg41t_a_relative_session_directory_that_resolves_into_the_root_stores_null() {
         wg41t_both(SessionDir::RelativeIntoRoot, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg41t_repro_a_worktree_named_after_a_symlink_out_of_the_root_stores_null() {
+        for at_dir in [SessionDir::LinkOutWorktree, SessionDir::LinkOutWorktreeGone] {
+            wg41t_both(at_dir, false).await;
+        }
     }
 
     const CORR_P: &str = "corr-P";
