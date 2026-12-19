@@ -847,3 +847,53 @@ fn wg47t_the_criterion_id_reaches_the_ci_check_as_the_check_name() {
         "{checks:?}"
     );
 }
+
+#[test]
+fn wg48t_required_ci_is_met_only_by_a_ci_run_ref_for_every_executor() {
+    let report = std::fs::read(bundle().join("fixtures/store/audit/report.md")).unwrap();
+    let digest: String = Sha256::digest(&report)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let refs = [
+        format!("bee-test-record:.bee/logs/test-results.json#{SHA}"),
+        format!("artifact:audit/report.md@{digest}"),
+        format!("CI:101@{SHA}"),
+        format!(" ci:101@{SHA}"),
+        "https://github.com/o/r/actions/runs/101".to_string(),
+    ];
+    for reference in &refs {
+        for executor in [
+            "bee-test",
+            "ci:github",
+            "rerun:isolated-worktree",
+            "reviewer",
+            "self-reported",
+            "human",
+            "made-up",
+        ] {
+            let mut verdict = ci_verdict();
+            verdict["criteria"][1]["evidence_ref"] = json!(reference);
+            verdict["criteria"][1]["executor"] = json!(executor);
+            let read = read_value(&verdict, &ci_request());
+            assert_eq!(
+                read.verification(),
+                Verification::Unverified,
+                "{executor} {reference}: {:?}",
+                read.derived
+            );
+            assert!(
+                read.wd_codes().contains(&ReasonCode::CiMissing),
+                "{executor} {reference}: {:?}",
+                read.derived
+            );
+        }
+    }
+    let control = read_value(&ci_verdict(), &ci_request());
+    assert_eq!(
+        control.verification(),
+        Verification::Verified,
+        "{:?}",
+        control.derived
+    );
+}

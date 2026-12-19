@@ -1587,6 +1587,261 @@ mod tests {
         assert_eq!(count_rows(&engine), 3);
     }
 
+    const WG48T_EXECUTORS: [&str; 7] = [
+        "bee-test",
+        "ci:github",
+        "rerun:isolated-worktree",
+        "reviewer",
+        "self-reported",
+        "human",
+        "made-up",
+    ];
+
+    fn wg48t_non_ci_refs() -> Vec<String> {
+        use sha2::{Digest, Sha256};
+        let record = std::fs::read(project_root().join(".bee/tests/c1.json")).unwrap();
+        let digest: String = Sha256::digest(&record)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        vec![
+            format!("bee-test-record:.bee/tests/c1.json#{SHA_A}"),
+            format!("artifact:.bee/tests/c1.json@{digest}"),
+            confirmation_ref(),
+            format!("CI:101@{SHA_A}"),
+            format!(" ci:101@{SHA_A}"),
+            "https://github.com/o/r/actions/runs/101".to_string(),
+        ]
+    }
+
+    #[test]
+    fn wg48t_through_ingest_required_ci_is_never_met_by_a_non_ci_ref_for_any_executor() {
+        for reference in wg48t_non_ci_refs() {
+            for executor in WG48T_EXECUTORS {
+                let engine = engine_with_required_ci();
+                let mut verdict =
+                    fixture_mode(ci_verdict("ev-1", "2026-12-18T00:00:02Z", json!(reference)));
+                verdict["criteria"][1]["executor"] = json!(executor);
+                let out = ingest_value(&engine, &verdict);
+                let case = format!("{executor} {reference}");
+                assert_eq!(out["verification"], "unverified", "{case}: {out}");
+                assert_eq!(out["acceptance"], "pending", "{case}: {out}");
+                assert!(
+                    reason_codes(&out).contains(&"ci_missing".to_string()),
+                    "{case}: {out}"
+                );
+                let facts = facts(&engine, "run-1").unwrap();
+                assert_eq!(facts.verification, "unverified", "{case}");
+                assert_eq!(facts.acceptance, "pending", "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn wg48t_no_generated_at_spelling_hides_a_later_honest_verdict() {
+        for spelling in [
+            "zzzz",
+            "9999-12-31",
+            "9999-12-31T23:59:59",
+            "9999-12-31 23:59:59Z",
+            "9999-12-31T23:59:59+07:00",
+            "9999-12-31t23:59:59z",
+            "9999-12-31T23:59:60Z",
+            "9999-12-31T23:59:59.999999999Z",
+            "",
+            " ",
+        ] {
+            let engine = engine_with_request("working");
+            let out = ingest_value(&engine, &verdict_json("ev-odd", spelling));
+            assert_eq!(out["stale"], true, "{spelling:?}: {out}");
+            let out = ingest_value(&engine, &verdict_json("ev-honest", "2026-12-18T00:00:09Z"));
+            assert_eq!(out["stale"], false, "{spelling:?}: {out}");
+            assert!(latest_raw(&engine).contains("ev-honest"), "{spelling:?}");
+            let out = ingest_value(&engine, &verdict_json("ev-odd-2", spelling));
+            assert_eq!(out["stale"], true, "{spelling:?}: {out}");
+            let out = ingest_value(&engine, &verdict_json("ev-later", "2026-12-18T00:00:10Z"));
+            assert_eq!(out["stale"], false, "{spelling:?}: {out}");
+            assert!(latest_raw(&engine).contains("ev-later"), "{spelling:?}");
+        }
+    }
+
+    #[test]
+    fn wg48t_a_valid_offset_spelling_inside_the_skew_is_not_stale_and_orders_by_instant() {
+        use time::format_description::well_known::Rfc3339;
+        for offset in [
+            time::UtcOffset::from_hms(7, 0, 0).unwrap(),
+            time::UtcOffset::from_hms(-5, 0, 0).unwrap(),
+        ] {
+            let engine = engine_with_request("working");
+            let near = (time::OffsetDateTime::now_utc() + time::Duration::seconds(200))
+                .to_offset(offset)
+                .format(&Rfc3339)
+                .unwrap();
+            let out = ingest_value(&engine, &verdict_json("ev-near", &near));
+            assert_eq!(out["stale"], false, "{near}: {out}");
+            assert!(latest_raw(&engine).contains("ev-near"), "{near}");
+            let lower = near.to_lowercase();
+            let out = ingest_value(&engine, &verdict_json("ev-lower", &lower));
+            assert_eq!(out["stale"], false, "{lower}: {out}");
+            assert!(latest_raw(&engine).contains("ev-lower"), "{lower}");
+            let far = (time::OffsetDateTime::now_utc() + time::Duration::seconds(400))
+                .to_offset(offset)
+                .format(&Rfc3339)
+                .unwrap();
+            let out = ingest_value(&engine, &verdict_json("ev-far", &far));
+            assert_eq!(out["stale"], true, "{far}: {out}");
+            assert!(latest_raw(&engine).contains("ev-lower"), "{far}");
+        }
+        let engine = engine_with_request("working");
+        ingest_value(&engine, &verdict_json("ev-utc", "2026-12-18T00:00:09Z"));
+        let out = ingest_value(
+            &engine,
+            &verdict_json("ev-earlier", "2026-12-18T06:59:59+07:00"),
+        );
+        assert_eq!(out["stale"], true, "{out}");
+        let out = ingest_value(
+            &engine,
+            &verdict_json("ev-later", "2026-12-18T07:00:10+07:00"),
+        );
+        assert_eq!(out["stale"], false, "{out}");
+        assert!(latest_raw(&engine).contains("ev-later"));
+    }
+
+    #[test]
+    fn wg48t_the_skew_boundary_holds_below_a_second_and_across_offsets() {
+        let cases = [
+            (
+                "2026-12-18T00:00:00.900Z",
+                "2026-12-18T00:05:00.900Z",
+                false,
+            ),
+            ("2026-12-18T00:00:00.900Z", "2026-12-18T00:05:00.901Z", true),
+            (
+                "2026-12-18T00:00:00.900Z",
+                "2026-12-18T00:05:00.900000001Z",
+                true,
+            ),
+            ("2026-12-18T00:00:00.900Z", "2026-12-18T00:05:01Z", true),
+            (
+                "2026-12-18T00:00:00.900Z",
+                "2026-12-18T00:05:00.800Z",
+                false,
+            ),
+            (
+                "2026-12-18T07:00:00.900+07:00",
+                "2026-12-18T00:05:01Z",
+                true,
+            ),
+            (
+                "2026-12-18T07:00:00.900+07:00",
+                "2026-12-18T00:05:00.800Z",
+                false,
+            ),
+            (
+                "2026-12-18T00:00:00.900Z",
+                "2026-12-18T07:05:01+07:00",
+                true,
+            ),
+            (
+                "2026-12-18T00:00:00.900Z",
+                "2026-12-18T07:05:00.800+07:00",
+                false,
+            ),
+            (
+                "2026-12-17T19:00:00.900-05:00",
+                "2026-12-18T00:05:00.901Z",
+                true,
+            ),
+            (
+                "2026-12-17T19:00:00.900-05:00",
+                "2026-12-18T00:05:00.900Z",
+                false,
+            ),
+            (
+                "2026-12-18T00:00:00Z",
+                "2026-12-18T00:05:00.000000001Z",
+                true,
+            ),
+        ];
+        for (received, generated, stale) in cases {
+            let engine = engine_with_request("working");
+            let run = engine.get_run("run-1").unwrap().unwrap();
+            let mut row = result_row(
+                &run,
+                "req-1".into(),
+                Some("bee-verdict/1".into()),
+                "r",
+                "verified",
+                &json!([]),
+                None,
+            );
+            row.received_at = received.into();
+            let stored = engine
+                .store
+                .insert_verdict_result(&row, "e", generated, false)
+                .unwrap();
+            let expected = if stale {
+                VerdictStored::Stale
+            } else {
+                VerdictStored::New
+            };
+            assert_eq!(stored, expected, "{received} -> {generated}");
+        }
+    }
+
+    #[test]
+    fn wg48t_a_job_match_passes_only_when_that_job_succeeded() {
+        let job = |conclusion: Value| json!({"name": "CI", "conclusion": conclusion});
+        let missing = json!({"name": "CI"});
+        let jobs = [
+            job(json!("skipped")),
+            job(json!("cancelled")),
+            job(json!("failure")),
+            job(json!("neutral")),
+            job(json!("timed_out")),
+            job(json!("")),
+            job(Value::Null),
+            missing,
+        ];
+        for job in jobs {
+            let run = gh_json(
+                SHA_A,
+                "completed",
+                "success",
+                json!("release"),
+                json!([job]),
+            );
+            assert!(ci_run_accepted(&run, "9", SHA_A, "CI").is_err(), "{job}");
+            let with_other = gh_json(
+                SHA_A,
+                "completed",
+                "success",
+                json!("release"),
+                json!([job, {"name": "lint", "conclusion": "success"}]),
+            );
+            assert!(
+                ci_run_accepted(&with_other, "9", SHA_A, "CI").is_err(),
+                "{job}"
+            );
+        }
+        let ok = gh_json(
+            SHA_A,
+            "completed",
+            "success",
+            json!("release"),
+            json!([{"name": "CI", "conclusion": "success"}]),
+        );
+        assert!(ci_run_accepted(&ok, "9", SHA_A, "CI").is_ok());
+        let failed_run = gh_json(
+            SHA_A,
+            "completed",
+            "failure",
+            json!("release"),
+            json!([{"name": "CI", "conclusion": "success"}]),
+        );
+        assert!(ci_run_accepted(&failed_run, "9", SHA_A, "CI").is_err());
+    }
+
     #[test]
     fn a_newer_verdict_replaces_the_latest() {
         let engine = engine_with_request("working");
