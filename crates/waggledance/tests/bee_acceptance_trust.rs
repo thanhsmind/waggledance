@@ -271,7 +271,7 @@ mod library_controls {
     fn resolver(project: &Path) -> ProjectResolver {
         ProjectResolver::new(
             project.to_path_buf(),
-            Box::new(|_, _| Err("no ci in this test".into())),
+            Box::new(|_, _, _| Err("no ci in this test".into())),
         )
     }
 

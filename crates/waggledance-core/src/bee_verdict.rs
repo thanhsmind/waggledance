@@ -453,6 +453,14 @@ fn identity_mismatches(verdict: &Verdict, request: &Request) -> Vec<&'static str
 
 pub trait EvidenceResolver {
     fn evidence(&self, evidence_ref: &str, revision: Option<&str>) -> Result<(), String>;
+    fn evidence_for(
+        &self,
+        _check: &str,
+        evidence_ref: &str,
+        revision: Option<&str>,
+    ) -> Result<(), String> {
+        self.evidence(evidence_ref, revision)
+    }
     fn confirmation(&self, confirmation_ref: &str, scope: &AcceptanceScope) -> Result<(), String>;
 }
 
@@ -468,7 +476,7 @@ impl EvidenceResolver for RefuseAll {
     }
 }
 
-pub type CiCheck = Box<dyn Fn(&str, &str) -> Result<(), String>>;
+pub type CiCheck = Box<dyn Fn(&str, &str, &str) -> Result<(), String>>;
 
 pub struct ProjectResolver {
     pub root: PathBuf,
@@ -568,6 +576,15 @@ impl ProjectResolver {
 
 impl EvidenceResolver for ProjectResolver {
     fn evidence(&self, evidence_ref: &str, revision: Option<&str>) -> Result<(), String> {
+        self.evidence_for("", evidence_ref, revision)
+    }
+
+    fn evidence_for(
+        &self,
+        check: &str,
+        evidence_ref: &str,
+        revision: Option<&str>,
+    ) -> Result<(), String> {
         if let Some(rest) = evidence_ref.strip_prefix("bee-test-record:") {
             let (path, sha) = rest.rsplit_once('#').ok_or("record ref has no #<sha>")?;
             return self.test_record(path, sha, revision);
@@ -586,7 +603,7 @@ impl EvidenceResolver for ProjectResolver {
             if revision != Some(sha) {
                 return Err(format!("ci sha {sha} is not the revision"));
             }
-            return (self.ci)(run_id, sha);
+            return (self.ci)(run_id, sha, check);
         }
         Err(format!("unknown evidence kind in {evidence_ref:?}"))
     }
@@ -638,12 +655,13 @@ fn ci_reasons(
         let id = Some(entry.criterion_id.as_str());
         match entry.outcome {
             Outcome::Pass => {
-                if let Some(reference) = entry
+                match entry
                     .evidence_ref
                     .as_deref()
                     .filter(|r| evidence_is_wellformed(Some(r)))
                 {
-                    unresolved(entry, reference, verdict, resolver, out);
+                    Some(reference) => unresolved(entry, reference, verdict, resolver, out),
+                    None => out.push(Reason::wd(ReasonCode::CiMissing, id)),
                 }
             }
             Outcome::Fail => {
@@ -670,7 +688,11 @@ fn unresolved(
     resolver: &dyn EvidenceResolver,
     out: &mut Vec<Reason>,
 ) {
-    if let Err(why) = resolver.evidence(reference, verdict.revision.sha.as_deref()) {
+    if let Err(why) = resolver.evidence_for(
+        &entry.criterion_id,
+        reference,
+        verdict.revision.sha.as_deref(),
+    ) {
         let subject = format!("{}: {why}", entry.criterion_id);
         out.push(Reason::wd(ReasonCode::DanglingEvidence, Some(&subject)));
     }
@@ -1137,6 +1159,31 @@ mod tests {
     }
 
     #[test]
+    fn a_passing_ci_criterion_without_a_wellformed_ref_is_unverified_with_ci_missing() {
+        for reference in [json!(null), json!(""), json!("ci:")] {
+            let mut verdict = verdict_json();
+            let mut entry = ci_criterion("pass", None);
+            entry["evidence_ref"] = reference.clone();
+            verdict["criteria"].as_array_mut().unwrap().push(entry);
+            verdict["evidence_mode"] = json!("fixture");
+            verdict["reasons"] = json!([{"code": "fixture_evidence"}]);
+            verdict["acceptance"]["state"] = json!("accepted");
+            verdict["acceptance"]["by"] = json!("human");
+            let derived = derive(&verdict, &with_ci_required(request_json()));
+            assert_eq!(
+                derived.verification,
+                Verification::Unverified,
+                "{reference}"
+            );
+            assert!(
+                codes(&derived).contains(&ReasonCode::CiMissing),
+                "{reference}: {:?}",
+                derived.reasons
+            );
+        }
+    }
+
+    #[test]
     fn a_failed_or_timed_out_ci_is_rejected() {
         for reason in [Some("failure"), Some("timed_out"), None] {
             let mut verdict = verdict_json();
@@ -1515,7 +1562,7 @@ mod tests {
         let seen = log.clone();
         let resolver = ProjectResolver::new(
             dir.path().to_path_buf(),
-            Box::new(move |run, sha| {
+            Box::new(move |run, sha, _| {
                 seen.borrow_mut().push((run.into(), sha.into()));
                 ci.clone()
             }),
