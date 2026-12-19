@@ -291,6 +291,7 @@ fn ci_run_accepted(stdout: &[u8], run_id: &str, sha: &str, check: &str) -> Resul
                 job["name"]
                     .as_str()
                     .is_some_and(|n| n.eq_ignore_ascii_case(check))
+                    && job["conclusion"].as_str() == Some("success")
             })
         });
     let accepted = run["headSha"].as_str() == Some(sha)
@@ -1498,6 +1499,65 @@ mod tests {
         let out = ingest_value(&engine, &verdict_json("ev-empty-2", ""));
         assert_eq!(out["stale"], true, "{out}");
         assert!(latest_raw(&engine).contains("ev-honest"));
+    }
+
+    #[test]
+    fn a_generated_at_that_is_not_rfc3339_never_hides_a_later_honest_verdict() {
+        for junk in ["zzzz", "9999-12-31", "9999-12-31T00:00:00"] {
+            let engine = engine_with_request("working");
+            let out = ingest_value(&engine, &verdict_json("ev-junk", junk));
+            assert_eq!(out["stale"], true, "{junk}: {out}");
+            let out = ingest_value(&engine, &verdict_json("ev-honest", "2026-12-18T00:00:09Z"));
+            assert_eq!(out["stale"], false, "{junk}: {out}");
+            assert!(latest_raw(&engine).contains("ev-honest"), "{junk}");
+        }
+    }
+
+    #[test]
+    fn a_required_ci_is_met_only_by_a_ci_run_ref() {
+        for executor in ["ci:github", "bee-test"] {
+            let engine = engine_with_required_ci();
+            let mut verdict = ci_verdict(
+                "ev-1",
+                "2026-12-18T00:00:02Z",
+                json!(format!("bee-test-record:.bee/tests/c1.json#{SHA_A}")),
+            );
+            verdict["evidence_mode"] = json!("fixture");
+            verdict["reasons"] = json!([{"code": "fixture_evidence"}]);
+            verdict["criteria"][1]["executor"] = json!(executor);
+            let out = ingest_value(&engine, &verdict);
+            assert_eq!(out["verification"], "unverified", "{executor}: {out}");
+            assert!(
+                reason_codes(&out).contains(&"ci_missing".to_string()),
+                "{executor}: {out}"
+            );
+            assert_eq!(
+                facts(&engine, "run-1").unwrap().verification,
+                "unverified",
+                "{executor}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_skipped_cancelled_or_failed_job_of_the_check_name_does_not_pass() {
+        for conclusion in ["skipped", "cancelled", "failure"] {
+            let run = json!({"headSha": SHA_A, "status": "completed", "conclusion": "success",
+                "workflowName": "release",
+                "jobs": [{"name": "CI", "conclusion": conclusion}]})
+            .to_string()
+            .into_bytes();
+            assert!(
+                ci_run_accepted(&run, "9", SHA_A, "CI").is_err(),
+                "{conclusion}"
+            );
+        }
+        let passing = json!({"headSha": SHA_A, "status": "completed", "conclusion": "success",
+            "workflowName": "release",
+            "jobs": [{"name": "CI", "conclusion": "skipped"}, {"name": "ci", "conclusion": "success"}]})
+        .to_string()
+        .into_bytes();
+        assert!(ci_run_accepted(&passing, "9", SHA_A, "CI").is_ok());
     }
 
     #[test]

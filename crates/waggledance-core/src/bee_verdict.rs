@@ -619,6 +619,13 @@ impl EvidenceResolver for ProjectResolver {
     }
 }
 
+fn is_ci_run_ref(reference: &str) -> bool {
+    reference.strip_prefix("ci:").is_some_and(|rest| {
+        rest.split_once('@')
+            .is_some_and(|(run, sha)| !run.is_empty() && !sha.is_empty())
+    })
+}
+
 fn evidence_is_wellformed(evidence_ref: Option<&str>) -> bool {
     evidence_ref.is_some_and(|r| {
         ["bee-test-record:", "ci:", "artifact:"]
@@ -654,16 +661,10 @@ fn ci_reasons(
     for entry in ci {
         let id = Some(entry.criterion_id.as_str());
         match entry.outcome {
-            Outcome::Pass => {
-                match entry
-                    .evidence_ref
-                    .as_deref()
-                    .filter(|r| evidence_is_wellformed(Some(r)))
-                {
-                    Some(reference) => unresolved(entry, reference, verdict, resolver, out),
-                    None => out.push(Reason::wd(ReasonCode::CiMissing, id)),
-                }
-            }
+            Outcome::Pass => match entry.evidence_ref.as_deref().filter(|r| is_ci_run_ref(r)) {
+                Some(reference) => unresolved(entry, reference, verdict, resolver, out),
+                None => out.push(Reason::wd(ReasonCode::CiMissing, id)),
+            },
             Outcome::Fail => {
                 let cancelled = entry
                     .reason
