@@ -7742,6 +7742,20 @@ mod tests {
         LinkBackInWorktree,
         #[cfg(unix)]
         LinkBackInWorktreeGone,
+        #[cfg(unix)]
+        SiblingWorktreeLink,
+        #[cfg(unix)]
+        SiblingWorktreeLinkSub,
+        #[cfg(unix)]
+        DanglingLink,
+        #[cfg(unix)]
+        DanglingLinkSub,
+        #[cfg(unix)]
+        LoopLink,
+        #[cfg(unix)]
+        LoopLinkSub,
+        WtRoot,
+        WtRootSub,
         DoubleWorktree,
         DoubleWorktreeGone,
         DoubleWorktreeOfOther,
@@ -7951,6 +7965,40 @@ mod tests {
                 link_at(&base.join("back-out"), &root.join("sub"));
                 (base.join("back-out--wt--f").join("x"), false)
             }
+            #[cfg(unix)]
+            SessionDir::SiblingWorktreeLink => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (base.join("proj-1--wt--f"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::SiblingWorktreeLinkSub => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (base.join("proj-1--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingLink => {
+                link_inside(r, "dangling", &base.join("proj-2").join("gone"));
+                (root.join("dangling"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DanglingLinkSub => {
+                link_inside(r, "dangling", &base.join("proj-2").join("gone"));
+                (root.join("dangling").join("y"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LoopLink => {
+                loop_inside(r);
+                (root.join("loop-a"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LoopLinkSub => {
+                loop_inside(r);
+                (root.join("loop-a").join("z"), false)
+            }
+            SessionDir::WtRoot => (wt_root(r), true),
+            SessionDir::WtRootSub => (wt_root(r).join("sub"), true),
             SessionDir::DoubleWorktree => (base.join("proj-1--wt--a--wt--b"), true),
             SessionDir::DoubleWorktreeGone => (base.join("proj-1--wt--a--wt--b").join("x"), false),
             SessionDir::DoubleWorktreeOfOther => (base.join("proj-2--wt--a--wt--b"), true),
@@ -8012,6 +8060,25 @@ mod tests {
         std::fs::create_dir_all(base.join("proj-1").join("sub")).unwrap();
         link_at(&base.join("hop-in"), &base.join("proj-1").join("sub"));
         link_inside(r, "back-1", &base.join("hop-in"))
+    }
+
+    #[cfg(unix)]
+    fn loop_inside(r: &Rig) {
+        let root = r._dir.path().join("proj-1");
+        let (a, b) = (root.join("loop-a"), root.join("loop-b"));
+        if a.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(&b, &a).unwrap();
+            std::os::unix::fs::symlink(&a, &b).unwrap();
+        }
+    }
+
+    fn wt_root(r: &Rig) -> PathBuf {
+        let root = r._dir.path().join("proj-1--wt--a");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut project = r.engine.get_project("proj-1").unwrap().unwrap();
+        project.root_path = root.clone();
+        r.engine.store.upsert_project(&project).unwrap();
+        root
     }
 
     fn register_proj_2(r: &Rig, root: PathBuf) {
@@ -8369,6 +8436,46 @@ mod tests {
         for at_dir in WG42T_FOREIGN {
             wg41t_both(at_dir, false).await;
         }
+    }
+
+    #[cfg(unix)]
+    const WG43T_FOREIGN_UNIX: [SessionDir; 6] = [
+        SessionDir::SiblingWorktreeLink,
+        SessionDir::SiblingWorktreeLinkSub,
+        SessionDir::DanglingLink,
+        SessionDir::DanglingLinkSub,
+        SessionDir::LoopLink,
+        SessionDir::LoopLinkSub,
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg43t_a_sibling_worktree_symlink_or_an_unfollowable_symlink_stores_null() {
+        for at_dir in WG43T_FOREIGN_UNIX {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn wg43t_a_root_named_with_a_worktree_suffix_keeps_its_cost() {
+        let (logs, _guard) = capture_logs();
+        let sessions = [
+            ("ses_1", None, SessionDir::WtRoot),
+            ("ses_x", None, SessionDir::WtRootSub),
+        ];
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run("ses_x", &[("ses_x", 0, Some(2.0))])],
+        ];
+        let t = oc_case_in(2.0, &sessions, groups, &logs).await;
+        assert_local(&t, &logs, "opencode WtRoot");
+        let (logs, _guard) = capture_logs();
+        let runners = [
+            ("pi", 1.0, SessionDir::WtRoot),
+            ("pi", 2.0, SessionDir::WtRootSub),
+        ];
+        let t = budget_case_in(2.0, &runners, false, &logs).await;
+        assert_local(&t, &logs, "pi WtRoot");
     }
 
     #[cfg(unix)]
