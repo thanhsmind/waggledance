@@ -6445,7 +6445,14 @@ mod tests {
         std::fs::write(dir.join(format!("{session}.jsonl")), text).unwrap();
     }
 
-    async fn end_an_earlier_run(r: &Rig, n: usize, provider: &str, cost: f64) -> String {
+    async fn end_a_run_in(
+        r: &Rig,
+        n: usize,
+        provider: &str,
+        cost: f64,
+        at_dir: SessionDir,
+    ) -> String {
+        let cwd = session_dir(r, at_dir);
         let id = format!("run-earlier-{n}");
         let agent = format!("agent-{n}");
         let session = format!("sess-{n}");
@@ -6463,7 +6470,7 @@ mod tests {
             let at = wall_ms();
             pi_session(
                 &r.delivery.homes,
-                &r.engine.get_project("proj-1").unwrap().unwrap().root_path,
+                &cwd,
                 &session,
                 &[(at - 3_600_000, 40.0), (at, cost), (at + 3_600_000, 80.0)],
             );
@@ -6564,14 +6571,27 @@ mod tests {
         noise: bool,
         logs: &LogSink,
     ) -> BudgetCase {
+        let runners: Vec<_> = runners
+            .iter()
+            .map(|(provider, cost)| (*provider, *cost, SessionDir::Root))
+            .collect();
+        budget_case_in(usd, &runners, noise, logs).await
+    }
+
+    async fn budget_case_in(
+        usd: f64,
+        runners: &[(&str, f64, SessionDir)],
+        noise: bool,
+        logs: &LogSink,
+    ) -> BudgetCase {
         let home = tempfile::tempdir().unwrap();
         let db = db_of(&home);
         let earlier = {
             let r = rig_on(SqliteStore::open(&db).unwrap(), Config::default());
             r.delivery.state.lock().unwrap().recovered = true;
             let mut earlier = Vec::new();
-            for (n, (provider, cost)) in runners.iter().enumerate() {
-                earlier.push(end_an_earlier_run(&r, n + 1, provider, *cost).await);
+            for (n, (provider, cost, at_dir)) in runners.iter().enumerate() {
+                earlier.push(end_a_run_in(&r, n + 1, provider, *cost, *at_dir).await);
             }
             earlier
         };
@@ -6893,19 +6913,34 @@ mod tests {
         groups: Vec<Vec<OcRun>>,
         logs: &LogSink,
     ) -> BudgetCase {
+        let sessions: Vec<_> = sessions
+            .iter()
+            .map(|(id, parent, foreign)| {
+                let at_dir = if *foreign {
+                    SessionDir::Elsewhere
+                } else {
+                    SessionDir::Root
+                };
+                (*id, *parent, at_dir)
+            })
+            .collect();
+        oc_case_in(usd, &sessions, groups, logs).await
+    }
+
+    async fn oc_case_in(
+        usd: f64,
+        sessions: &[(&str, Option<&str>, SessionDir)],
+        groups: Vec<Vec<OcRun>>,
+        logs: &LogSink,
+    ) -> BudgetCase {
         let home = tempfile::tempdir().unwrap();
         let db = db_of(&home);
         let earlier = {
             let r = rig_on(SqliteStore::open(&db).unwrap(), Config::default());
             r.delivery.state.lock().unwrap().recovered = true;
-            let own = r._dir.path().join("proj-1").display().to_string();
             let conn = oc_store(&r.delivery.homes);
-            for (id, parent, foreign) in sessions {
-                let dir = if *foreign {
-                    OC_FOREIGN_DIR
-                } else {
-                    own.as_str()
-                };
+            for (id, parent, at_dir) in sessions {
+                let dir = session_dir(&r, *at_dir).display().to_string();
                 conn.execute(
                     "INSERT INTO session VALUES (?1, 'prj', ?2, ?3, ?4, 0, 0)",
                     rusqlite::params![id, parent, dir, format!("title {id}")],
@@ -7129,6 +7164,174 @@ mod tests {
         assert_all_sent(&t, "oc-child");
         assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
         assert_eq!(t.reconcile("oc-child"), (Some(1.0), 5));
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum SessionDir {
+        Root,
+        Elsewhere,
+        OtherProject,
+        Sibling,
+        Subdir,
+        Worktree,
+        WorktreeSubdir,
+        #[cfg(unix)]
+        Gone,
+        #[cfg(unix)]
+        GoneWorktree,
+        #[cfg(unix)]
+        LinkToRoot,
+        #[cfg(unix)]
+        LinkedRootReal,
+    }
+
+    fn session_dir(r: &Rig, at_dir: SessionDir) -> PathBuf {
+        let base = r._dir.path();
+        let root = base.join("proj-1");
+        let (dir, exists) = match at_dir {
+            SessionDir::Root => (root, true),
+            SessionDir::Elsewhere => (PathBuf::from(OC_FOREIGN_DIR), false),
+            SessionDir::OtherProject => (base.join("proj-2"), true),
+            SessionDir::Sibling => (base.join("proj-1-other"), true),
+            SessionDir::Subdir => (root.join("crates").join("x"), true),
+            SessionDir::Worktree => (base.join("proj-1--wt--feat"), true),
+            SessionDir::WorktreeSubdir => (base.join("proj-1--wt--feat").join("crates"), true),
+            #[cfg(unix)]
+            SessionDir::Gone => (root.join("removed"), false),
+            #[cfg(unix)]
+            SessionDir::GoneWorktree => (base.join("proj-1--wt--gone"), false),
+            #[cfg(unix)]
+            SessionDir::LinkToRoot => {
+                let alias = base.join("alias");
+                if !alias.exists() {
+                    std::os::unix::fs::symlink(&root, &alias).unwrap();
+                }
+                (alias, false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkedRootReal => (link_the_root(r), true),
+        };
+        if exists {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        dir
+    }
+
+    #[cfg(unix)]
+    fn link_the_root(r: &Rig) -> PathBuf {
+        let root = r._dir.path().join("proj-1");
+        let link = r._dir.path().join("proj-1-link");
+        if !link.exists() {
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            let mut project = r.engine.get_project("proj-1").unwrap().unwrap();
+            project.root_path = link;
+            r.engine.store.upsert_project(&project).unwrap();
+        }
+        root
+    }
+
+    async fn wg38t2_opencode(at_dir: SessionDir, logs: &LogSink) -> BudgetCase {
+        let sessions = [("ses_1", None, SessionDir::Root), ("ses_x", None, at_dir)];
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run("ses_x", &[("ses_x", 0, Some(2.0))])],
+        ];
+        oc_case_in(2.0, &sessions, groups, logs).await
+    }
+
+    async fn wg38t2_pi(at_dir: SessionDir, logs: &LogSink) -> BudgetCase {
+        let runners = [("pi", 1.0, SessionDir::Root), ("pi", 2.0, at_dir)];
+        budget_case_in(2.0, &runners, false, logs).await
+    }
+
+    fn assert_foreign(t: &BudgetCase, logs: &LogSink, case: &str) {
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0), "{case}");
+        assert_eq!(t.stored(&t.earlier[1]), None, "{case}");
+        assert_eq!(t.before, Spend::AtLeast(1.0), "{case}");
+        assert_all_sent(t, case);
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1, "{case}");
+    }
+
+    fn assert_local(t: &BudgetCase, logs: &LogSink, case: &str) {
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0), "{case}");
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0), "{case}");
+        assert_eq!(t.before, Spend::Known(3.0), "{case}");
+        assert_upkeep_held(
+            t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            case,
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0, "{case}");
+    }
+
+    const WG38T2_FOREIGN: [SessionDir; 3] = [
+        SessionDir::OtherProject,
+        SessionDir::Sibling,
+        SessionDir::Elsewhere,
+    ];
+
+    const WG38T2_LOCAL: [SessionDir; 3] = [
+        SessionDir::Subdir,
+        SessionDir::Worktree,
+        SessionDir::WorktreeSubdir,
+    ];
+
+    #[tokio::test]
+    async fn wg38t2_an_opencode_session_in_another_project_or_a_prefix_sibling_stores_null_and_warns(
+    ) {
+        for at_dir in WG38T2_FOREIGN {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn wg38t2_a_pi_session_in_another_project_or_a_prefix_sibling_stores_null_and_warns() {
+        for at_dir in WG38T2_FOREIGN {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn wg38t2_an_opencode_session_in_a_subdirectory_or_worktree_keeps_its_cost() {
+        for at_dir in WG38T2_LOCAL {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("opencode {at_dir:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn wg38t2_a_pi_session_in_a_subdirectory_or_worktree_keeps_its_cost() {
+        for at_dir in WG38T2_LOCAL {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[cfg(unix)]
+    const WG38T2_LINKED_OR_GONE: [SessionDir; 4] = [
+        SessionDir::Gone,
+        SessionDir::GoneWorktree,
+        SessionDir::LinkToRoot,
+        SessionDir::LinkedRootReal,
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg38t2_a_removed_or_symlinked_session_directory_of_the_project_keeps_its_cost() {
+        for at_dir in WG38T2_LINKED_OR_GONE {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_local(&t, &logs, &format!("pi {at_dir:?}"));
+        }
     }
 
     const CORR_P: &str = "corr-P";
