@@ -7676,6 +7676,12 @@ mod tests {
         LinkToRoot,
         #[cfg(unix)]
         LinkedRootReal,
+        #[cfg(unix)]
+        LinkedRootWorktree,
+        #[cfg(unix)]
+        LinkedRootGone,
+        #[cfg(unix)]
+        DotDotGone,
     }
 
     fn session_dir(r: &Rig, at_dir: SessionDir) -> PathBuf {
@@ -7703,6 +7709,18 @@ mod tests {
             }
             #[cfg(unix)]
             SessionDir::LinkedRootReal => (link_the_root(r), true),
+            #[cfg(unix)]
+            SessionDir::LinkedRootWorktree => {
+                link_the_root(r);
+                (base.join("proj-1-link--wt--feat"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkedRootGone => {
+                link_the_root(r);
+                (base.join("proj-1-link").join("removed"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DotDotGone => (root.join("..").join("proj-2").join("removed"), false),
         };
         if exists {
             std::fs::create_dir_all(&dir).unwrap();
@@ -7825,6 +7843,30 @@ mod tests {
             let t = wg38t2_pi(at_dir, &logs).await;
             assert_local(&t, &logs, &format!("pi {at_dir:?}"));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg38t2_repro_a_worktree_of_a_symlinked_root_keeps_its_cost() {
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_pi(SessionDir::LinkedRootWorktree, &logs).await;
+        assert_local(&t, &logs, "pi LinkedRootWorktree");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg38t2_repro_a_removed_directory_under_a_symlinked_root_keeps_its_cost() {
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_pi(SessionDir::LinkedRootGone, &logs).await;
+        assert_local(&t, &logs, "pi LinkedRootGone");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg38t2_repro_a_removed_dot_dot_path_into_another_project_stores_null() {
+        let (logs, _guard) = capture_logs();
+        let t = wg38t2_opencode(SessionDir::DotDotGone, &logs).await;
+        assert_foreign(&t, &logs, "opencode DotDotGone");
     }
 
     const CORR_P: &str = "corr-P";

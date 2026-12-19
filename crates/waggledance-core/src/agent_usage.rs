@@ -637,10 +637,10 @@ pub fn paseo_window_cost(
     };
     let runs = AgentLogCache::new().runs(&narrow, from_ms);
     let own: Vec<_> = runs.iter().filter(|r| r.key == key).collect();
-    let local = own.iter().all(|r| {
-        !r.cwd.is_empty()
-            && fold_worktree(&canonical(Path::new(&r.cwd))).starts_with(canonical(root))
-    });
+    let canonical_root = canonical(root);
+    let local = own
+        .iter()
+        .all(|r| session_dir_is_local(&r.cwd, root, &canonical_root));
     let events: Vec<&UsageEvent> = own
         .iter()
         .flat_map(|r| &r.events)
@@ -679,6 +679,44 @@ pub fn apply_paseo(runs: &mut [Arc<AgentRun>], agents: &[PaseoAgent]) {
 
 fn canonical(p: &Path) -> PathBuf {
     fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn resolve(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut base = p;
+    let mut resolved = loop {
+        if let Ok(real) = fs::canonicalize(base) {
+            break real;
+        }
+        match (base.components().next_back(), base.parent()) {
+            (Some(last), Some(parent)) => {
+                rest.push(last);
+                base = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    };
+    for c in rest.into_iter().rev() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            c => resolved.push(c.as_os_str()),
+        }
+    }
+    resolved
+}
+
+fn session_dir_is_local(cwd: &str, root: &Path, canonical_root: &Path) -> bool {
+    if cwd.is_empty() {
+        return false;
+    }
+    let cwd = Path::new(cwd);
+    if fold_worktree(&resolve(cwd)).starts_with(canonical_root) {
+        return true;
+    }
+    !cwd.components().any(|c| c == Component::ParentDir) && fold_worktree(cwd).starts_with(root)
 }
 
 fn fold_worktree(p: &Path) -> PathBuf {
@@ -1123,6 +1161,68 @@ mod tests {
         assert_eq!(window_total_in("/work/project2", "/work/proj"), None);
         assert_eq!(window_total_in("/work", "/work/proj"), None);
         assert_eq!(window_total_in("", "/work/proj"), None);
+    }
+
+    fn window_total_under(dir: &Path, cwd: &Path, root: &Path) -> Option<f64> {
+        let text = pi_priced("").replace("/work/proj", &cwd.to_string_lossy());
+        let homes = homes_with_pi(dir, "pi", &text);
+        let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
+        paseo_window_cost(&homes, "ag-1", root, from, to)
+            .unwrap()
+            .unwrap()
+            .total
+    }
+
+    #[test]
+    fn window_cost_is_unknown_for_a_removed_dot_dot_path_into_another_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj-1");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(base.join("proj-2")).unwrap();
+        let gone = root.join("..").join("proj-2").join("removed");
+        assert_eq!(window_total_under(dir.path(), &gone, &root), None);
+        let deeper = root.join("gone").join("..").join("..").join("proj-2");
+        assert_eq!(window_total_under(dir.path(), &deeper, &root), None);
+        let inside = root.join("gone").join("..").join("kept");
+        assert_eq!(window_total_under(dir.path(), &inside, &root), Some(0.75));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn window_cost_keeps_a_symlink_registered_root_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir_all(base.join("proj-1")).unwrap();
+        let link = base.join("proj-1-link");
+        std::os::unix::fs::symlink(base.join("proj-1"), &link).unwrap();
+        let worktree = base.join("proj-1-link--wt--feat");
+        fs::create_dir_all(&worktree).unwrap();
+        assert_eq!(window_total_under(dir.path(), &worktree, &link), Some(0.75));
+        let gone = link.join("removed");
+        assert_eq!(window_total_under(dir.path(), &gone, &link), Some(0.75));
+        let gone_worktree = base.join("proj-1-link--wt--gone").join("x");
+        assert_eq!(
+            window_total_under(dir.path(), &gone_worktree, &link),
+            Some(0.75)
+        );
+        let elsewhere = base.join("proj-2").join("removed");
+        assert_eq!(window_total_under(dir.path(), &elsewhere, &link), None);
+    }
+
+    #[test]
+    fn window_cost_judges_a_removed_directory_below_the_root_by_its_existing_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj-1");
+        fs::create_dir_all(&root).unwrap();
+        let gone = root.join("a").join("b");
+        assert_eq!(window_total_under(dir.path(), &gone, &root), Some(0.75));
+        let gone_worktree = base.join("proj-1--wt--feat").join("a");
+        assert_eq!(
+            window_total_under(dir.path(), &gone_worktree, &root),
+            Some(0.75)
+        );
     }
 
     fn ms(s: &str) -> i64 {
