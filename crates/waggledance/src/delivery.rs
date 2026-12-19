@@ -1616,7 +1616,16 @@ impl Delivery {
         let (Some(agent), Some(from), Some(to)) = (leader, from, rfc3339_ms(ended_at)) else {
             return;
         };
-        let window = match agent_usage::paseo_window_cost(&self.homes, agent, from, to) {
+        let Some(project) = self.engine.get_project(&run.project_id).ok().flatten() else {
+            return;
+        };
+        let window = match agent_usage::paseo_window_cost(
+            &self.homes,
+            agent,
+            &project.root_path,
+            from,
+            to,
+        ) {
             Ok(Some(window)) => window,
             Ok(None) => return,
             Err(e) => {
@@ -6193,7 +6202,8 @@ mod tests {
             "{}\n",
             serde_json::json!({
                 "type": "session", "version": 3, "id": session,
-                "timestamp": rfc3339_ms(0), "cwd": "/work/proj"
+                "timestamp": rfc3339_ms(0),
+                "cwd": r.engine.get_project("proj-1").unwrap().unwrap().root_path
             })
         );
         for (at, cost) in events {
@@ -6417,12 +6427,13 @@ mod tests {
         .unwrap();
     }
 
-    fn pi_session(homes: &AgentHomes, session: &str, events: &[(i64, f64)]) {
+    fn pi_session(homes: &AgentHomes, cwd: &std::path::Path, session: &str, events: &[(i64, f64)]) {
         let dir = homes.pi.join("agent").join("sessions").join("wg32t");
         std::fs::create_dir_all(&dir).unwrap();
         let mut text = format!(
-            r#"{{"type":"session","version":3,"id":"{session}","timestamp":"{}","cwd":"/work/wg32t"}}"#,
-            stamp(events[0].0 - 60_000)
+            r#"{{"type":"session","version":3,"id":"{session}","timestamp":"{}","cwd":{}}}"#,
+            stamp(events[0].0 - 60_000),
+            serde_json::json!(cwd)
         );
         for (at, cost) in events {
             text.push_str(&format!(
@@ -6452,6 +6463,7 @@ mod tests {
             let at = wall_ms();
             pi_session(
                 &r.delivery.homes,
+                &r.engine.get_project("proj-1").unwrap().unwrap().root_path,
                 &session,
                 &[(at - 3_600_000, 40.0), (at, cost), (at + 3_600_000, 80.0)],
             );
@@ -7085,6 +7097,22 @@ mod tests {
         assert_all_sent(&t, "oc-no-cost");
         assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
         assert_eq!(t.reconcile("oc-no-cost"), (Some(2.0), 7));
+    }
+
+    #[tokio::test]
+    async fn wg38t_probe_foreign_session() {
+        let (logs, _guard) = capture_logs();
+        let sessions = [("ses_1", None, false), ("ses_far", None, true)];
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run("ses_far", &[("ses_far", 0, Some(2.0))])],
+        ];
+        let t = oc_case(2.0, &sessions, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), None);
+        assert_eq!(t.before, Spend::AtLeast(1.0));
+        assert_all_sent(&t, "oc-foreign");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
     }
 
     #[tokio::test]

@@ -614,6 +614,7 @@ fn paseo_agent(homes: &AgentHomes, agent_id: &str) -> Result<PaseoAgent, String>
 pub fn paseo_window_cost(
     homes: &AgentHomes,
     agent_id: &str,
+    root: &Path,
     from_ms: i64,
     to_ms: i64,
 ) -> Result<Option<WindowCost>, String> {
@@ -635,13 +636,17 @@ pub fn paseo_window_cost(
         },
     };
     let runs = AgentLogCache::new().runs(&narrow, from_ms);
-    let events: Vec<&UsageEvent> = runs
+    let own: Vec<_> = runs.iter().filter(|r| r.key == key).collect();
+    let local = own.iter().all(|r| {
+        !r.cwd.is_empty()
+            && fold_worktree(&canonical(Path::new(&r.cwd))).starts_with(canonical(root))
+    });
+    let events: Vec<&UsageEvent> = own
         .iter()
-        .filter(|r| r.key == key)
         .flat_map(|r| &r.events)
         .filter(|e| (from_ms..=to_ms).contains(&e.ts_ms))
         .collect();
-    let total = (!events.is_empty() && events.iter().all(|e| e.cost.is_some()))
+    let total = (local && !events.is_empty() && events.iter().all(|e| e.cost.is_some()))
         .then(|| events.iter().filter_map(|e| e.cost).map(|c| c.total).sum());
     Ok(Some(WindowCost { key, total }))
 }
@@ -1044,7 +1049,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let homes = homes_with_pi(dir.path(), "pi", &pi_priced(""));
         let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
-        let got = paseo_window_cost(&homes, "ag-1", from, to)
+        let got = paseo_window_cost(&homes, "ag-1", Path::new("/work/proj"), from, to)
             .unwrap()
             .unwrap();
         assert_eq!(got.key, "pi:p1");
@@ -1052,6 +1057,7 @@ mod tests {
         let empty = paseo_window_cost(
             &homes,
             "ag-1",
+            Path::new("/work/proj"),
             ms("2026-10-23T04:00:00Z"),
             ms("2026-10-23T05:00:00Z"),
         );
@@ -1060,7 +1066,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let homes = homes_with_pi(dir.path(), "pi", &pi_priced(unpriced));
         assert_eq!(
-            paseo_window_cost(&homes, "ag-1", from, to)
+            paseo_window_cost(&homes, "ag-1", Path::new("/work/proj"), from, to)
                 .unwrap()
                 .unwrap()
                 .total,
@@ -1073,10 +1079,50 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let homes = homes_with_pi(dir.path(), "claude", &pi_priced(""));
         let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
-        assert_eq!(paseo_window_cost(&homes, "ag-1", from, to), Ok(None));
-        assert!(paseo_window_cost(&homes, "ag-9", from, to).is_err());
-        assert!(paseo_window_cost(&homes, "../ag-1", from, to).is_err());
-        assert!(paseo_window_cost(&homes, "pending", from, to).is_err());
+        assert_eq!(
+            paseo_window_cost(&homes, "ag-1", Path::new("/work/proj"), from, to),
+            Ok(None)
+        );
+        assert!(paseo_window_cost(&homes, "ag-9", Path::new("/work/proj"), from, to).is_err());
+        assert!(paseo_window_cost(&homes, "../ag-1", Path::new("/work/proj"), from, to).is_err());
+        assert!(paseo_window_cost(&homes, "pending", Path::new("/work/proj"), from, to).is_err());
+    }
+
+    fn window_total_in(cwd: &str, root: &str) -> Option<f64> {
+        let dir = tempfile::tempdir().unwrap();
+        let text = pi_priced("").replace("/work/proj", cwd);
+        let homes = homes_with_pi(dir.path(), "pi", &text);
+        let (from, to) = (ms("2026-10-23T02:59:00Z"), ms("2026-10-23T03:01:30Z"));
+        let got = paseo_window_cost(&homes, "ag-1", Path::new(root), from, to)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.key, "pi:p1");
+        got.total
+    }
+
+    #[test]
+    fn window_cost_is_known_for_the_root_a_subdirectory_and_a_worktree() {
+        assert_eq!(window_total_in("/work/proj", "/work/proj"), Some(0.75));
+        assert_eq!(
+            window_total_in("/work/proj/crates/x", "/work/proj"),
+            Some(0.75)
+        );
+        assert_eq!(
+            window_total_in("/work/proj--wt--feat", "/work/proj"),
+            Some(0.75)
+        );
+        assert_eq!(
+            window_total_in("/work/proj--wt--feat/crates/x", "/work/proj"),
+            Some(0.75)
+        );
+    }
+
+    #[test]
+    fn window_cost_is_unknown_for_a_foreign_or_empty_session_directory() {
+        assert_eq!(window_total_in("/elsewhere/other", "/work/proj"), None);
+        assert_eq!(window_total_in("/work/project2", "/work/proj"), None);
+        assert_eq!(window_total_in("/work", "/work/proj"), None);
+        assert_eq!(window_total_in("", "/work/proj"), None);
     }
 
     fn ms(s: &str) -> i64 {
