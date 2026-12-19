@@ -7703,6 +7703,28 @@ mod tests {
         #[cfg(unix)]
         DotDotLinkOutWorktree,
         #[cfg(unix)]
+        DdSiblingLinkGoneBelow,
+        #[cfg(unix)]
+        DdLinkOut,
+        #[cfg(unix)]
+        DdLinkOutSub,
+        #[cfg(unix)]
+        DdChain,
+        #[cfg(unix)]
+        DdChainWorktree,
+        #[cfg(unix)]
+        DdDangling,
+        #[cfg(unix)]
+        DdDanglingWorktree,
+        #[cfg(unix)]
+        DdTwoUpLinkOutWorktree,
+        #[cfg(unix)]
+        DdSub,
+        #[cfg(unix)]
+        DdRealWorktreeSub,
+        #[cfg(unix)]
+        DdLinkBack,
+        #[cfg(unix)]
         LinkOut,
         #[cfg(unix)]
         LinkOutGone,
@@ -7915,6 +7937,93 @@ mod tests {
                 std::fs::create_dir_all(base.join("proj-2")).unwrap();
                 link_at(&root.join("link-out--wt--g"), &base.join("proj-2"));
                 (root.join("gone").join("..").join("link-out--wt--g"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdSiblingLinkGoneBelow => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_at(&base.join("proj-1--wt--f"), &base.join("proj-2"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("..")
+                        .join("proj-1--wt--f")
+                        .join("gone-below"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkOut => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (root.join("gone").join("..").join("link-out"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkOutSub => {
+                std::fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (
+                    root.join("gone").join("..").join("link-out").join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdChain => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                chain_out(r);
+                (root.join("gone").join("..").join("chain-1"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdChainWorktree => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_inside(r, "chain-2", &base.join("proj-2"));
+                link_inside(r, "chain-1--wt--c", &root.join("chain-2"));
+                (root.join("gone").join("..").join("chain-1--wt--c"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdDangling => {
+                link_inside(r, "dangling", &base.join("proj-2").join("gone"));
+                (root.join("gone").join("..").join("dangling"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdDanglingWorktree => {
+                link_inside(r, "dangling--wt--d", &base.join("proj-2").join("gone"));
+                (root.join("gone").join("..").join("dangling--wt--d"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdTwoUpLinkOutWorktree => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_at(&root.join("link-out--wt--g"), &base.join("proj-2"));
+                (
+                    root.join("a")
+                        .join("b")
+                        .join("..")
+                        .join("..")
+                        .join("link-out--wt--g"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdSub => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                (root.join("gone").join("..").join("sub"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdRealWorktreeSub => {
+                std::fs::create_dir_all(base.join("proj-1--wt--real")).unwrap();
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("..")
+                        .join("proj-1--wt--real")
+                        .join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkBack => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_inside(r, "link-back", &root.join("sub"));
+                (root.join("gone").join("..").join("link-back"), false)
             }
             #[cfg(unix)]
             SessionDir::LinkOut => (
@@ -8570,6 +8679,31 @@ mod tests {
         ] {
             wg41t_both(at_dir, false).await;
         }
+    }
+
+    #[cfg(unix)]
+    const WG44T_DOT_DOT: [(SessionDir, bool); 14] = [
+        (SessionDir::DotDotSiblingLink, false),
+        (SessionDir::DotDotSiblingLinkSub, false),
+        (SessionDir::DdSiblingLinkGoneBelow, false),
+        (SessionDir::DotDotLinkOutWorktree, false),
+        (SessionDir::DdLinkOut, false),
+        (SessionDir::DdLinkOutSub, false),
+        (SessionDir::DdChain, false),
+        (SessionDir::DdChainWorktree, false),
+        (SessionDir::DdDangling, false),
+        (SessionDir::DdDanglingWorktree, false),
+        (SessionDir::DdTwoUpLinkOutWorktree, false),
+        (SessionDir::DdSub, true),
+        (SessionDir::DdRealWorktreeSub, true),
+        (SessionDir::DdLinkBack, true),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg44t_a_dot_dot_after_a_missing_component_reads_by_where_it_physically_lands() {
+        let wrong = wg43tp_misreads(SessionDir::Root, &WG44T_DOT_DOT).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[cfg(unix)]
