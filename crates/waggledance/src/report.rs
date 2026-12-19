@@ -24,6 +24,7 @@ struct Tally {
     redo: u64,
     waits: Vec<i64>,
     cost: Option<f64>,
+    cost_unknown_runs: u64,
     providers: BTreeMap<String, u64>,
     fallbacks: u64,
 }
@@ -57,8 +58,10 @@ impl Tally {
         if run.fallback_reason.is_some() {
             self.fallbacks += 1;
         }
-        if let Some(cost) = run.cost {
-            self.cost = Some(self.cost.unwrap_or(0.0) + cost);
+        match run.cost {
+            Some(cost) => self.cost = Some(self.cost.unwrap_or(0.0) + cost),
+            None if run.sent && !OPEN.contains(&run.status.as_str()) => self.cost_unknown_runs += 1,
+            None => {}
         }
     }
 
@@ -98,6 +101,7 @@ impl Tally {
             "redo": self.redo,
             "human_wait": human_wait,
             "cost": cost,
+            "cost_unknown_runs": self.cost_unknown_runs,
             "cost_per_verified": cost_per_verified,
             "providers": self.providers,
             "fallbacks": self.fallbacks
@@ -171,7 +175,8 @@ pub fn aggregate(rows: &[ReportRun], now: OffsetDateTime, days: i64) -> Value {
             "stale": "open run (queued, working, blocked) whose latest of last_signal_at and updated_at is older than 24h",
             "redo": "run with follow_up_of set, or attempts greater than 1",
             "human_wait": "time between an applied transition into blocked and the next applied transition out, an open block counts to now; median is over runs that were ever blocked, rounded down",
-            "cost": "sum of per-run cost that joins by run id; unknown when no run has one",
+            "cost": "sum of the per-run cost stored from the run's own pi or opencode transcript; unknown when no run has one",
+            "cost_unknown_runs": "ended runs sent to a runner whose cost is unknown, so a partial sum is never read as complete",
             "providers": "runs per provider that started the leader; a run that never started one counts as unrouted",
             "fallbacks": "runs whose leader started on a later provider of the [routing] policy, or exhausted it; the baseline is zero"
         },
@@ -386,6 +391,33 @@ mod tests {
         assert_eq!(report["total"]["cost"], "unknown");
         assert_eq!(project(&report, "alpha")["cost"], "unknown");
         assert_eq!(project(&report, "alpha")["cost_per_verified"], "unknown");
+    }
+
+    #[test]
+    fn a_partial_cost_sum_names_how_many_ended_runs_are_unknown() {
+        let engine = fixture();
+        let ended = engine
+            .store
+            .report_rows("2026-12-01T00:00:00Z")
+            .unwrap()
+            .iter()
+            .filter(|r| r.sent && !OPEN.contains(&r.status.as_str()))
+            .count() as u64;
+        assert!(ended > 2);
+        assert_eq!(report(&engine)["total"]["cost_unknown_runs"], ended);
+        engine
+            .store
+            .record_run_cost("a1", "pi:s1", 1, 2, Some(1.0))
+            .unwrap();
+        engine
+            .store
+            .record_run_cost("a2", "pi:s2", 1, 2, Some(0.5))
+            .unwrap();
+        let report = report(&engine);
+        assert_eq!(report["total"]["cost"], 1.5);
+        assert_eq!(report["total"]["cost_unknown_runs"], ended - 2);
+        assert_eq!(project(&report, "alpha")["cost"], 1.5);
+        assert_eq!(project(&report, "beta")["cost"], "unknown");
     }
 
     #[test]
@@ -607,6 +639,7 @@ mod tests {
         let tally = [
             "cost",
             "cost_per_verified",
+            "cost_unknown_runs",
             "fallbacks",
             "human_wait",
             "lost",
@@ -630,6 +663,7 @@ mod tests {
             keys(&report["rules"]),
             [
                 "cost",
+                "cost_unknown_runs",
                 "fallbacks",
                 "human_wait",
                 "providers",

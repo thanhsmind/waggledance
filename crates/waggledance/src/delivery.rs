@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use waggledance_core::agent_usage::{self, AgentHomes};
 use waggledance_core::config::{ActiveLoad, Cap, LimitsConfig, RoutingConfig, Spend};
 use waggledance_core::domain::{
     dependency_gate, reply_event_id, DependencyGate, ReplyEvent, ReplyKind, Run,
@@ -45,6 +46,7 @@ pub struct Delivery {
     mode_settle: Duration,
     mode_poll: Duration,
     bounds: Bounds,
+    homes: AgentHomes,
 }
 
 #[derive(Default)]
@@ -58,6 +60,7 @@ struct State {
     quiet_until: HashMap<String, Instant>,
     held: HashMap<String, Cap>,
     budget_warned: bool,
+    sent_ms: HashMap<String, i64>,
 }
 
 struct Notice {
@@ -198,6 +201,12 @@ pub(crate) fn day_start_rfc3339() -> String {
         .unwrap_or_default()
 }
 
+fn rfc3339_ms(at: &str) -> Option<i64> {
+    let at =
+        time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()?;
+    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
+}
+
 fn minutes_between(from: &str, to: &str) -> i64 {
     let parse = |t: &str| {
         time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).ok()
@@ -248,7 +257,14 @@ impl Delivery {
             mode_settle: Duration::from_secs(10),
             mode_poll: Duration::from_secs(1),
             bounds: Bounds::host(),
+            homes: AgentHomes::default(),
         }
+    }
+
+    #[cfg(test)]
+    fn with_homes(mut self, homes: AgentHomes) -> Self {
+        self.homes = homes;
+        self
     }
 
     pub async fn run(self) {
@@ -672,7 +688,9 @@ impl Delivery {
         let spend = if limits.daily_budget_usd.is_some() {
             let since = day_start_rfc3339();
             let spend = self.engine.spend_since(&since).unwrap_or(Spend::Unknown);
-            if spend == Spend::Unknown
+            if limits
+                .daily_budget_usd
+                .is_some_and(|budget| !spend.enforced(budget))
                 && !std::mem::replace(&mut self.state.lock().unwrap().budget_warned, true)
             {
                 tracing::warn!("daily_budget_usd is set but run cost is unknown: not enforced");
@@ -1582,11 +1600,35 @@ impl Delivery {
             "delivery",
             reason,
         ) {
-            Ok(StatusWrite::Applied) => {}
+            Ok(StatusWrite::Applied) => self.record_cost(run, status, leader, &now),
             Ok(refused) => {
                 tracing::warn!("delivery could not end run {}: {refused:?}", run.id);
             }
             Err(e) => tracing::warn!("delivery could not end run {}: {e}", run.id),
+        }
+    }
+
+    fn record_cost(&self, run: &Run, status: &str, leader: Option<&str>, ended_at: &str) {
+        if FAMILY_OPEN.contains(&status) {
+            return;
+        }
+        let from = self.state.lock().unwrap().sent_ms.remove(&run.id);
+        let (Some(agent), Some(from), Some(to)) = (leader, from, rfc3339_ms(ended_at)) else {
+            return;
+        };
+        let window = match agent_usage::paseo_window_cost(&self.homes, agent, from, to) {
+            Ok(Some(window)) => window,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!("delivery could not read run {}'s runner cost: {e}", run.id);
+                return;
+            }
+        };
+        if let Err(e) = self
+            .engine
+            .record_run_cost(&run.id, &window.key, from, to, window.total)
+        {
+            tracing::warn!("delivery could not record run {}'s cost: {e}", run.id);
         }
     }
 
@@ -1676,6 +1718,13 @@ impl Delivery {
     }
 
     fn sent(&self, run: &Run, agent: &str, wd: bool, at: &str) {
+        if let Some(ms) = rfc3339_ms(at) {
+            self.state
+                .lock()
+                .unwrap()
+                .sent_ms
+                .insert(run.id.clone(), ms);
+        }
         self.set_pane(&run.id, Some(agent));
         self.touch_signal(&run.id);
         let Some(corr) = wd.then(|| paseo::wd_corr(&run.task)).flatten() else {
@@ -1706,6 +1755,17 @@ mod tests {
         engine: Arc<Engine>,
         delivery: Delivery,
         _dir: tempfile::TempDir,
+    }
+
+    fn homes_in(root: &std::path::Path) -> AgentHomes {
+        let home = root.join("agent-homes");
+        AgentHomes {
+            claude: home.join("claude"),
+            pi: home.join("pi"),
+            codex: home.join("codex"),
+            paseo: home.join("paseo"),
+            opencode: home.join("opencode"),
+        }
     }
 
     fn rig() -> Rig {
@@ -1741,7 +1801,8 @@ mod tests {
             engine.clone(),
             dir.path().join("data"),
             Arc::default(),
-        );
+        )
+        .with_homes(homes_in(dir.path()));
         delivery.backoff = [Duration::ZERO; 4];
         delivery.permission_poll = Duration::from_millis(1);
         delivery.mode_settle = Duration::from_millis(10);
@@ -2792,6 +2853,319 @@ mod tests {
         let (provider, reason) = r.engine.run_route("run-1").unwrap();
         assert_eq!(provider.as_deref(), Some("claude"));
         assert_eq!(reason, None);
+    }
+
+    struct Offered {
+        inner: Arc<FakePaseo>,
+        list: Vec<String>,
+        spawn_down: std::collections::HashSet<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl Paseo for Offered {
+        async fn run_leaders(&self, project_id: &str, run_id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.run_leaders(project_id, run_id).await
+        }
+        async fn all_leaders(&self) -> paseo::Result<Vec<String>> {
+            self.inner.all_leaders().await
+        }
+        async fn inspect(&self, id: &str) -> paseo::Result<paseo::AgentState> {
+            self.inner.inspect(id).await
+        }
+        async fn children(&self, id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.children(id).await
+        }
+        async fn workspaces(&self) -> paseo::Result<Vec<paseo::Workspace>> {
+            self.inner.workspaces().await
+        }
+        async fn providers(&self) -> paseo::Result<Vec<String>> {
+            self.inner.providers().await?;
+            Ok(self.list.clone())
+        }
+        fn stored_workspaces(&self) -> Vec<paseo::StoredWorkspace> {
+            self.inner.stored_workspaces()
+        }
+        async fn create_workspace(&self, path: &std::path::Path) -> paseo::Result<String> {
+            self.inner.create_workspace(path).await
+        }
+        async fn run_and_wait(
+            &self,
+            spec: &paseo::RunSpec,
+            timeout: Duration,
+        ) -> paseo::Result<(String, TurnEnd)> {
+            if self.spawn_down.contains(&spec.provider) {
+                self.inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .calls
+                    .push(Call::Run(spec.clone()));
+                return Err(PaseoError::Spawn {
+                    binary: "fake".into(),
+                    message: format!("{} binary missing", spec.provider),
+                });
+            }
+            self.inner.run_and_wait(spec, timeout).await
+        }
+        async fn send_and_wait(
+            &self,
+            id: &str,
+            text: &str,
+            timeout: Duration,
+        ) -> paseo::Result<TurnEnd> {
+            self.inner.send_and_wait(id, text, timeout).await
+        }
+        async fn send(&self, id: &str, text: &str) -> paseo::Result<()> {
+            self.inner.send(id, text).await
+        }
+        async fn wait(&self, id: &str, timeout: Duration) -> paseo::Result<TurnEnd> {
+            self.inner.wait(id, timeout).await
+        }
+        async fn logs_since(&self, id: &str, since: &str) -> paseo::Result<String> {
+            self.inner.logs_since(id, since).await
+        }
+        async fn archive(&self, id: &str) -> paseo::Result<()> {
+            self.inner.archive(id).await
+        }
+        async fn permit(&self, id: &str, req_id: &str, allow: bool) -> paseo::Result<()> {
+            self.inner.permit(id, req_id, allow).await
+        }
+        async fn permits(&self) -> paseo::Result<Vec<paseo::Permit>> {
+            self.inner.permits().await
+        }
+        async fn runtime_mode(&self, id: &str) -> paseo::Result<Option<String>> {
+            self.inner.runtime_mode(id).await
+        }
+        async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
+            self.inner.set_mode(id, mode).await
+        }
+    }
+
+    const OUTSIDER: &str = "outsider";
+
+    fn bench_entry(
+        name: &str,
+        score: f64,
+        order: Option<u32>,
+        enabled: bool,
+    ) -> waggledance_core::config::RouteProvider {
+        waggledance_core::config::RouteProvider {
+            provider: name.into(),
+            order,
+            score,
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    fn benchmark_policy() -> Vec<waggledance_core::config::RouteProvider> {
+        vec![
+            bench_entry("p90", 0.9, None, true),
+            bench_entry("p70", 0.7, None, true),
+            bench_entry("p50", 0.5, None, true),
+            bench_entry("p20", 0.2, None, true),
+        ]
+    }
+
+    fn expected_order(policy: &[waggledance_core::config::RouteProvider]) -> Vec<String> {
+        let mut rows: Vec<(u64, f64, f64, usize, String)> = Vec::new();
+        for (position, p) in policy.iter().enumerate() {
+            if p.enabled {
+                let rank = match p.order {
+                    Some(order) => u64::from(order),
+                    None => position as u64,
+                };
+                rows.push((
+                    rank,
+                    p.score,
+                    p.cost_per_run_usd,
+                    position,
+                    p.provider.clone(),
+                ));
+            }
+        }
+        rows.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(b.1.partial_cmp(&a.1).unwrap())
+                .then(a.2.partial_cmp(&b.2).unwrap())
+                .then(a.3.cmp(&b.3))
+        });
+        rows.into_iter().map(|row| row.4).collect()
+    }
+
+    fn sandbox(
+        home: &tempfile::TempDir,
+        policy: Vec<waggledance_core::config::RouteProvider>,
+        spawn_down: &[&str],
+        turn_down: &[&str],
+    ) -> Rig {
+        let mut config = Config::default();
+        config.routing.providers = policy.clone();
+        let mut r = rig_on(SqliteStore::open(&db_of(home)).unwrap(), config);
+        root_workspace(&r);
+        let mut list: Vec<String> = policy.iter().map(|p| p.provider.clone()).collect();
+        list.push(OUTSIDER.into());
+        r.delivery.paseo = Arc::new(Offered {
+            inner: r.fake.clone(),
+            list,
+            spawn_down: spawn_down.iter().map(|s| s.to_string()).collect(),
+        });
+        {
+            let mut state = r.fake.state.lock().unwrap();
+            for provider in turn_down {
+                state.failing_providers.insert((*provider).into());
+            }
+        }
+        r.queue_at("proj-1", "run-1", "one", None, &now_rfc3339());
+        r
+    }
+
+    async fn picked_by_benchmark(
+        policy: Vec<waggledance_core::config::RouteProvider>,
+        expected: &[&str],
+    ) {
+        let derived = expected_order(&policy);
+        assert_eq!(derived, expected, "policy table derivation");
+        let (last, failing) = derived.split_last().unwrap();
+        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+        let home = tempfile::tempdir().unwrap();
+        let r = sandbox(&home, policy, &[], &failing);
+        r.tick().await;
+        assert_eq!(run_providers(&r), derived);
+        assert_eq!(r.status("run-1"), "done");
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some(last.as_str()));
+        let reason = reason.unwrap();
+        for (failed, next) in derived.iter().zip(derived.iter().skip(1)) {
+            assert!(
+                reason.contains(&format!("{failed} failed to start the leader"))
+                    && reason.contains(&format!("{failed} is down"))
+                    && reason.contains(&format!("fell back to {next}")),
+                "{reason}"
+            );
+        }
+        assert!(!reason.contains(OUTSIDER), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn benchmark_without_an_order_listed_by_score_picks_descending_score() {
+        picked_by_benchmark(benchmark_policy(), &["p90", "p70", "p50", "p20"]).await;
+    }
+
+    #[tokio::test]
+    async fn benchmark_without_an_order_ranks_list_position_before_score() {
+        let policy = vec![
+            bench_entry("p20", 0.2, None, true),
+            bench_entry("p70", 0.7, None, true),
+            bench_entry("p90", 0.9, None, true),
+            bench_entry("p50", 0.5, None, true),
+        ];
+        picked_by_benchmark(policy, &["p20", "p70", "p90", "p50"]).await;
+    }
+
+    #[tokio::test]
+    async fn benchmark_a_set_order_overrides_score() {
+        let policy = vec![
+            bench_entry("p90", 0.9, Some(4), true),
+            bench_entry("p70", 0.7, Some(3), true),
+            bench_entry("p50", 0.5, Some(1), true),
+            bench_entry("p20", 0.2, Some(2), true),
+        ];
+        picked_by_benchmark(policy, &["p50", "p20", "p70", "p90"]).await;
+    }
+
+    #[tokio::test]
+    async fn benchmark_a_disabled_provider_is_skipped() {
+        let mut policy = benchmark_policy();
+        policy[1].enabled = false;
+        picked_by_benchmark(policy, &["p90", "p50", "p20"]).await;
+    }
+
+    #[tokio::test]
+    async fn first_provider_down_is_delivered_by_the_next_and_the_report_shows_both() {
+        let home = tempfile::tempdir().unwrap();
+        let r = sandbox(&home, benchmark_policy(), &["p90"], &[]);
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["p90", "p70"]);
+        assert_eq!(r.status("run-1"), "done");
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("p70"));
+        let reason = reason.unwrap();
+        assert!(
+            reason.starts_with("p90 failed to start the leader")
+                && reason.contains("p90 binary missing")
+                && reason.contains("fell back to p70"),
+            "{reason}"
+        );
+        let rows = r.engine.store.report_rows("2000-01-01T00:00:00Z").unwrap();
+        let row = rows.iter().find(|row| row.id == "run-1").unwrap();
+        assert_eq!(row.provider.as_deref(), Some("p70"));
+        assert_eq!(row.fallback_reason.as_deref(), Some(reason.as_str()));
+        let report = crate::report::build(&r.engine, 7, time::OffsetDateTime::now_utc()).unwrap();
+        assert_eq!(
+            report["total"]["providers"],
+            serde_json::json!({ "p70": 1 })
+        );
+        assert_eq!(report["total"]["fallbacks"], 1);
+    }
+
+    #[tokio::test]
+    async fn every_provider_down_tries_each_once_per_attempt_and_ends_lost_naming_the_last() {
+        let home = tempfile::tempdir().unwrap();
+        let all = ["p90", "p70", "p50", "p20"];
+        let r = sandbox(&home, benchmark_policy(), &all, &[]);
+        for attempt in 1..=MAX_RUN_ATTEMPTS {
+            r.tick().await;
+            assert_eq!(r.status("run-1"), "queued");
+            let tried = run_providers(&r);
+            assert_eq!(tried.len(), all.len() * attempt as usize);
+            for round in tried.chunks(all.len()) {
+                assert_eq!(round, all);
+            }
+        }
+        r.tick().await;
+        assert_eq!(r.status("run-1"), "lost");
+        let tried = run_providers(&r);
+        assert_eq!(tried.len(), all.len() * (MAX_RUN_ATTEMPTS as usize + 1));
+        assert!(tried.iter().all(|p| all.contains(&p.as_str())));
+        let last = r.engine.run_transitions("run-1").unwrap().pop().unwrap();
+        assert_eq!(last.reason.as_deref(), Some("requeue cap reached"));
+        let (provider, reason) = r.engine.run_route("run-1").unwrap();
+        assert_eq!(provider.as_deref(), Some("p20"));
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains("p20 failed to start the leader: ")
+                && reason.contains("p20 binary missing")
+                && reason.ends_with("no provider left in the policy")
+                && !reason.contains(OUTSIDER),
+            "{reason}"
+        );
+        let rows = r.engine.store.report_rows("2000-01-01T00:00:00Z").unwrap();
+        let row = rows.iter().find(|row| row.id == "run-1").unwrap();
+        assert_eq!(row.status, "lost");
+        assert_eq!(row.provider.as_deref(), Some("p20"));
+        assert_eq!(row.fallback_reason.as_deref(), Some(reason.as_str()));
+    }
+
+    #[tokio::test]
+    async fn baseline_without_routing_keeps_the_configured_provider_and_reports_no_fallback() {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.queue_at("proj-1", "run-1", "one", None, &now_rfc3339());
+        r.tick().await;
+        assert_eq!(run_providers(&r), ["claude"]);
+        assert_eq!(r.status("run-1"), "done");
+        let rows = r.engine.store.report_rows("2000-01-01T00:00:00Z").unwrap();
+        let row = rows.iter().find(|row| row.id == "run-1").unwrap();
+        assert_eq!(row.provider.as_deref(), Some("claude"));
+        assert_eq!(row.fallback_reason, None);
+        let report = crate::report::build(&r.engine, 7, time::OffsetDateTime::now_utc()).unwrap();
+        assert_eq!(
+            report["total"]["providers"],
+            serde_json::json!({ "claude": 1 })
+        );
+        assert_eq!(report["total"]["fallbacks"], 0);
     }
 
     fn record_verdict(r: &Rig, run: &str, verdict: &str) {
@@ -5949,6 +6323,604 @@ mod tests {
         assert!(t.warning().unwrap().contains("unknown"));
     }
 
+    fn now_ms() -> i64 {
+        (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+    }
+
+    fn rfc3339_ms(ms: i64) -> String {
+        time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    }
+
+    fn write_agent(r: &Rig, agent: &str, provider: &str, session: &str) {
+        let dir = r.delivery.homes.paseo.join("agents").join("proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = serde_json::json!({
+            "id": agent,
+            "provider": provider,
+            "persistence": { "provider": provider, "sessionId": session }
+        });
+        std::fs::write(dir.join(format!("{agent}.json")), record.to_string()).unwrap();
+    }
+
+    fn write_pi(r: &Rig, session: &str, events: &[(i64, Option<f64>)]) {
+        let dir = r
+            .delivery
+            .homes
+            .pi
+            .join("agent")
+            .join("sessions")
+            .join("proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut text = format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "session", "version": 3, "id": session,
+                "timestamp": rfc3339_ms(0), "cwd": "/work/proj"
+            })
+        );
+        for (at, cost) in events {
+            let mut usage = serde_json::json!({
+                "input": 10, "output": 5, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 15
+            });
+            if let Some(total) = cost {
+                usage["cost"] = serde_json::json!({ "total": total });
+            }
+            let line = serde_json::json!({
+                "type": "message", "id": format!("e{at}"), "timestamp": rfc3339_ms(*at),
+                "message": { "role": "assistant", "provider": "hive", "model": "m", "usage": usage }
+            });
+            text.push_str(&format!("{line}\n"));
+        }
+        std::fs::write(dir.join(format!("{session}.jsonl")), text).unwrap();
+    }
+
+    async fn tick_while_the_runner_writes(r: &Rig, session: &str, inside: &[Option<f64>]) {
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(400);
+        let hour = 3_600_000;
+        let writer = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let at = now_ms();
+            let mut events = vec![(at - hour, Some(5.0)), (at + hour, Some(7.0))];
+            events.extend(inside.iter().enumerate().map(|(n, c)| (at + n as i64, *c)));
+            write_pi(r, session, &events);
+        };
+        tokio::join!(r.tick(), writer);
+    }
+
+    fn stored_cost(r: &Rig, id: &str) -> Option<f64> {
+        let rows = r.engine.store.report_rows("2000-01-01T00:00:00Z").unwrap();
+        rows.iter().find(|row| row.id == id).unwrap().cost
+    }
+
+    #[tokio::test]
+    async fn a_pi_run_costs_the_sum_of_its_own_events_inside_its_window() {
+        let r = settled_rig(Config::default());
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), Some(0.6)]).await;
+        assert_eq!(r.status("run-a"), "done");
+        let cost = stored_cost(&r, "run-a").expect("a known cost");
+        assert!((cost - 1.0).abs() < 1e-9, "{cost}");
+    }
+
+    #[tokio::test]
+    async fn an_event_without_a_cost_in_the_window_makes_the_run_cost_unknown() {
+        let r = settled_rig(Config::default());
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), None]).await;
+        assert_eq!(r.status("run-a"), "done");
+        assert_eq!(stored_cost(&r, "run-a"), None);
+    }
+
+    #[tokio::test]
+    async fn a_claude_leader_has_no_run_cost_even_beside_a_pi_session_with_costs() {
+        let r = settled_rig(Config::default());
+        write_agent(&r, "agent-1", "claude", "sess-1");
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), Some(0.6)]).await;
+        assert_eq!(r.status("run-a"), "done");
+        assert_eq!(stored_cost(&r, "run-a"), None);
+    }
+
+    #[tokio::test]
+    async fn two_runs_on_one_session_with_overlapping_windows_count_the_events_once() {
+        let r = settled_rig(Config::default());
+        for agent in ["agent-1", "agent-2"] {
+            write_agent(&r, agent, "pi", "sess-1");
+        }
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        r.queue("proj-2", "run-b", "task b", Some("lead"));
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), Some(0.6)]).await;
+        let costs = [stored_cost(&r, "run-a"), stored_cost(&r, "run-b")];
+        let known: Vec<f64> = costs.iter().flatten().copied().collect();
+        assert_eq!(known.len(), 1, "{costs:?}");
+        assert!((known[0] - 1.0).abs() < 1e-9, "{costs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_cost_in_a_result_payload_or_a_mail_body_never_becomes_a_run_cost() {
+        let r = settled_rig(Config::default());
+        r.queue("proj-1", "run-a", "task a", Some("lead"));
+        r.engine
+            .insert_run_result(&waggledance_core::domain::RunResultRow {
+                run_id: Some("run-a".into()),
+                request_id: Some("req-a".into()),
+                project_id: "proj-1".into(),
+                schema: Some("bee-verdict/1".into()),
+                digest: "d-a".into(),
+                raw: serde_json::json!({ "cost_usd": 3.2, "usage": { "cost": { "total": 3.2 } } })
+                    .to_string(),
+                verification: "verified".into(),
+                reasons: "[]".into(),
+                bee_claim: None,
+                received_at: now_rfc3339(),
+                late: false,
+            })
+            .unwrap();
+        r.engine
+            .insert_inbox_message(
+                "lead",
+                "run-a",
+                "proj-1",
+                "result",
+                "cost_usd: 3.2 total cost 3.2 USD",
+                &now_rfc3339(),
+            )
+            .unwrap();
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(50);
+        r.tick().await;
+        assert_eq!(r.status("run-a"), "done");
+        assert_eq!(stored_cost(&r, "run-a"), None);
+        assert_eq!(
+            r.engine.spend_since(&day_start_rfc3339()).unwrap(),
+            Spend::Unknown
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spend_at_the_budget_from_stored_run_cost_holds_upkeep_and_never_owner_work() {
+        let r = settled_rig(limited(budget(1.0)));
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        queue_upkeep(&r, "proj-1", "run-up-1", "upkeep-proj-1-k1-1");
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(0.4), Some(0.6)]).await;
+        assert_eq!(r.status("run-up-1"), "done");
+        let spend = r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert!(
+            matches!(spend, Spend::Known(v) if (v - 1.0).abs() < 1e-9),
+            "{spend:?}"
+        );
+        queue_upkeep(&r, "proj-1", "run-up-2", "upkeep-proj-1-k2-1");
+        r.queue("proj-1", "run-owner", "owner task", Some("lead"));
+        r.fake.state.lock().unwrap().run_after = Duration::ZERO;
+        r.tick().await;
+        assert_eq!(r.status("run-up-2"), "queued");
+        assert_ne!(r.status("run-owner"), "queued");
+        assert!(held_header(&r, "run-up-2").contains("daily_budget_usd = 1 reached"));
+    }
+
+    #[tokio::test]
+    async fn a_partly_unknown_spend_below_the_budget_sends_upkeep_and_warns() {
+        let r = settled_rig(limited(budget(5.0)));
+        write_agent(&r, "agent-1", "pi", "sess-1");
+        queue_upkeep(&r, "proj-1", "run-up-1", "upkeep-proj-1-k1-1");
+        tick_while_the_runner_writes(&r, "sess-1", &[Some(1.0)]).await;
+        queue_upkeep(&r, "proj-1", "run-up-2", "upkeep-proj-1-k2-1");
+        r.fake.state.lock().unwrap().run_after = Duration::ZERO;
+        r.tick().await;
+        assert_eq!(r.status("run-up-2"), "done");
+        let spend = r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert!(
+            matches!(spend, Spend::AtLeast(v) if (v - 1.0).abs() < 1e-9),
+            "{spend:?}"
+        );
+        queue_upkeep(&r, "proj-1", "run-up-3", "upkeep-proj-1-k3-1");
+        r.tick().await;
+        assert_eq!(r.status("run-up-3"), "done");
+        assert!(r.delivery.state.lock().unwrap().budget_warned);
+    }
+
+    const WG32T_NOT_ENFORCED: &str =
+        "daily_budget_usd is set but run cost is unknown: not enforced";
+
+    #[derive(Clone, Default)]
+    struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LogSink {
+        fn count(&self, needle: &str) -> usize {
+            String::from_utf8_lossy(&self.0.lock().unwrap())
+                .matches(needle)
+                .count()
+        }
+    }
+
+    fn capture_logs() -> (LogSink, tracing::subscriber::DefaultGuard) {
+        let sink = LogSink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        (sink, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn wall_ms() -> i64 {
+        i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
+    }
+
+    fn stamp(ms: i64) -> String {
+        time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    }
+
+    fn paseo_record(homes: &AgentHomes, agent: &str, provider: &str, session: &str) {
+        let dir = homes.paseo.join("agents").join("wg32t");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{agent}.json")),
+            format!(
+                r#"{{"id":"{agent}","provider":"{provider}","persistence":{{"provider":"{provider}","sessionId":"{session}"}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    fn pi_session(homes: &AgentHomes, session: &str, events: &[(i64, f64)]) {
+        let dir = homes.pi.join("agent").join("sessions").join("wg32t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut text = format!(
+            r#"{{"type":"session","version":3,"id":"{session}","timestamp":"{}","cwd":"/work/wg32t"}}"#,
+            stamp(events[0].0 - 60_000)
+        );
+        for (at, cost) in events {
+            text.push_str(&format!(
+                "\n{{\"type\":\"message\",\"timestamp\":\"{}\",\"message\":{{\"role\":\"assistant\",\"usage\":{{\"input\":3,\"output\":2,\"cost\":{{\"total\":{cost}}}}}}}}}",
+                stamp(*at)
+            ));
+        }
+        text.push('\n');
+        std::fs::write(dir.join(format!("{session}.jsonl")), text).unwrap();
+    }
+
+    async fn end_an_earlier_run(r: &Rig, n: usize, provider: &str, cost: f64) -> String {
+        let id = format!("run-earlier-{n}");
+        let agent = format!("agent-{n}");
+        let session = format!("sess-{n}");
+        paseo_record(&r.delivery.homes, &agent, provider, &session);
+        r.queue_at(
+            "proj-1",
+            &id,
+            &format!("earlier work {n}"),
+            Some("lead"),
+            &now_rfc3339(),
+        );
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(400);
+        let runner = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let at = wall_ms();
+            pi_session(
+                &r.delivery.homes,
+                &session,
+                &[(at - 3_600_000, 40.0), (at, cost), (at + 3_600_000, 80.0)],
+            );
+        };
+        tokio::join!(r.tick(), runner);
+        let run = r.engine.get_run(&id).unwrap().unwrap();
+        assert_eq!(run.status, "done", "{id}");
+        assert_eq!(run.pane_id, format!("paseo:{agent}"), "{id}");
+        id
+    }
+
+    struct BudgetCase {
+        r: Rig,
+        db: PathBuf,
+        _home: tempfile::TempDir,
+        earlier: Vec<String>,
+        before: Spend,
+        upkeep: Vec<String>,
+        owners: Vec<String>,
+    }
+
+    impl BudgetCase {
+        fn sent(&self) -> Vec<String> {
+            let mut sent: Vec<String> = self
+                .upkeep
+                .iter()
+                .chain(&self.owners)
+                .filter(|id| self.r.status(id) != "queued")
+                .cloned()
+                .collect();
+            sent.sort();
+            sent
+        }
+
+        fn stored(&self, id: &str) -> Option<f64> {
+            rusqlite::Connection::open(&self.db)
+                .unwrap()
+                .query_row("SELECT cost_usd FROM runs WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        }
+
+        fn reconcile(&self, case: &str) -> (Option<f64>, i64) {
+            let now = time::OffsetDateTime::now_utc();
+            let since = (now - time::Duration::days(1))
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap();
+            let report = crate::report::build(&self.r.engine, 1, now).unwrap();
+            let rows = self.r.engine.store.report_rows(&since).unwrap();
+            let conn = rusqlite::Connection::open(&self.db).unwrap();
+            for row in &rows {
+                let sql: Option<f64> = conn
+                    .query_row("SELECT cost_usd FROM runs WHERE id = ?1", [&row.id], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(row.cost, sql, "{case} {}", row.id);
+            }
+            let scope = "created_at >= ?1 OR updated_at >= ?1";
+            let sum: Option<f64> = conn
+                .query_row(
+                    &format!("SELECT SUM(cost_usd) FROM runs WHERE {scope}"),
+                    [&since],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let unknown: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT count(*) FROM runs WHERE ({scope}) AND cost_usd IS NULL
+                           AND pane_id LIKE 'paseo:%' AND pane_id != 'paseo:pending'
+                           AND status NOT IN ('queued', 'working', 'blocked')"
+                    ),
+                    [&since],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let total = &report["total"];
+            match sum {
+                Some(sum) => assert_eq!(total["cost"].as_f64(), Some(sum), "{case}"),
+                None => assert_eq!(total["cost"], "unknown", "{case}"),
+            }
+            assert_eq!(total["cost_unknown_runs"].as_i64(), Some(unknown), "{case}");
+            println!(
+                "wg32t-reconcile {case}: rows={} sql_sum={sum:?} report_cost={} sql_unknown={unknown} report_unknown={}",
+                rows.len(),
+                total["cost"],
+                total["cost_unknown_runs"]
+            );
+            (sum, unknown)
+        }
+    }
+
+    async fn budget_case(
+        usd: f64,
+        runners: &[(&str, f64)],
+        noise: bool,
+        logs: &LogSink,
+    ) -> BudgetCase {
+        let home = tempfile::tempdir().unwrap();
+        let db = db_of(&home);
+        let earlier = {
+            let r = rig_on(SqliteStore::open(&db).unwrap(), Config::default());
+            r.delivery.state.lock().unwrap().recovered = true;
+            let mut earlier = Vec::new();
+            for (n, (provider, cost)) in runners.iter().enumerate() {
+                earlier.push(end_an_earlier_run(&r, n + 1, provider, *cost).await);
+            }
+            earlier
+        };
+        let mut config = limited(budget(usd));
+        if noise {
+            config.routing.providers = vec![waggledance_core::config::RouteProvider {
+                provider: "claude".into(),
+                score: 1.0,
+                cost_per_run_usd: 5.0,
+                ..Default::default()
+            }];
+        }
+        let r = rig_on(SqliteStore::open(&db).unwrap(), config);
+        r.delivery.state.lock().unwrap().recovered = true;
+        if noise {
+            for id in &earlier {
+                r.engine
+                    .insert_run_result(&waggledance_core::domain::RunResultRow {
+                        run_id: Some(id.clone()),
+                        request_id: Some(format!("req-{id}")),
+                        project_id: "proj-1".into(),
+                        schema: Some("bee-verdict/1".into()),
+                        digest: format!("noise-{id}"),
+                        raw: serde_json::json!({
+                            "cost_usd": 5.0,
+                            "usage": { "cost": { "total": 5.0 } },
+                            "budget": { "spent_usd": 5.0 }
+                        })
+                        .to_string(),
+                        verification: "verified".into(),
+                        reasons: "[]".into(),
+                        bee_claim: None,
+                        received_at: now_rfc3339(),
+                        late: false,
+                    })
+                    .unwrap();
+                r.engine
+                    .insert_inbox_message(
+                        "lead",
+                        id,
+                        "proj-1",
+                        "result",
+                        "done. cost_usd: 5.0, total cost 5.00 USD spent today",
+                        &now_rfc3339(),
+                    )
+                    .unwrap();
+            }
+        }
+        let upkeep: Vec<String> = (0..3).map(|n| format!("run-up-{n}")).collect();
+        for (n, id) in upkeep.iter().enumerate() {
+            queue_upkeep(&r, "proj-1", id, &format!("upkeep-proj-1-wg32t{n}-1"));
+        }
+        r.queue("proj-1", "run-owner-lead", "owner goal one", Some("lead"));
+        r.queue("proj-2", "run-owner-cli", "owner goal two", None);
+        let owners = vec!["run-owner-lead".to_string(), "run-owner-cli".to_string()];
+        let before = r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        r.tick().await;
+        BudgetCase {
+            r,
+            db,
+            _home: home,
+            earlier,
+            before,
+            upkeep,
+            owners,
+        }
+    }
+
+    fn assert_upkeep_held(t: &BudgetCase, header: &str, case: &str) {
+        for id in &t.upkeep {
+            assert_eq!(t.r.status(id), "queued", "{case} {id}");
+            assert_eq!(held_header(&t.r, id), header, "{case} {id}");
+        }
+        assert_eq!(
+            t.sent(),
+            vec!["run-owner-cli".to_string(), "run-owner-lead".to_string()],
+            "{case}"
+        );
+        let mut started = t.r.started_tasks();
+        started.sort();
+        assert_eq!(started, vec!["owner goal one", "owner goal two"], "{case}");
+    }
+
+    fn assert_all_sent(t: &BudgetCase, case: &str) {
+        assert_eq!(t.sent().len(), 5, "{case}");
+        assert_eq!(t.r.started_tasks().len(), 5, "{case}");
+        for id in t.upkeep.iter().chain(&t.owners) {
+            assert_eq!(held_header(&t.r, id), "", "{case} {id}");
+        }
+    }
+
+    const KNOWN_PI: [(&str, f64); 2] = [("pi", 1.0), ("pi", 2.0)];
+
+    #[tokio::test]
+    async fn wg32t_under_a_known_spend_of_three_a_budget_of_four_sends_upkeep_and_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(4.0, &KNOWN_PI, false, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_all_sent(&t, "under");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        let after = t.r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert_eq!(after, Spend::AtLeast(3.0));
+        assert_eq!(t.reconcile("under"), (Some(3.0), 5));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_known_spend_equal_to_the_budget_holds_every_upkeep_run_and_sends_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(3.0, &KNOWN_PI, false, &logs).await;
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 3 reached (3 spent today)",
+            "equal",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        let view = crate::upkeep::status(&t.r.engine).unwrap().limits;
+        assert_eq!(view.warning, None);
+        assert_eq!(view.daily_budget_usd, Some(3.0));
+        assert_eq!(t.reconcile("equal"), (Some(3.0), 2));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_known_spend_over_the_budget_holds_every_upkeep_run_and_sends_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(2.0, &KNOWN_PI, false, &logs).await;
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            "over",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("over"), (Some(3.0), 2));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_partly_unknown_spend_below_the_budget_sends_upkeep_and_warns_once() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(2.0, &[("pi", 1.0), ("claude", 0.5)], false, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), None);
+        assert_eq!(t.before, Spend::AtLeast(1.0));
+        assert_all_sent(&t, "unknown");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        queue_upkeep(&t.r, "proj-1", "run-up-again", "upkeep-proj-1-wg32t9-1");
+        t.r.tick().await;
+        assert_ne!(t.r.status("run-up-again"), "queued");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        let view = crate::upkeep::status(&t.r.engine).unwrap().limits;
+        assert_eq!(view.spent_today_usd, None);
+        assert_eq!(
+            view.warning.as_deref(),
+            Some("daily_budget_usd is set but run cost is unknown: budget not enforced")
+        );
+        assert_eq!(t.reconcile("unknown"), (Some(1.0), 7));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_partly_unknown_spend_whose_known_part_is_over_the_budget_holds_upkeep() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(
+            2.0,
+            &[("pi", 1.0), ("pi", 2.0), ("claude", 0.5)],
+            false,
+            &logs,
+        )
+        .await;
+        assert_eq!(t.stored(&t.earlier[2]), None);
+        assert_eq!(t.before, Spend::AtLeast(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            "at-least-over",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("at-least-over"), (Some(3.0), 3));
+    }
+
+    #[tokio::test]
+    async fn wg32t_a_payload_cost_a_mail_body_cost_and_a_policy_cost_never_change_the_spend() {
+        let (logs, _guard) = capture_logs();
+        let t = budget_case(4.0, &KNOWN_PI, true, &logs).await;
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_all_sent(&t, "noise");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        let after = t.r.engine.spend_since(&day_start_rfc3339()).unwrap();
+        assert_eq!(after, Spend::AtLeast(3.0));
+        assert_eq!(t.reconcile("noise"), (Some(3.0), 5));
+    }
+
     const CORR_P: &str = "corr-P";
     const P_TASK: &str = "build the parent goal";
     const F_TEXT: &str = "follow up on the parent goal";
@@ -5975,7 +6947,8 @@ mod tests {
             engine.clone(),
             r._dir.path().join("data"),
             Arc::default(),
-        );
+        )
+        .with_homes(homes_in(r._dir.path()));
         delivery.backoff = [Duration::ZERO; 4];
         delivery.permission_poll = Duration::from_millis(1);
         delivery.mode_settle = Duration::from_millis(10);
@@ -6753,6 +7726,515 @@ mod tests {
                 "{caller:?}: {header}"
             );
             assert!(!header.contains("lead-g"), "{caller:?}: {header}");
+        }
+    }
+
+    fn shared_pane_with_y(o: &Observed) {
+        open_on(
+            &o.r,
+            "run-y",
+            "corr-Y",
+            &format!("{PASEO_PANE_PREFIX}{}", o.a),
+            "working",
+            "2026-10-14T14:00:07Z",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_result_mail_for_one_corr_keeps_another_corrs_wait_on_a_shared_leader() {
+        let mut o = observed().await;
+        shared_pane_with_y(&o);
+        assert_eq!(o.r.status("run-p"), "working");
+        mail_result(&o.home, "corr-Y");
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_some());
+        ticks(&o.r, 4).await;
+        assert_eq!(o.r.status("run-p"), "working");
+        mail_result(&o.home, CORR_P);
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_none());
+        finish(&mut o.set).await;
+        assert_eq!(o.r.status("run-p"), "done");
+    }
+
+    async fn corr_z_on_the_shared_pane(status: &str) -> Observed {
+        let mut o = observed().await;
+        shared_pane_with_y(&o);
+        o.r.engine
+            .update_run_status("run-p", "done", &now_rfc3339(), None, None, "test", None)
+            .unwrap();
+        o.r.engine.set_run_pane("run-p", "paseo:pending").unwrap();
+        open_on(
+            &o.r,
+            "run-z",
+            "corr-Z",
+            &format!("{PASEO_PANE_PREFIX}{}", o.a),
+            status,
+            "2026-10-14T14:00:08Z",
+        );
+        o.set.shutdown().await;
+        o
+    }
+
+    #[tokio::test]
+    async fn a_requeued_run_of_another_corr_does_not_keep_the_leaders_hold_after_a_result_mail() {
+        let o = corr_z_on_the_shared_pane("queued").await;
+        mail_result(&o.home, "corr-Y");
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_working_or_blocked_run_of_another_corr_keeps_the_leaders_hold_after_a_result_mail() {
+        for status in ["working", "blocked"] {
+            let o = corr_z_on_the_shared_pane(status).await;
+            mail_result(&o.home, "corr-Y");
+            assert!(
+                o.r.engine
+                    .live_hold(&o.a, &now_rfc3339())
+                    .unwrap()
+                    .is_some(),
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_a_mail_for_one_corr_keeps_the_hold_until_the_other_corr_reports() {
+        let mut o = observed().await;
+        shared_pane_with_y(&o);
+        o.set.shutdown().await;
+        let db = db_of(&o.home);
+        let r = reopened(o.r, &db);
+        assert!(!r.delivery.state.lock().unwrap().recovered);
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        mail_result(&o.home, "corr-Y");
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_some());
+        for _ in 0..20 {
+            r.delivery.tick(&mut set).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(r.status("run-p"), "working");
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_some());
+        mail_result(&o.home, CORR_P);
+        assert!(r.engine.live_hold(&o.a, &now_rfc3339()).unwrap().is_none());
+        finish(&mut set).await;
+        assert_eq!(r.status("run-p"), "done");
+    }
+
+    #[tokio::test]
+    async fn a_result_mail_keeps_the_hold_when_its_task_leader_is_the_one_another_corr_waits_on() {
+        let mut o = observed().await;
+        shared_pane_with_y(&o);
+        o.r.engine
+            .insert_task("corr-Y", "proj-1", &now_rfc3339())
+            .unwrap();
+        o.r.engine
+            .mark_task_delivered("corr-Y", &o.a, &now_rfc3339())
+            .unwrap();
+        o.r.engine
+            .update_run_status("run-y", "done", &now_rfc3339(), None, None, "test", None)
+            .unwrap();
+        o.r.engine.set_run_pane("run-y", "paseo:pending").unwrap();
+        mail_result(&o.home, "corr-Y");
+        assert!(o
+            .r
+            .engine
+            .live_hold(&o.a, &now_rfc3339())
+            .unwrap()
+            .is_some());
+        assert_eq!(o.r.status("run-p"), "working");
+        o.set.shutdown().await;
+    }
+
+    const ASK_CORR: &str = "corr-ask";
+
+    struct Asking {
+        r: Rig,
+        home: tempfile::TempDir,
+        set: JoinSet<()>,
+        leader: String,
+    }
+
+    async fn blocked_on_a_permission() -> Asking {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(100);
+        r.fake.push_turn_end(TurnEnd::Permission);
+        r.fake.push_turn_end(TurnEnd::Other {
+            status: "idle".into(),
+            message: "Agent is idle.".into(),
+        });
+        r.engine
+            .insert_task(ASK_CORR, "proj-1", &now_rfc3339())
+            .unwrap();
+        let at = "2026-10-14T14:00:00Z";
+        let run = Run {
+            id: "run-ask".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: format!("Task waggledance#{ASK_CORR} from wd.\n\nchoose the database"),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, Some(ASK_CORR), None)
+            .unwrap();
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        for _ in 0..500 {
+            if r.fake.state.lock().unwrap().agents.contains_key("agent-1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        r.fake.set_permissions("agent-1", &["Write"]);
+        for _ in 0..500 {
+            if r.status("run-ask") == "blocked" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        stays(&r, "run-ask", "blocked").await;
+        let leader = leader_of(&r, "run-ask");
+        assert_eq!(leader, "agent-1");
+        Asking {
+            r,
+            home,
+            set,
+            leader,
+        }
+    }
+
+    fn ask(a: &Asking) {
+        let out = mail_as(&a.home, ASK_CORR, "question", "which database?");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        queue_after(&a.r, "run-next", &["run-ask"]);
+    }
+
+    fn open_question_corrs(r: &Rig) -> Vec<String> {
+        r.engine
+            .unanswered_questions()
+            .unwrap()
+            .into_iter()
+            .map(|q| q.corr)
+            .collect()
+    }
+
+    async fn a_result_mail_decides_nothing(a: &mut Asking, allowed: &[&str]) {
+        let sends = sends_to(&a.r, &a.leader);
+        let started = a.r.started_tasks();
+        mail_result(&a.home, ASK_CORR);
+        for _ in 0..5 {
+            a.r.delivery.tick(&mut a.set).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let r = &a.r;
+        let status = r.status("run-ask");
+        assert!(allowed.contains(&status.as_str()), "run-ask is {status}");
+        assert_eq!(open_question_corrs(r), vec![ASK_CORR.to_string()]);
+        assert_eq!(r.engine.run_acceptance("run-ask").unwrap(), None);
+        assert_ne!(
+            r.engine.get_task(ASK_CORR).unwrap().unwrap().state,
+            "closed"
+        );
+        assert!(r.engine.latest_run_result("run-ask").unwrap().is_none());
+        let gate = dependency_gate(&r.engine.run_dependencies("run-next").unwrap());
+        assert_ne!(gate, DependencyGate::Ready);
+        let next = r.status("run-next");
+        assert!(matches!(next.as_str(), "queued" | "blocked"), "{next}");
+        assert_eq!(sends_to(r, &a.leader), sends);
+        assert_eq!(r.started_tasks(), started);
+    }
+
+    #[tokio::test]
+    async fn a_result_mail_on_a_blocked_run_with_an_open_question_stands_in_for_no_human_decision()
+    {
+        let mut a = blocked_on_a_permission().await;
+        ask(&a);
+        a_result_mail_decides_nothing(&mut a, &["blocked", "done"]).await;
+        a.set.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_result_mail_on_a_done_run_with_an_open_question_stands_in_for_no_human_decision() {
+        let mut a = blocked_on_a_permission().await;
+        a.r.set_logs(&a.leader, "[User] choose the database\nasking first\n");
+        a.r.fake.set_permissions(&a.leader, &[]);
+        finish(&mut a.set).await;
+        assert_eq!(a.r.status("run-ask"), "done");
+        ask(&a);
+        a_result_mail_decides_nothing(&mut a, &["done"]).await;
+        a.set.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_dependent_of_a_done_run_with_no_verified_result_stays_queued_after_its_mail() {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        let at = "2026-10-14T14:00:00Z";
+        let run = Run {
+            id: "run-dep".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: "first".into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&run, None, Some("corr-dep"), None)
+            .unwrap();
+        r.tick().await;
+        assert_eq!(r.status("run-dep"), "done");
+        queue_after(&r, "run-next", &["run-dep"]);
+        mail_result(&home, "corr-dep");
+        ticks(&r, 5).await;
+        assert_eq!(r.status("run-next"), "queued");
+        assert!(r.engine.latest_run_result("run-dep").unwrap().is_none());
+        assert_eq!(
+            dependency_gate(&r.engine.run_dependencies("run-next").unwrap()),
+            DependencyGate::Waiting
+        );
+        assert_eq!(r.started_tasks(), vec!["first".to_string()]);
+    }
+
+    const LEAD_A: &str = "lead-a";
+
+    fn queue_p(r: &Rig, at: &str) {
+        let p = Run {
+            id: "run-p".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: P_TASK.into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&p, None, Some(CORR_P), None)
+            .unwrap();
+        r.engine
+            .set_run_expectation("run-p", &criteria(&["C1", "C2"]))
+            .unwrap();
+    }
+
+    fn held(r: &Rig, leader: &str) -> bool {
+        r.engine
+            .live_hold(leader, &now_rfc3339())
+            .unwrap()
+            .is_some()
+    }
+
+    async fn requeued_behind_a_held_leader(p_on_a: bool) -> (Rig, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.fake.add_leader(LEAD_A, "running", false);
+        r.engine
+            .set_hold(LEAD_A, "waiting on corr-Y", Some(120), &now_rfc3339())
+            .unwrap();
+        queue_p(&r, "2026-10-14T14:00:00Z");
+        r.fake.state.lock().unwrap().no_providers = true;
+        r.tick().await;
+        assert_eq!(r.status("run-p"), "queued");
+        assert_eq!(r.engine.run_attempts("run-p").unwrap(), Some(1));
+        assert_eq!(
+            r.engine.get_run("run-p").unwrap().unwrap().pane_id,
+            "paseo:pending"
+        );
+        assert!(r.started_tasks().is_empty());
+        if p_on_a {
+            r.engine
+                .set_run_pane("run-p", &format!("{PASEO_PANE_PREFIX}{LEAD_A}"))
+                .unwrap();
+        }
+        open_on(
+            &r,
+            "run-y",
+            "corr-Y",
+            &format!("{PASEO_PANE_PREFIX}{LEAD_A}"),
+            "working",
+            "2026-10-14T14:00:07Z",
+        );
+        (r, home)
+    }
+
+    async fn resent_once_and_done(r: &Rig) {
+        r.fake.state.lock().unwrap().no_providers = false;
+        ticks(r, 3).await;
+        assert_eq!(r.status("run-p"), "done");
+        assert_eq!(r.started_tasks(), vec![p_prompt()]);
+        assert_ne!(leader_of(r, "run-p"), LEAD_A);
+        assert_eq!(
+            r.engine.run_expectation("run-p").unwrap().criteria,
+            criteria(&["C1", "C2"]).criteria
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_a_requeued_run_is_resent_once_with_its_criteria_after_another_corrs_mail_frees_its_leader(
+    ) {
+        for p_on_a in [false, true] {
+            let (r, home) = requeued_behind_a_held_leader(p_on_a).await;
+            assert!(held(&r, LEAD_A));
+            mail_result(&home, "corr-Y");
+            assert!(!held(&r, LEAD_A), "p_on_a={p_on_a}");
+            resent_once_and_done(&r).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_delivery_resends_a_requeued_run_while_its_former_leader_is_still_held() {
+        for p_on_a in [false, true] {
+            let (r, _home) = requeued_behind_a_held_leader(p_on_a).await;
+            resent_once_and_done(&r).await;
+            assert!(held(&r, LEAD_A), "p_on_a={p_on_a}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_a_restart_between_the_requeue_and_the_mail_resends_the_run_once_with_its_criteria(
+    ) {
+        for p_on_a in [false, true] {
+            let (r, home) = requeued_behind_a_held_leader(p_on_a).await;
+            let r = reopened(r, &db_of(&home));
+            assert!(!r.delivery.state.lock().unwrap().recovered);
+            r.fake.state.lock().unwrap().no_providers = true;
+            let mut set = JoinSet::new();
+            r.delivery.tick(&mut set).await;
+            assert!(r.delivery.state.lock().unwrap().recovered);
+            assert_eq!(r.status("run-p"), "queued");
+            assert_eq!(r.status("run-y"), "working");
+            assert!(held(&r, LEAD_A));
+            mail_result(&home, "corr-Y");
+            assert!(!held(&r, LEAD_A), "p_on_a={p_on_a}");
+            finish(&mut set).await;
+            assert_eq!(r.status("run-y"), "done");
+            resent_once_and_done(&r).await;
+        }
+    }
+
+    async fn live_on_a_held_leader(
+        blocked: bool,
+        created_at: &str,
+    ) -> (Rig, tempfile::TempDir, JoinSet<()>) {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.engine
+            .set_hold("agent-1", "waiting on the child", Some(120), &now_rfc3339())
+            .unwrap();
+        queue_p(&r, created_at);
+        if blocked {
+            r.fake.state.lock().unwrap().run_after = Duration::from_millis(300);
+            r.fake.push_turn_end(TurnEnd::Permission);
+        }
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        if blocked {
+            for _ in 0..2000 {
+                if r.fake.state.lock().unwrap().agents.contains_key("agent-1") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            r.fake.set_permissions("agent-1", &["Bash"]);
+            for _ in 0..2000 {
+                if r.status("run-p") == "blocked" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(r.status("run-p"), "blocked");
+        } else {
+            until_header(&r, "run-p", "held: waiting on the child").await;
+            assert_eq!(r.status("run-p"), "working");
+        }
+        assert_eq!(leader_of(&r, "run-p"), "agent-1");
+        open_on(
+            &r,
+            "run-y",
+            "corr-Y",
+            &format!("{PASEO_PANE_PREFIX}agent-1"),
+            "working",
+            "2026-10-14T14:00:07Z",
+        );
+        (r, home, set)
+    }
+
+    #[tokio::test]
+    async fn probe_a_working_or_blocked_run_keeps_its_leaders_hold_until_its_own_result_mail() {
+        for blocked in [false, true] {
+            let live = if blocked { "blocked" } else { "working" };
+            let (r, home, mut set) = live_on_a_held_leader(blocked, "2026-10-14T14:00:00Z").await;
+            mail_result(&home, "corr-Y");
+            assert!(held(&r, "agent-1"), "{live}");
+            stays(&r, "run-p", live).await;
+            assert!(held(&r, "agent-1"), "{live}");
+            mail_result(&home, CORR_P);
+            assert!(!held(&r, "agent-1"), "{live}");
+            if blocked {
+                r.fake.set_permissions("agent-1", &[]);
+            }
+            finish(&mut set).await;
+            assert_eq!(r.status("run-p"), "done", "{live}");
+            assert_eq!(r.started_tasks(), vec![p_prompt()], "{live}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_mail_and_run_times_that_differ_only_in_fraction_length_order_as_instants() {
+        for (run_at, mail_at, reported) in [
+            ("2026-10-14T14:00:05.3Z", "2026-10-14T14:00:05Z", false),
+            ("2026-10-14T14:00:05Z", "2026-10-14T14:00:05.3Z", true),
+            ("2026-10-14T14:00:05.12Z", "2026-10-14T14:00:05.1Z", false),
+            ("2026-10-14T14:00:05.1Z", "2026-10-14T14:00:05.12Z", true),
+            ("2026-10-14T14:00:05.3Z", "2026-10-14T14:00:05.300Z", true),
+        ] {
+            let case = format!("run {run_at}, mail {mail_at}");
+            let (r, home, mut set) = live_on_a_held_leader(false, run_at).await;
+            r.engine
+                .insert_inbox_message("wd", CORR_P, "proj-1", "result", RESULT_BODY, mail_at)
+                .unwrap();
+            mail_result(&home, "corr-Y");
+            assert_eq!(held(&r, "agent-1"), !reported, "{case}");
+            if !reported {
+                stays(&r, "run-p", "working").await;
+                mail_result(&home, CORR_P);
+                assert!(!held(&r, "agent-1"), "{case}");
+            }
+            finish(&mut set).await;
+            assert_eq!(r.status("run-p"), "done", "{case}");
         }
     }
 }
