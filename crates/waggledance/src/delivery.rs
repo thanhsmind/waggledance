@@ -6728,6 +6728,17 @@ mod tests {
             }
             earlier
         };
+        budget_tick_after(home, db, earlier, usd, noise, logs).await
+    }
+
+    async fn budget_tick_after(
+        home: tempfile::TempDir,
+        db: PathBuf,
+        earlier: Vec<String>,
+        usd: f64,
+        noise: bool,
+        logs: &LogSink,
+    ) -> BudgetCase {
         let mut config = limited(budget(usd));
         if noise {
             config.routing.providers = vec![waggledance_core::config::RouteProvider {
@@ -6919,6 +6930,342 @@ mod tests {
         let after = t.r.engine.spend_since(&day_start_rfc3339()).unwrap();
         assert_eq!(after, Spend::AtLeast(3.0));
         assert_eq!(t.reconcile("noise"), (Some(3.0), 5));
+    }
+
+    const HOUR_MS: i64 = 3_600_000;
+
+    struct OcRun {
+        session: &'static str,
+        msgs: Vec<(&'static str, i64, Option<f64>)>,
+    }
+
+    fn oc_run(session: &'static str, msgs: &[(&'static str, i64, Option<f64>)]) -> OcRun {
+        OcRun {
+            session,
+            msgs: msgs.to_vec(),
+        }
+    }
+
+    fn oc_store(homes: &AgentHomes) -> rusqlite::Connection {
+        std::fs::create_dir_all(&homes.opencode).unwrap();
+        let conn = rusqlite::Connection::open(homes.opencode.join("opencode.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session (id text PRIMARY KEY, project_id text, parent_id text, directory text NOT NULL, title text NOT NULL, time_created integer, time_updated integer);
+             CREATE TABLE IF NOT EXISTS message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer, data text NOT NULL);
+             CREATE TABLE IF NOT EXISTS part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer, data text NOT NULL);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn oc_message(
+        conn: &rusqlite::Connection,
+        id: &str,
+        session: &str,
+        at: i64,
+        cost: Option<f64>,
+    ) {
+        let mut data = serde_json::json!({
+            "role": "assistant",
+            "providerID": "anthropic",
+            "modelID": "claude-sonnet-5-5",
+            "tokens": { "input": 90000, "output": 40000, "reasoning": 5000, "cache": { "read": 700000, "write": 60000 } },
+            "time": { "created": at }
+        });
+        if let Some(cost) = cost {
+            data["cost"] = serde_json::json!(cost);
+        }
+        conn.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?3, ?4)",
+            rusqlite::params![id, session, at, data.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            rusqlite::params![
+                format!("part-{id}"),
+                id,
+                session,
+                at,
+                r#"{"type":"tool","tool":"bash"}"#
+            ],
+        )
+        .unwrap();
+    }
+
+    async fn end_opencode_runs(r: &Rig, group: &[OcRun], agents: &mut usize) -> Vec<String> {
+        let mut ids = Vec::new();
+        for (k, run) in group.iter().enumerate() {
+            *agents += 1;
+            let id = format!("run-oc-{agents}");
+            paseo_record(
+                &r.delivery.homes,
+                &format!("agent-{agents}"),
+                "opencode",
+                run.session,
+            );
+            let project = if k % 2 == 0 { "proj-1" } else { "proj-2" };
+            r.queue_at(
+                project,
+                &id,
+                &format!("opencode work {agents}"),
+                Some("lead"),
+                &now_rfc3339(),
+            );
+            ids.push(id);
+        }
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(400);
+        let runner = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let at = wall_ms();
+            let conn = oc_store(&r.delivery.homes);
+            for (id, run) in ids.iter().zip(group) {
+                for (n, (session, offset, cost)) in run.msgs.iter().enumerate() {
+                    oc_message(&conn, &format!("msg-{id}-{n}"), session, at + offset, *cost);
+                }
+            }
+        };
+        tokio::join!(r.tick(), runner);
+        for id in &ids {
+            let run = r.engine.get_run(id).unwrap().unwrap();
+            assert_eq!(run.status, "done", "{id}");
+            assert!(
+                run.pane_id.starts_with("paseo:agent-"),
+                "{id} {}",
+                run.pane_id
+            );
+        }
+        ids
+    }
+
+    const OC_FOREIGN_DIR: &str = "/elsewhere/other-project";
+
+    async fn oc_case(
+        usd: f64,
+        sessions: &[(&str, Option<&str>, bool)],
+        groups: Vec<Vec<OcRun>>,
+        logs: &LogSink,
+    ) -> BudgetCase {
+        let home = tempfile::tempdir().unwrap();
+        let db = db_of(&home);
+        let earlier = {
+            let r = rig_on(SqliteStore::open(&db).unwrap(), Config::default());
+            r.delivery.state.lock().unwrap().recovered = true;
+            let own = r._dir.path().join("proj-1").display().to_string();
+            let conn = oc_store(&r.delivery.homes);
+            for (id, parent, foreign) in sessions {
+                let dir = if *foreign {
+                    OC_FOREIGN_DIR
+                } else {
+                    own.as_str()
+                };
+                conn.execute(
+                    "INSERT INTO session VALUES (?1, 'prj', ?2, ?3, ?4, 0, 0)",
+                    rusqlite::params![id, parent, dir, format!("title {id}")],
+                )
+                .unwrap();
+            }
+            drop(conn);
+            let mut agents = 0;
+            let mut earlier = Vec::new();
+            for group in &groups {
+                earlier.extend(end_opencode_runs(&r, group, &mut agents).await);
+            }
+            earlier
+        };
+        budget_tick_after(home, db, earlier, usd, false, logs).await
+    }
+
+    fn oc_two_sessions() -> Vec<Vec<OcRun>> {
+        vec![
+            vec![oc_run(
+                "ses_1",
+                &[
+                    ("ses_1", -HOUR_MS, Some(40.0)),
+                    ("ses_1", 0, Some(1.0)),
+                    ("ses_1", HOUR_MS, Some(80.0)),
+                ],
+            )],
+            vec![oc_run(
+                "ses_2",
+                &[
+                    ("ses_2", -HOUR_MS, Some(40.0)),
+                    ("ses_2", 0, Some(2.0)),
+                    ("ses_2", HOUR_MS, Some(80.0)),
+                ],
+            )],
+        ]
+    }
+
+    const OC_OWN: [(&str, Option<&str>, bool); 2] =
+        [("ses_1", None, false), ("ses_2", None, false)];
+
+    #[tokio::test]
+    async fn wg38t_two_opencode_runs_under_a_budget_of_four_store_their_own_session_cost_and_send_all(
+    ) {
+        let (logs, _guard) = capture_logs();
+        let t = oc_case(4.0, &OC_OWN, oc_two_sessions(), &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_all_sent(&t, "oc-under");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-under"), (Some(3.0), 5));
+    }
+
+    #[tokio::test]
+    async fn wg38t_an_opencode_spend_equal_to_the_budget_holds_upkeep_and_sends_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = oc_case(3.0, &OC_OWN, oc_two_sessions(), &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 3 reached (3 spent today)",
+            "oc-equal",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-equal"), (Some(3.0), 2));
+    }
+
+    #[tokio::test]
+    async fn wg38t_an_opencode_spend_over_the_budget_holds_upkeep_and_sends_owner_work() {
+        let (logs, _guard) = capture_logs();
+        let t = oc_case(2.0, &OC_OWN, oc_two_sessions(), &logs).await;
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            "oc-over",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-over"), (Some(3.0), 2));
+    }
+
+    #[tokio::test]
+    async fn wg38t_a_follow_up_run_on_the_same_session_counts_only_its_own_window() {
+        let (logs, _guard) = capture_logs();
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run(
+                "ses_1",
+                &[("ses_1", 0, Some(2.0)), ("ses_1", HOUR_MS, Some(80.0))],
+            )],
+        ];
+        let t = oc_case(4.0, &OC_OWN, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), Some(2.0));
+        assert_eq!(t.before, Spend::Known(3.0));
+        assert_all_sent(&t, "oc-reuse");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-reuse"), (Some(3.0), 5));
+    }
+
+    #[tokio::test]
+    async fn wg38t_two_concurrent_runs_on_one_session_count_its_cost_once() {
+        let (logs, _guard) = capture_logs();
+        let groups = vec![vec![
+            oc_run("ses_1", &[("ses_1", 0, Some(1.0))]),
+            oc_run("ses_1", &[("ses_1", 1, Some(2.0))]),
+        ]];
+        let t = oc_case(4.0, &OC_OWN, groups, &logs).await;
+        let mut stored = vec![t.stored(&t.earlier[0]), t.stored(&t.earlier[1])];
+        stored.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(stored, vec![None, Some(3.0)]);
+        assert_eq!(t.before, Spend::AtLeast(3.0));
+        assert_all_sent(&t, "oc-overlap");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        assert_eq!(t.reconcile("oc-overlap"), (Some(3.0), 6));
+    }
+
+    #[tokio::test]
+    async fn wg38t_missing_and_out_of_window_sessions_read_unknown_and_the_budget_warns_once() {
+        let (logs, _guard) = capture_logs();
+        let groups = vec![
+            vec![oc_run("ses_1", &[("ses_1", 0, Some(1.0))])],
+            vec![oc_run("ses_none", &[("ses_2", 0, Some(9.0))])],
+            vec![oc_run(
+                "ses_2",
+                &[
+                    ("ses_2", -HOUR_MS, Some(40.0)),
+                    ("ses_2", HOUR_MS, Some(80.0)),
+                ],
+            )],
+        ];
+        let t = oc_case(2.0, &OC_OWN, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.stored(&t.earlier[1]), None);
+        assert_eq!(t.stored(&t.earlier[2]), None);
+        assert_eq!(t.before, Spend::AtLeast(1.0));
+        assert_all_sent(&t, "oc-unknown");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        let view = crate::upkeep::status(&t.r.engine).unwrap().limits;
+        assert_eq!(view.spent_today_usd, None);
+        assert_eq!(
+            view.warning.as_deref(),
+            Some("daily_budget_usd is set but run cost is unknown: budget not enforced")
+        );
+        assert_eq!(t.reconcile("oc-unknown"), (Some(1.0), 7));
+    }
+
+    #[tokio::test]
+    async fn wg38t_an_unknown_opencode_run_beside_a_known_part_over_the_budget_holds_upkeep() {
+        let (logs, _guard) = capture_logs();
+        let mut groups = oc_two_sessions();
+        groups.push(vec![oc_run("ses_none", &[])]);
+        let t = oc_case(2.0, &OC_OWN, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[2]), None);
+        assert_eq!(t.before, Spend::AtLeast(3.0));
+        assert_upkeep_held(
+            &t,
+            "[waggledance] queued: daily_budget_usd = 2 reached (3 spent today)",
+            "oc-at-least-over",
+        );
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-at-least-over"), (Some(3.0), 3));
+    }
+
+    #[tokio::test]
+    async fn wg38t_a_message_without_cost_reads_unknown_never_zero_or_priced_from_tokens() {
+        let (logs, _guard) = capture_logs();
+        let sessions = [
+            ("ses_1", None, false),
+            ("ses_2", None, false),
+            ("ses_3", None, false),
+        ];
+        let groups = vec![
+            vec![oc_run(
+                "ses_1",
+                &[("ses_1", 0, Some(1.0)), ("ses_1", 1, None)],
+            )],
+            vec![oc_run("ses_2", &[("ses_2", 0, None)])],
+            vec![oc_run("ses_3", &[("ses_3", 0, Some(2.0))])],
+        ];
+        let t = oc_case(4.0, &sessions, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), None);
+        assert_eq!(t.stored(&t.earlier[1]), None);
+        assert_eq!(t.stored(&t.earlier[2]), Some(2.0));
+        assert_eq!(t.before, Spend::AtLeast(2.0));
+        assert_all_sent(&t, "oc-no-cost");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 1);
+        assert_eq!(t.reconcile("oc-no-cost"), (Some(2.0), 7));
+    }
+
+    #[tokio::test]
+    async fn wg38t_a_child_session_cost_is_not_counted_on_its_parent_run() {
+        let (logs, _guard) = capture_logs();
+        let sessions = [("ses_1", None, false), ("ses_c", Some("ses_1"), false)];
+        let groups = vec![vec![oc_run(
+            "ses_1",
+            &[("ses_1", 0, Some(1.0)), ("ses_c", 1, Some(5.0))],
+        )]];
+        let t = oc_case(2.0, &sessions, groups, &logs).await;
+        assert_eq!(t.stored(&t.earlier[0]), Some(1.0));
+        assert_eq!(t.before, Spend::Known(1.0));
+        assert_all_sent(&t, "oc-child");
+        assert_eq!(logs.count(WG32T_NOT_ENFORCED), 0);
+        assert_eq!(t.reconcile("oc-child"), (Some(1.0), 5));
     }
 
     const CORR_P: &str = "corr-P";
