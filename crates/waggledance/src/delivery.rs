@@ -8024,4 +8024,217 @@ mod tests {
         );
         assert_eq!(r.started_tasks(), vec!["first".to_string()]);
     }
+
+    const LEAD_A: &str = "lead-a";
+
+    fn queue_p(r: &Rig, at: &str) {
+        let p = Run {
+            id: "run-p".into(),
+            project_id: "proj-1".into(),
+            pane_id: "paseo:pending".into(),
+            preset_label: None,
+            task: P_TASK.into(),
+            baseline: at.into(),
+            marker: String::new(),
+            status: "queued".into(),
+            created_at: at.into(),
+            updated_at: at.into(),
+        };
+        r.engine
+            .insert_run_with_request(&p, None, Some(CORR_P), None)
+            .unwrap();
+        r.engine
+            .set_run_expectation("run-p", &criteria(&["C1", "C2"]))
+            .unwrap();
+    }
+
+    fn held(r: &Rig, leader: &str) -> bool {
+        r.engine
+            .live_hold(leader, &now_rfc3339())
+            .unwrap()
+            .is_some()
+    }
+
+    async fn requeued_behind_a_held_leader(p_on_a: bool) -> (Rig, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.fake.add_leader(LEAD_A, "running", false);
+        r.engine
+            .set_hold(LEAD_A, "waiting on corr-Y", Some(120), &now_rfc3339())
+            .unwrap();
+        queue_p(&r, "2026-10-14T14:00:00Z");
+        r.fake.state.lock().unwrap().no_providers = true;
+        r.tick().await;
+        assert_eq!(r.status("run-p"), "queued");
+        assert_eq!(r.engine.run_attempts("run-p").unwrap(), Some(1));
+        assert_eq!(
+            r.engine.get_run("run-p").unwrap().unwrap().pane_id,
+            "paseo:pending"
+        );
+        assert!(r.started_tasks().is_empty());
+        if p_on_a {
+            r.engine
+                .set_run_pane("run-p", &format!("{PASEO_PANE_PREFIX}{LEAD_A}"))
+                .unwrap();
+        }
+        open_on(
+            &r,
+            "run-y",
+            "corr-Y",
+            &format!("{PASEO_PANE_PREFIX}{LEAD_A}"),
+            "working",
+            "2026-10-14T14:00:07Z",
+        );
+        (r, home)
+    }
+
+    async fn resent_once_and_done(r: &Rig) {
+        r.fake.state.lock().unwrap().no_providers = false;
+        ticks(r, 3).await;
+        assert_eq!(r.status("run-p"), "done");
+        assert_eq!(r.started_tasks(), vec![p_prompt()]);
+        assert_ne!(leader_of(r, "run-p"), LEAD_A);
+        assert_eq!(
+            r.engine.run_expectation("run-p").unwrap().criteria,
+            criteria(&["C1", "C2"]).criteria
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_a_requeued_run_is_resent_once_with_its_criteria_after_another_corrs_mail_frees_its_leader(
+    ) {
+        for p_on_a in [false, true] {
+            let (r, home) = requeued_behind_a_held_leader(p_on_a).await;
+            assert!(held(&r, LEAD_A));
+            mail_result(&home, "corr-Y");
+            assert!(!held(&r, LEAD_A), "p_on_a={p_on_a}");
+            resent_once_and_done(&r).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_delivery_resends_a_requeued_run_while_its_former_leader_is_still_held() {
+        for p_on_a in [false, true] {
+            let (r, _home) = requeued_behind_a_held_leader(p_on_a).await;
+            resent_once_and_done(&r).await;
+            assert!(held(&r, LEAD_A), "p_on_a={p_on_a}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_a_restart_between_the_requeue_and_the_mail_resends_the_run_once_with_its_criteria(
+    ) {
+        for p_on_a in [false, true] {
+            let (r, home) = requeued_behind_a_held_leader(p_on_a).await;
+            let r = reopened(r, &db_of(&home));
+            assert!(!r.delivery.state.lock().unwrap().recovered);
+            r.fake.state.lock().unwrap().no_providers = true;
+            let mut set = JoinSet::new();
+            r.delivery.tick(&mut set).await;
+            assert!(r.delivery.state.lock().unwrap().recovered);
+            assert_eq!(r.status("run-p"), "queued");
+            assert_eq!(r.status("run-y"), "working");
+            assert!(held(&r, LEAD_A));
+            mail_result(&home, "corr-Y");
+            assert!(!held(&r, LEAD_A), "p_on_a={p_on_a}");
+            finish(&mut set).await;
+            assert_eq!(r.status("run-y"), "done");
+            resent_once_and_done(&r).await;
+        }
+    }
+
+    async fn live_on_a_held_leader(
+        blocked: bool,
+        created_at: &str,
+    ) -> (Rig, tempfile::TempDir, JoinSet<()>) {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        root_workspace(&r);
+        r.engine
+            .set_hold("agent-1", "waiting on the child", Some(120), &now_rfc3339())
+            .unwrap();
+        queue_p(&r, created_at);
+        if blocked {
+            r.fake.state.lock().unwrap().run_after = Duration::from_millis(300);
+            r.fake.push_turn_end(TurnEnd::Permission);
+        }
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        if blocked {
+            for _ in 0..2000 {
+                if r.fake.state.lock().unwrap().agents.contains_key("agent-1") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            r.fake.set_permissions("agent-1", &["Bash"]);
+            for _ in 0..2000 {
+                if r.status("run-p") == "blocked" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(r.status("run-p"), "blocked");
+        } else {
+            until_header(&r, "run-p", "held: waiting on the child").await;
+            assert_eq!(r.status("run-p"), "working");
+        }
+        assert_eq!(leader_of(&r, "run-p"), "agent-1");
+        open_on(
+            &r,
+            "run-y",
+            "corr-Y",
+            &format!("{PASEO_PANE_PREFIX}agent-1"),
+            "working",
+            "2026-10-14T14:00:07Z",
+        );
+        (r, home, set)
+    }
+
+    #[tokio::test]
+    async fn probe_a_working_or_blocked_run_keeps_its_leaders_hold_until_its_own_result_mail() {
+        for blocked in [false, true] {
+            let live = if blocked { "blocked" } else { "working" };
+            let (r, home, mut set) = live_on_a_held_leader(blocked, "2026-10-14T14:00:00Z").await;
+            mail_result(&home, "corr-Y");
+            assert!(held(&r, "agent-1"), "{live}");
+            stays(&r, "run-p", live).await;
+            assert!(held(&r, "agent-1"), "{live}");
+            mail_result(&home, CORR_P);
+            assert!(!held(&r, "agent-1"), "{live}");
+            if blocked {
+                r.fake.set_permissions("agent-1", &[]);
+            }
+            finish(&mut set).await;
+            assert_eq!(r.status("run-p"), "done", "{live}");
+            assert_eq!(r.started_tasks(), vec![p_prompt()], "{live}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_mail_and_run_times_that_differ_only_in_fraction_length_order_as_instants() {
+        for (run_at, mail_at, reported) in [
+            ("2026-10-14T14:00:05.3Z", "2026-10-14T14:00:05Z", false),
+            ("2026-10-14T14:00:05Z", "2026-10-14T14:00:05.3Z", true),
+            ("2026-10-14T14:00:05.12Z", "2026-10-14T14:00:05.1Z", false),
+            ("2026-10-14T14:00:05.1Z", "2026-10-14T14:00:05.12Z", true),
+            ("2026-10-14T14:00:05.3Z", "2026-10-14T14:00:05.300Z", true),
+        ] {
+            let case = format!("run {run_at}, mail {mail_at}");
+            let (r, home, mut set) = live_on_a_held_leader(false, run_at).await;
+            r.engine
+                .insert_inbox_message("wd", CORR_P, "proj-1", "result", RESULT_BODY, mail_at)
+                .unwrap();
+            mail_result(&home, "corr-Y");
+            assert_eq!(held(&r, "agent-1"), !reported, "{case}");
+            if !reported {
+                stays(&r, "run-p", "working").await;
+                mail_result(&home, CORR_P);
+                assert!(!held(&r, "agent-1"), "{case}");
+            }
+            finish(&mut set).await;
+            assert_eq!(r.status("run-p"), "done", "{case}");
+        }
+    }
 }
