@@ -7707,6 +7707,12 @@ mod tests {
         #[cfg(unix)]
         DdLinkOut,
         #[cfg(unix)]
+        DdLinkOutBack,
+        #[cfg(unix)]
+        DdLinkSubBack,
+        #[cfg(unix)]
+        DdLinkSubUp,
+        #[cfg(unix)]
         DdLinkOutSub,
         #[cfg(unix)]
         DdChain,
@@ -7956,6 +7962,42 @@ mod tests {
                 std::fs::create_dir_all(base.join("proj-2")).unwrap();
                 link_inside(r, "link-out", &base.join("proj-2"));
                 (root.join("gone").join("..").join("link-out"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkOutBack => {
+                std::fs::create_dir_all(base.join("proj-2")).unwrap();
+                link_inside(r, "link-out", &base.join("proj-2"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("link-out")
+                        .join("..")
+                        .join("proj-2")
+                        .join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkSubBack => {
+                std::fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+                link_inside(r, "link-sub", &base.join("proj-2").join("sub"));
+                (
+                    root.join("gone")
+                        .join("..")
+                        .join("link-sub")
+                        .join("..")
+                        .join("x"),
+                    false,
+                )
+            }
+            #[cfg(unix)]
+            SessionDir::DdLinkSubUp => {
+                std::fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+                link_inside(r, "link-sub", &base.join("proj-2").join("sub"));
+                (
+                    root.join("gone").join("..").join("link-sub").join(".."),
+                    false,
+                )
             }
             #[cfg(unix)]
             SessionDir::DdLinkOutSub => {
@@ -8682,13 +8724,16 @@ mod tests {
     }
 
     #[cfg(unix)]
-    const WG44T_DOT_DOT: [(SessionDir, bool); 14] = [
+    const WG44T_DOT_DOT: [(SessionDir, bool); 17] = [
         (SessionDir::DotDotSiblingLink, false),
         (SessionDir::DotDotSiblingLinkSub, false),
         (SessionDir::DdSiblingLinkGoneBelow, false),
         (SessionDir::DotDotLinkOutWorktree, false),
         (SessionDir::DdLinkOut, false),
         (SessionDir::DdLinkOutSub, false),
+        (SessionDir::DdLinkOutBack, false),
+        (SessionDir::DdLinkSubBack, false),
+        (SessionDir::DdLinkSubUp, false),
         (SessionDir::DdChain, false),
         (SessionDir::DdChainWorktree, false),
         (SessionDir::DdDangling, false),

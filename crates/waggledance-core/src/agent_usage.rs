@@ -710,7 +710,14 @@ fn resolve(p: &Path) -> Option<PathBuf> {
             Component::ParentDir => {
                 resolved.pop();
             }
-            c => resolved.push(c.as_os_str()),
+            c => {
+                resolved.push(c.as_os_str());
+                match fs::symlink_metadata(&resolved) {
+                    Ok(_) => resolved = fs::canonicalize(&resolved).ok()?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return None,
+                }
+            }
         }
     }
     Some(resolved)
@@ -721,7 +728,7 @@ fn session_dir_is_local(cwd: &str, canonical_root: &Path) -> bool {
     if !cwd.is_absolute() {
         return false;
     }
-    let Some(resolved) = resolve(cwd).and_then(|p| resolve(&p)) else {
+    let Some(resolved) = resolve(cwd) else {
         return false;
     };
     let folded = match resolved.strip_prefix(canonical_root) {
@@ -1314,6 +1321,27 @@ mod tests {
         let inside = root.join("gone").join("..").join("link-out--wt--g");
         assert_eq!(window_total_under(dir.path(), &inside, &root), None);
         let kept = root.join("gone").join("..").join("kept--wt--h");
+        assert_eq!(window_total_under(dir.path(), &kept, &root), Some(0.75));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn window_cost_follows_every_existing_component_before_a_dot_dot_pops() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj-1");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(base.join("proj-2").join("sub")).unwrap();
+        std::os::unix::fs::symlink(base.join("proj-2"), root.join("link-out")).unwrap();
+        std::os::unix::fs::symlink(base.join("proj-2").join("sub"), root.join("link-sub")).unwrap();
+        let gone = root.join("gone").join("..");
+        let out = gone.join("link-out").join("..").join("proj-2").join("x");
+        assert_eq!(window_total_under(dir.path(), &out, &root), None);
+        let sub = gone.join("link-sub").join("..").join("x");
+        assert_eq!(window_total_under(dir.path(), &sub, &root), None);
+        let up = gone.join("link-sub").join("..");
+        assert_eq!(window_total_under(dir.path(), &up, &root), None);
+        let kept = gone.join("kept").join("..").join("x");
         assert_eq!(window_total_under(dir.path(), &kept, &root), Some(0.75));
     }
 
