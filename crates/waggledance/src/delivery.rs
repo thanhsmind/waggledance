@@ -1036,7 +1036,9 @@ impl Delivery {
             };
             match result {
                 Ok((id, end)) => {
-                    if !checked {
+                    if !checked && found.lock().unwrap().is_some() {
+                        finder.await;
+                    } else if !checked {
                         if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
                             olds.iter()
                                 .for_each(|old| self.retire(old.clone(), deadline));
@@ -2747,6 +2749,82 @@ mod tests {
         }
     }
 
+    struct EndsAfterSetMode {
+        inner: Arc<FakePaseo>,
+        asked: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl Paseo for EndsAfterSetMode {
+        async fn run_leaders(&self, project_id: &str, run_id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.run_leaders(project_id, run_id).await
+        }
+        async fn all_leaders(&self) -> paseo::Result<Vec<String>> {
+            self.inner.all_leaders().await
+        }
+        async fn inspect(&self, id: &str) -> paseo::Result<paseo::AgentState> {
+            self.inner.inspect(id).await
+        }
+        async fn children(&self, id: &str) -> paseo::Result<Vec<String>> {
+            self.inner.children(id).await
+        }
+        async fn workspaces(&self) -> paseo::Result<Vec<paseo::Workspace>> {
+            self.inner.workspaces().await
+        }
+        async fn providers(&self) -> paseo::Result<Vec<String>> {
+            self.inner.providers().await
+        }
+        fn stored_workspaces(&self) -> Vec<paseo::StoredWorkspace> {
+            self.inner.stored_workspaces()
+        }
+        async fn create_workspace(&self, path: &std::path::Path) -> paseo::Result<String> {
+            self.inner.create_workspace(path).await
+        }
+        async fn run_and_wait(
+            &self,
+            spec: &paseo::RunSpec,
+            timeout: Duration,
+        ) -> paseo::Result<(String, TurnEnd)> {
+            let ended = self.inner.run_and_wait(spec, timeout).await;
+            self.asked.notified().await;
+            ended
+        }
+        async fn send_and_wait(
+            &self,
+            id: &str,
+            text: &str,
+            timeout: Duration,
+        ) -> paseo::Result<TurnEnd> {
+            self.inner.send_and_wait(id, text, timeout).await
+        }
+        async fn send(&self, id: &str, text: &str) -> paseo::Result<()> {
+            self.inner.send(id, text).await
+        }
+        async fn wait(&self, id: &str, timeout: Duration) -> paseo::Result<TurnEnd> {
+            self.inner.wait(id, timeout).await
+        }
+        async fn logs_since(&self, id: &str, since: &str) -> paseo::Result<String> {
+            self.inner.logs_since(id, since).await
+        }
+        async fn archive(&self, id: &str) -> paseo::Result<()> {
+            self.inner.archive(id).await
+        }
+        async fn permit(&self, id: &str, req_id: &str, allow: bool) -> paseo::Result<()> {
+            self.inner.permit(id, req_id, allow).await
+        }
+        async fn permits(&self) -> paseo::Result<Vec<paseo::Permit>> {
+            self.inner.permits().await
+        }
+        async fn runtime_mode(&self, id: &str) -> paseo::Result<Option<String>> {
+            self.inner.runtime_mode(id).await
+        }
+        async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
+            let set = self.inner.set_mode(id, mode).await;
+            self.asked.notify_one();
+            set
+        }
+    }
+
     struct ThreeOffered {
         inner: Arc<FakePaseo>,
     }
@@ -2818,6 +2896,29 @@ mod tests {
         async fn set_mode(&self, id: &str, mode: &str) -> paseo::Result<()> {
             self.inner.set_mode(id, mode).await
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_ends_while_the_mode_check_settles_still_asks_for_the_mode_once() {
+        let mut r = rig();
+        root_workspace(&r);
+        r.fake.script_modes("agent-1", &[Some("default")], true);
+        r.set_logs("agent-1", "[User] build it\nbuilt\n");
+        let gated = Arc::new(EndsAfterSetMode {
+            inner: r.fake.clone(),
+            asked: tokio::sync::Notify::new(),
+        });
+        r.delivery.paseo = gated.clone();
+        r.queue("proj-1", "run-1", "build it", None);
+        r.tick().await;
+        assert_eq!(
+            set_modes(&r),
+            [("agent-1".to_string(), "bypassPermissions".to_string())]
+        );
+        assert_eq!(r.status("run-1"), "done");
+        assert!(r
+            .transcript("run-1")
+            .contains("leader agent-1 runs in mode default, asked bypassPermissions"));
     }
 
     #[tokio::test]
