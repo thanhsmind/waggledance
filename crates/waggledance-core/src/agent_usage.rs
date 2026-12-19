@@ -640,7 +640,7 @@ pub fn paseo_window_cost(
     let canonical_root = canonical(root);
     let local = own
         .iter()
-        .all(|r| session_dir_is_local(&r.cwd, root, &canonical_root));
+        .all(|r| session_dir_is_local(&r.cwd, &canonical_root));
     let events: Vec<&UsageEvent> = own
         .iter()
         .flat_map(|r| &r.events)
@@ -708,15 +708,11 @@ fn resolve(p: &Path) -> PathBuf {
     resolved
 }
 
-fn session_dir_is_local(cwd: &str, root: &Path, canonical_root: &Path) -> bool {
-    if cwd.is_empty() {
-        return false;
-    }
+fn session_dir_is_local(cwd: &str, canonical_root: &Path) -> bool {
     let cwd = Path::new(cwd);
-    if fold_worktree(&resolve(cwd)).starts_with(canonical_root) {
-        return true;
-    }
-    !cwd.components().any(|c| c == Component::ParentDir) && fold_worktree(cwd).starts_with(root)
+    cwd.is_absolute()
+        && (fold_worktree(&resolve(cwd)).starts_with(canonical_root)
+            || resolve(&fold_worktree(cwd)).starts_with(canonical_root))
 }
 
 fn fold_worktree(p: &Path) -> PathBuf {
@@ -1208,6 +1204,30 @@ mod tests {
         );
         let elsewhere = base.join("proj-2").join("removed");
         assert_eq!(window_total_under(dir.path(), &elsewhere, &link), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn window_cost_is_unknown_for_a_symlink_inside_the_root_into_another_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj-1");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(base.join("proj-2").join("x")).unwrap();
+        std::os::unix::fs::symlink(base.join("proj-2"), root.join("link-out")).unwrap();
+        let existing = root.join("link-out").join("x");
+        assert_eq!(window_total_under(dir.path(), &existing, &root), None);
+        let gone = root.join("link-out").join("gone");
+        assert_eq!(window_total_under(dir.path(), &gone, &root), None);
+        let inside = root.join("kept").join("x");
+        assert_eq!(window_total_under(dir.path(), &inside, &root), Some(0.75));
+    }
+
+    #[test]
+    fn window_cost_is_unknown_for_a_relative_session_directory() {
+        assert_eq!(window_total_in("crates/x", "/work/proj"), None);
+        assert_eq!(window_total_in("work/proj", "/work/proj"), None);
+        assert_eq!(window_total_in(".", "/work/proj"), None);
     }
 
     #[test]

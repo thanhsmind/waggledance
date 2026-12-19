@@ -7696,6 +7696,10 @@ mod tests {
         LinkOutDotDotProject,
         #[cfg(unix)]
         LinkInDotDotGone,
+        #[cfg(unix)]
+        LinkOut,
+        #[cfg(unix)]
+        LinkOutGone,
         Relative,
         Empty,
     }
@@ -7789,6 +7793,16 @@ mod tests {
                     false,
                 )
             }
+            #[cfg(unix)]
+            SessionDir::LinkOut => (
+                link_inside(r, "link-out", &base.join("proj-2")).join("x"),
+                true,
+            ),
+            #[cfg(unix)]
+            SessionDir::LinkOutGone => (
+                link_inside(r, "link-out", &base.join("proj-2")).join("gone"),
+                false,
+            ),
             SessionDir::Relative => (PathBuf::from("crates").join("x"), false),
             SessionDir::Empty => (PathBuf::new(), false),
         };
@@ -7996,6 +8010,19 @@ mod tests {
     #[tokio::test]
     async fn wg40t_a_relative_or_empty_session_directory_stores_null() {
         for at_dir in [SessionDir::Relative, SessionDir::Empty] {
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_opencode(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
+            let (logs, _guard) = capture_logs();
+            let t = wg38t2_pi(at_dir, &logs).await;
+            assert_foreign(&t, &logs, &format!("pi {at_dir:?}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg40t_repro_a_symlink_inside_the_root_into_another_project_stores_null() {
+        for at_dir in [SessionDir::LinkOut, SessionDir::LinkOutGone] {
             let (logs, _guard) = capture_logs();
             let t = wg38t2_opencode(at_dir, &logs).await;
             assert_foreign(&t, &logs, &format!("opencode {at_dir:?}"));
