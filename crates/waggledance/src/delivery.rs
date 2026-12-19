@@ -7718,6 +7718,37 @@ mod tests {
         LinkOutWorktree,
         #[cfg(unix)]
         LinkOutWorktreeGone,
+        #[cfg(unix)]
+        ChainOut,
+        #[cfg(unix)]
+        ChainOutGone,
+        #[cfg(unix)]
+        ChainOutWorktree,
+        #[cfg(unix)]
+        ChainOutWorktreeGone,
+        #[cfg(unix)]
+        ChainViaOutsideWorktree,
+        #[cfg(unix)]
+        ChainViaOutsideWorktreeGone,
+        #[cfg(unix)]
+        ChainBackInWorktree,
+        #[cfg(unix)]
+        ChainBackInWorktreeGone,
+        #[cfg(unix)]
+        LinkInWorktree,
+        #[cfg(unix)]
+        LinkInWorktreeGone,
+        #[cfg(unix)]
+        LinkBackInWorktree,
+        #[cfg(unix)]
+        LinkBackInWorktreeGone,
+        DoubleWorktree,
+        DoubleWorktreeGone,
+        DoubleWorktreeOfOther,
+        DoubleWorktreeOtherFirst,
+        WorktreeInWorktree,
+        WorktreeInOtherWorktree,
+        NestedInsideRoot,
         Relative,
         Empty,
     }
@@ -7861,6 +7892,80 @@ mod tests {
                 (root.join("link-out--wt--f").join("x"), false)
             }
             #[cfg(unix)]
+            SessionDir::ChainOut => (chain_out(r).join("x"), true),
+            #[cfg(unix)]
+            SessionDir::ChainOutGone => (chain_out(r).join("gone"), false),
+            #[cfg(unix)]
+            SessionDir::ChainOutWorktree => {
+                chain_out(r);
+                (root.join("chain-1--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainOutWorktreeGone => {
+                chain_out(r);
+                (root.join("chain-1--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainViaOutsideWorktree => {
+                link_at(&base.join("hop-out"), &base.join("proj-2"));
+                link_inside(r, "via-out", &base.join("hop-out"));
+                (root.join("via-out--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainViaOutsideWorktreeGone => {
+                link_at(&base.join("hop-out"), &base.join("proj-2"));
+                link_inside(r, "via-out", &base.join("hop-out"));
+                (root.join("via-out--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainBackInWorktree => {
+                chain_back_in(r);
+                (root.join("back-1--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::ChainBackInWorktreeGone => {
+                chain_back_in(r);
+                (root.join("back-1--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkInWorktree => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_inside(r, "link-in", &root.join("sub"));
+                (root.join("link-in--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkInWorktreeGone => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_inside(r, "link-in", &root.join("sub"));
+                (root.join("link-in--wt--f").join("x"), false)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkBackInWorktree => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_at(&base.join("back-out"), &root.join("sub"));
+                (base.join("back-out--wt--f"), true)
+            }
+            #[cfg(unix)]
+            SessionDir::LinkBackInWorktreeGone => {
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                link_at(&base.join("back-out"), &root.join("sub"));
+                (base.join("back-out--wt--f").join("x"), false)
+            }
+            SessionDir::DoubleWorktree => (base.join("proj-1--wt--a--wt--b"), true),
+            SessionDir::DoubleWorktreeGone => (base.join("proj-1--wt--a--wt--b").join("x"), false),
+            SessionDir::DoubleWorktreeOfOther => (base.join("proj-2--wt--a--wt--b"), true),
+            SessionDir::DoubleWorktreeOtherFirst => (base.join("proj-2--wt--proj-1--wt--b"), true),
+            SessionDir::WorktreeInWorktree => {
+                (base.join("proj-1--wt--a").join("inner--wt--b"), true)
+            }
+            SessionDir::WorktreeInOtherWorktree => {
+                (base.join("proj-2--wt--a").join("proj-1--wt--b"), true)
+            }
+            SessionDir::NestedInsideRoot => {
+                register_proj_2(r, root.join("nested"));
+                (root.join("nested").join("x"), true)
+            }
+            #[cfg(unix)]
             SessionDir::RelativeIntoRoot => {
                 let up: PathBuf = std::iter::repeat_n("..", 64).collect();
                 (up.join(root.strip_prefix("/").unwrap()).join("x"), true)
@@ -7885,6 +7990,28 @@ mod tests {
             r.engine.store.upsert_project(&project).unwrap();
         }
         root
+    }
+
+    #[cfg(unix)]
+    fn link_at(link: &std::path::Path, target: &std::path::Path) {
+        if link.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(target, link).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn chain_out(r: &Rig) -> PathBuf {
+        let base = r._dir.path();
+        link_inside(r, "chain-2", &base.join("proj-2"));
+        link_inside(r, "chain-1", &base.join("proj-1").join("chain-2"))
+    }
+
+    #[cfg(unix)]
+    fn chain_back_in(r: &Rig) -> PathBuf {
+        let base = r._dir.path();
+        std::fs::create_dir_all(base.join("proj-1").join("sub")).unwrap();
+        link_at(&base.join("hop-in"), &base.join("proj-1").join("sub"));
+        link_inside(r, "back-1", &base.join("hop-in"))
     }
 
     fn register_proj_2(r: &Rig, root: PathBuf) {
@@ -8176,6 +8303,93 @@ mod tests {
     #[tokio::test]
     async fn wg41t_repro_a_worktree_named_after_a_symlink_out_of_the_root_stores_null() {
         for at_dir in [SessionDir::LinkOutWorktree, SessionDir::LinkOutWorktreeGone] {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    const WG42T_FOREIGN_UNIX: [SessionDir; 6] = [
+        SessionDir::ChainOut,
+        SessionDir::ChainOutGone,
+        SessionDir::ChainOutWorktree,
+        SessionDir::ChainOutWorktreeGone,
+        SessionDir::ChainViaOutsideWorktree,
+        SessionDir::ChainViaOutsideWorktreeGone,
+    ];
+
+    #[cfg(unix)]
+    const WG42T_LOCAL_UNIX: [SessionDir; 6] = [
+        SessionDir::ChainBackInWorktree,
+        SessionDir::ChainBackInWorktreeGone,
+        SessionDir::LinkInWorktree,
+        SessionDir::LinkInWorktreeGone,
+        SessionDir::LinkBackInWorktree,
+        SessionDir::LinkBackInWorktreeGone,
+    ];
+
+    const WG42T_LOCAL: [SessionDir; 4] = [
+        SessionDir::DoubleWorktree,
+        SessionDir::DoubleWorktreeGone,
+        SessionDir::WorktreeInWorktree,
+        SessionDir::NestedInsideRoot,
+    ];
+
+    const WG42T_FOREIGN: [SessionDir; 3] = [
+        SessionDir::DoubleWorktreeOfOther,
+        SessionDir::DoubleWorktreeOtherFirst,
+        SessionDir::WorktreeInOtherWorktree,
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg42t_a_chain_of_two_symlinks_out_of_the_root_stores_null_with_or_without_a_worktree_suffix(
+    ) {
+        for at_dir in WG42T_FOREIGN_UNIX {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg42t_a_worktree_fold_that_lands_on_a_symlink_back_into_the_root_keeps_its_cost() {
+        for at_dir in WG42T_LOCAL_UNIX {
+            wg41t_both(at_dir, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn wg42t_a_worktree_name_nested_twice_of_the_project_keeps_its_cost() {
+        for at_dir in WG42T_LOCAL {
+            wg41t_both(at_dir, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn wg42t_a_worktree_name_nested_twice_of_another_project_stores_null() {
+        for at_dir in WG42T_FOREIGN {
+            wg41t_both(at_dir, false).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wg42t_every_earlier_table_case_reads_the_same_for_opencode_and_pi() {
+        for at_dir in [
+            SessionDir::LinkedRootWorktree,
+            SessionDir::LinkedRootGone,
+            SessionDir::DotDotGone,
+            SessionDir::Gone,
+            SessionDir::GoneWorktree,
+            SessionDir::LinkToRoot,
+            SessionDir::LinkedRootReal,
+            SessionDir::Subdir,
+            SessionDir::Worktree,
+            SessionDir::WorktreeSubdir,
+        ] {
+            let local = !matches!(at_dir, SessionDir::DotDotGone);
+            wg41t_both(at_dir, local).await;
+        }
+        for at_dir in WG38T2_FOREIGN {
             wg41t_both(at_dir, false).await;
         }
     }
