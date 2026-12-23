@@ -125,6 +125,8 @@ stdio (`waggledance mcp`) and exposes eight tools:
   commits only bee's files, and requires a non-empty `projects` list the human approved.
   `skillstation: true` adds `--skillstation` to every `bee onboard` call, so bee's skills are
   also published into the Skillstation hub.
+  Every call passes `SKILLSTATION_WORKSPACE` to bee, from the environment or from
+  `[skillstation] workspace` in `~/.waggledance/config.toml`; the report warns when neither is set.
 
 Drop the snippet from [`docs/waggledance-agents-template.md`](docs/waggledance-agents-template.md)
 into your project's `AGENTS.md` / `CLAUDE.md` so its agents know the supervisor tools exist.
@@ -224,7 +226,7 @@ waggledance setup <pi|openclaw>           # install an integration
 waggledance mail send --to ... --corr ... --kind ...   # a leader reports back
 waggledance hold --why ... [--minutes N]  # tell the daemon this leader is waiting
 waggledance upkeep run                    # run one scheduled-upkeep pass now
-waggledance bee upgrade [--apply] [--skillstation]  # upgrade bee across registered projects
+waggledance bee upgrade [--apply] [--skillstation]  # upgrade bee across registered projects; exits 1 when one fails
 waggledance config edit                   # edit ~/.waggledance/config.toml in $EDITOR
 ```
 

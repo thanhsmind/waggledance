@@ -25,8 +25,15 @@ pub struct Config {
     pub fleet: FleetConfig,
     pub limits: LimitsConfig,
     pub routing: RoutingConfig,
+    pub skillstation: SkillstationConfig,
     #[serde(default)]
     pub reply_routes: Vec<ReplyRouteConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SkillstationConfig {
+    pub workspace: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

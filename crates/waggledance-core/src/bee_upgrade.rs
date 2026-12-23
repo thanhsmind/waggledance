@@ -4,6 +4,7 @@ use crate::process::{run_with_deadline, RunError, RunOutput};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,6 +12,9 @@ use std::time::Duration;
 
 const SOURCE_MARKER: &str = "packages/bee/AGENTS.block.md";
 const OUTPUT_CAP: usize = 16 * 1024 * 1024;
+pub const SKILLSTATION_ENV: &str = "SKILLSTATION_WORKSPACE";
+const SKILL_ROOTS: [&str; 3] = [".claude/skills", ".agents/skills", ".opencode/skills"];
+const SKILL_STAMPS: [&str; 2] = [".bee-skills-version.json", ".bee-render.json"];
 const MANAGED_PREFIXES: [&str; 4] = [
     ".claude/skills/bee-",
     ".agents/skills/bee-",
@@ -23,7 +27,59 @@ pub struct UpgradeOptions {
     pub apply: bool,
     pub only: Vec<String>,
     pub skillstation: bool,
+    pub skillstation_workspace: Option<SkillstationWorkspace>,
     pub timeout: Duration,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct SkillstationWorkspace {
+    pub path: PathBuf,
+    pub source: WorkspaceSource,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceSource {
+    Environment,
+    Config,
+}
+
+pub fn skillstation_workspace(configured: &str) -> Option<SkillstationWorkspace> {
+    resolve_workspace(std::env::var_os(SKILLSTATION_ENV).as_deref(), configured)
+}
+
+fn resolve_workspace(env: Option<&OsStr>, configured: &str) -> Option<SkillstationWorkspace> {
+    let (path, source) = match env.filter(|v| !v.to_string_lossy().trim().is_empty()) {
+        Some(value) => (PathBuf::from(value), WorkspaceSource::Environment),
+        None => {
+            let raw = configured.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let path = match (raw.strip_prefix("~/"), dirs::home_dir()) {
+                (Some(rest), Some(home)) => home.join(rest),
+                _ => PathBuf::from(raw),
+            };
+            (path, WorkspaceSource::Config)
+        }
+    };
+    let path = std::path::absolute(&path).unwrap_or(path);
+    Some(SkillstationWorkspace { path, source })
+}
+
+fn workspace_warning(workspace: Option<&SkillstationWorkspace>) -> Option<String> {
+    match workspace {
+        None => Some(format!(
+            "{SKILLSTATION_ENV} is not set and config.toml has no [skillstation] workspace: \
+             bee cannot be told where the Skillstation hub is, so its skill result can differ"
+        )),
+        Some(w) if !w.path.is_dir() => Some(format!(
+            "the Skillstation workspace {} is not a readable folder: \
+             bee's skill result can differ",
+            w.path.display()
+        )),
+        Some(_) => None,
+    }
 }
 
 pub fn onboard_timeout(skillstation: bool) -> Duration {
@@ -40,6 +96,7 @@ impl Default for UpgradeOptions {
             apply: false,
             only: Vec::new(),
             skillstation: false,
+            skillstation_workspace: None,
             timeout: onboard_timeout(false),
         }
     }
@@ -60,7 +117,24 @@ pub struct UpgradeReport {
     pub target_version: Option<String>,
     pub applied: bool,
     pub skillstation: bool,
+    pub skillstation_workspace: Option<SkillstationWorkspace>,
+    pub warnings: Vec<String>,
     pub projects: Vec<ProjectUpgrade>,
+}
+
+impl UpgradeReport {
+    pub fn unfinished(&self) -> Vec<&str> {
+        self.projects
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.outcome,
+                    Outcome::Failed { .. } | Outcome::AppliedNotCommitted { .. }
+                )
+            })
+            .map(|p| p.id.as_str())
+            .collect()
+    }
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -73,18 +147,62 @@ pub struct ProjectUpgrade {
     pub to_version: Option<String>,
     pub notices: Vec<String>,
     pub outside_repo: Vec<String>,
+    pub skipped_skills: Vec<SkippedSkill>,
     pub outcome: Outcome,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct SkippedSkill {
+    pub skill: Option<String>,
+    pub target: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct FailedWrite {
+    pub path: String,
+    pub error: String,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
     UpToDate,
-    Pending { files: Vec<String> },
-    Upgraded { commit: String, files: Vec<String> },
-    AppliedNotCommitted { files: Vec<String>, error: String },
-    Skipped { reason: String, files: Vec<String> },
-    Failed { error: String },
+    Pending {
+        files: Vec<String>,
+    },
+    Upgraded {
+        commit: String,
+        files: Vec<String>,
+    },
+    AppliedNotCommitted {
+        files: Vec<String>,
+        error: String,
+    },
+    Skipped {
+        reason: String,
+        files: Vec<String>,
+    },
+    Failed {
+        error: String,
+        writes: Vec<FailedWrite>,
+        files: Vec<String>,
+    },
+}
+
+impl Outcome {
+    pub fn failed(error: impl Into<String>) -> Self {
+        Self::Failed {
+            error: error.into(),
+            writes: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+}
+
+struct BeeFailure {
+    error: String,
+    payload: Value,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -146,6 +264,10 @@ pub fn run(projects: &[Project], opts: &UpgradeOptions) -> Result<UpgradeReport,
         target_version: rows.iter().find_map(|r| r.to_version.clone()),
         applied: opts.apply,
         skillstation: opts.skillstation,
+        skillstation_workspace: opts.skillstation_workspace.clone(),
+        warnings: workspace_warning(opts.skillstation_workspace.as_ref())
+            .into_iter()
+            .collect(),
         projects: rows,
     })
 }
@@ -160,6 +282,7 @@ fn upgrade_project(p: &Project, source: &BeeSource, opts: &UpgradeOptions) -> Pr
         to_version: None,
         notices: Vec::new(),
         outside_repo: Vec::new(),
+        skipped_skills: Vec::new(),
         outcome: Outcome::UpToDate,
     };
     row.outcome = classify(&mut row, source, opts);
@@ -183,10 +306,7 @@ fn classify(row: &mut ProjectUpgrade, source: &BeeSource, opts: &UpgradeOptions)
     if !onboarding.is_file() {
         return skipped("no bee");
     }
-    row.from_version = std::fs::read_to_string(&onboarding)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| str_field(&v, "bee_version"));
+    row.from_version = recorded_version(&root);
     if same_path(&root, &source.root) {
         return skipped("bee source");
     }
@@ -203,9 +323,9 @@ fn classify(row: &mut ProjectUpgrade, source: &BeeSource, opts: &UpgradeOptions)
         return skipped("live bee session");
     }
 
-    let plan = match onboard(source, &root, false, opts.skillstation, t) {
+    let plan = match onboard(source, &root, false, opts) {
         Ok(plan) => plan,
-        Err(error) => return Outcome::Failed { error },
+        Err(failure) => return bee_failed(failure, Vec::new()),
     };
     row.to_version = str_field(&plan, "bee_version");
     row.notices = plan
@@ -219,78 +339,122 @@ fn classify(row: &mut ProjectUpgrade, source: &BeeSource, opts: &UpgradeOptions)
                 .collect()
         })
         .unwrap_or_default();
+    row.skipped_skills = skipped_skills(&plan);
     match plan.get("status").and_then(Value::as_str) {
         Some("up_to_date") => return Outcome::UpToDate,
         Some("changes_needed") => {}
-        _ => {
-            return Outcome::Failed {
-                error: status_error(&plan),
-            }
-        }
+        _ => return Outcome::failed(status_error(&plan)),
     }
-    let (files, outside) = expand_paths(&plan, &root);
+    let (files, outside) = expand_paths(&plan, "plan", &plan, &root);
     row.outside_repo = outside;
     if !opts.apply {
         return Outcome::Pending { files };
     }
-    apply(
-        &root,
-        source,
-        &files,
-        row.to_version.as_deref(),
-        opts.skillstation,
-        t,
-    )
+    apply(row, source, &plan, files, opts)
 }
 
 fn apply(
-    root: &Path,
+    row: &mut ProjectUpgrade,
     source: &BeeSource,
-    planned: &[String],
-    version: Option<&str>,
-    skillstation: bool,
-    t: Duration,
+    plan: &Value,
+    planned: Vec<String>,
+    opts: &UpgradeOptions,
 ) -> Outcome {
+    let root = row.root.clone();
+    let root = root.as_path();
+    let t = opts.timeout;
     match merge_or_rebase_in_progress(root, t) {
-        Err(error) => return Outcome::Failed { error },
+        Err(error) => return Outcome::failed(error),
         Ok(true) => return skipped("merge or rebase in progress"),
         Ok(false) => {}
     }
     let before = match dirty_paths(root, t) {
         Ok(set) => set,
-        Err(error) => return Outcome::Failed { error },
+        Err(error) => return Outcome::failed(error),
     };
-    let (managed, other): (BTreeSet<String>, BTreeSet<String>) = before
+    let other: Vec<String> = before
         .iter()
-        .filter(|p| under(p, planned))
+        .filter(|p| under(p, &planned) && !is_managed(p))
         .cloned()
-        .partition(|p| is_managed(p));
+        .collect();
     if !other.is_empty() {
         return Outcome::Skipped {
             reason: "uncommitted edits in files bee would write".to_string(),
-            files: other.into_iter().collect(),
+            files: other,
         };
     }
-    match onboard(source, root, true, skillstation, t) {
-        Ok(v) if v.get("status").and_then(Value::as_str) == Some("applied") => {}
-        Ok(v) => {
-            return Outcome::Failed {
+    let result = onboard(source, root, true, opts).and_then(|v| {
+        match v.get("status").and_then(Value::as_str) {
+            Some("applied") => Ok(v),
+            _ => Err(BeeFailure {
                 error: status_error(&v),
-            }
+                payload: v,
+            }),
         }
-        Err(error) => return Outcome::Failed { error },
-    }
-    let after = match dirty_paths(root, t) {
-        Ok(set) => set,
-        Err(error) => return Outcome::Failed { error },
+    });
+    let payload = match &result {
+        Ok(v) => v,
+        Err(failure) => &failure.payload,
     };
-    let files: Vec<String> = after
+    let (reported, outside) = expand_paths(payload, "applied", plan, root);
+    for path in outside {
+        if !row.outside_repo.contains(&path) {
+            row.outside_repo.push(path);
+        }
+    }
+    let mut wanted = planned;
+    wanted.extend(reported);
+    let after = dirty_paths(root, t);
+    let new_files = |set: &BTreeSet<String>| -> Vec<String> {
+        set.iter()
+            .filter(|p| !before.contains(*p) && under(p, &wanted))
+            .cloned()
+            .collect()
+    };
+    let payload = match result {
+        Ok(v) => v,
+        Err(failure) => {
+            return bee_failed(failure, after.as_ref().map(new_files).unwrap_or_default())
+        }
+    };
+    let after = match after {
+        Ok(set) => set,
+        Err(error) => return Outcome::failed(error),
+    };
+    if payload.pointer("/skills/skipped").is_some() {
+        row.skipped_skills = skipped_skills(&payload);
+    }
+    let version = row.to_version.as_deref();
+    let recorded = recorded_version(root);
+    if version.is_some() && recorded.as_deref() != version {
+        return Outcome::Failed {
+            error: format!(
+                "bee onboard reported applied, but .bee/onboarding.json still records {} and not {}",
+                recorded.as_deref().unwrap_or("no version"),
+                version.unwrap_or_default()
+            ),
+            writes: Vec::new(),
+            files: new_files(&after),
+        };
+    }
+    let (files, kept_back): (Vec<String>, Vec<String>) = after
         .iter()
-        .filter(|p| (!before.contains(*p) || managed.contains(*p)) && under(p, planned))
+        .filter(|p| under(p, &wanted) || (is_skill_stamp(p) && root.join(p).is_file()))
         .cloned()
-        .collect();
+        .partition(|p| !before.contains(p) || is_managed(p));
+    if !kept_back.is_empty() {
+        row.notices.push(format!(
+            "not committed, because these files had uncommitted edits before the upgrade: {}",
+            kept_back.join(", ")
+        ));
+    }
     if files.is_empty() {
-        return Outcome::UpToDate;
+        return match str_field(&payload, "recheck") {
+            Some(state) if state != "up_to_date" => Outcome::failed(format!(
+                "bee onboard reported applied but changed no file, and its recheck says {state}"
+            )),
+            _ => Outcome::UpToDate,
+        };
     }
 
     let pathspecs = files.join("\0").into_bytes();
@@ -335,13 +499,53 @@ fn apply(
     }
 }
 
+fn bee_failed(failure: BeeFailure, files: Vec<String>) -> Outcome {
+    let writes = rows(&failure.payload, "/failed")
+        .map(|item| FailedWrite {
+            path: str_field(item, "path").unwrap_or_default(),
+            error: str_field(item, "error").unwrap_or_default(),
+        })
+        .collect();
+    Outcome::Failed {
+        error: failure.error,
+        writes,
+        files,
+    }
+}
+
+fn skipped_skills(payload: &Value) -> Vec<SkippedSkill> {
+    rows(payload, "/skills/skipped")
+        .map(|item| SkippedSkill {
+            skill: str_field(item, "skill"),
+            target: str_field(item, "target"),
+            reason: str_field(item, "reason").unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn rows<'a>(payload: &'a Value, pointer: &str) -> impl Iterator<Item = &'a Value> {
+    payload
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+fn recorded_version(root: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(root.join(".bee/onboarding.json")).ok()?;
+    str_field(&serde_json::from_str::<Value>(&raw).ok()?, "bee_version")
+}
+
 fn onboard(
     source: &BeeSource,
     root: &Path,
     apply: bool,
-    skillstation: bool,
-    t: Duration,
-) -> Result<Value, String> {
+    opts: &UpgradeOptions,
+) -> Result<Value, BeeFailure> {
+    let failure = |error: String| BeeFailure {
+        error,
+        payload: Value::Null,
+    };
     let mut cmd = Command::new(&source.bin);
     cmd.current_dir(&source.root)
         .arg("onboard")
@@ -351,11 +555,15 @@ fn onboard(
     if apply {
         cmd.arg("--apply");
     }
-    if skillstation {
+    if opts.skillstation {
         cmd.arg("--skillstation");
     }
-    let out =
-        run_with_deadline(&mut cmd, None, t, OUTPUT_CAP).map_err(|e| describe("bee onboard", e))?;
+    match &opts.skillstation_workspace {
+        Some(workspace) => cmd.env(SKILLSTATION_ENV, &workspace.path),
+        None => cmd.env_remove(SKILLSTATION_ENV),
+    };
+    let out = run_with_deadline(&mut cmd, None, opts.timeout, OUTPUT_CAP)
+        .map_err(|e| failure(describe("bee onboard", e)))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let parsed = text.find('{').and_then(|i| {
         serde_json::Deserializer::from_str(&text[i..])
@@ -365,11 +573,22 @@ fn onboard(
     });
     match (out.ok, parsed) {
         (true, Some(v)) => Ok(v),
-        (false, Some(v)) => Err(status_error(&v)),
-        (_, None) => Err(format!(
-            "bee onboard printed no JSON: {}",
+        (false, Some(v)) => Err(BeeFailure {
+            error: format!("bee onboard {}: {}", exit_text(out.code), status_error(&v)),
+            payload: v,
+        }),
+        (_, None) => Err(failure(format!(
+            "bee onboard {} and printed no JSON: {}",
+            exit_text(out.code),
             first_lines(&out.stderr)
-        )),
+        ))),
+    }
+}
+
+fn exit_text(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("exited {code}"),
+        None => "was killed by a signal".to_string(),
     }
 }
 
@@ -381,16 +600,17 @@ fn status_error(v: &Value) -> String {
     }
 }
 
-fn expand_paths(plan: &Value, root: &Path) -> (Vec<String>, Vec<String>) {
-    let targets = plan
-        .pointer("/skills/targets")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+fn expand_paths(
+    payload: &Value,
+    key: &str,
+    plan: &Value,
+    root: &Path,
+) -> (Vec<String>, Vec<String>) {
+    let targets: Vec<&Value> = rows(plan, "/skills/targets").collect();
     let mut files = BTreeSet::new();
     let mut outside = BTreeSet::new();
-    for item in plan
-        .get("plan")
+    for item in payload
+        .get(key)
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -444,7 +664,14 @@ fn repo_relative(path: &Path, root: &Path) -> Option<String> {
 }
 
 fn is_managed(path: &str) -> bool {
-    path == ".bee/onboarding.json" || MANAGED_PREFIXES.iter().any(|p| path.starts_with(p))
+    path == ".bee/onboarding.json"
+        || MANAGED_PREFIXES.iter().any(|p| path.starts_with(p))
+        || is_skill_stamp(path)
+}
+
+fn is_skill_stamp(path: &str) -> bool {
+    path.rsplit_once('/')
+        .is_some_and(|(dir, name)| SKILL_ROOTS.contains(&dir) && SKILL_STAMPS.contains(&name))
 }
 
 fn under(path: &str, prefixes: &[String]) -> bool {
@@ -614,23 +841,26 @@ if [ "$5" = "--apply" ]; then
   echo new > "$root/AGENTS.md"
   echo x > "$root/.bee/expertise/x.md"
   echo skill > "$root/.claude/skills/bee-hive/SKILL.md"
+  echo '{"bee_version":"9.9.9"}' > "$root/.bee/onboarding.json"
   if [ -f stray ]; then echo stray > "$root/stray.txt"; fi
   echo '{"status":"applied","bee_version":"9.9.9"}'
   exit 0
 fi
 echo "bee: preamble"
 cat <<JSON
-{"status":"changes_needed","bee_version":"9.9.9","plan":[{"action":"update_agents_block","path":"AGENTS.md"},{"action":"copy_expertise","path":".bee/expertise/x.md"},{"action":"sync_skill","path":"bee-hive","target":"repo-claude"}],"skills":{"targets":[{"kind":"repo-claude","target_root":"$root/.claude/skills"}]},"notices":["n1"]}
+{"status":"changes_needed","bee_version":"9.9.9","plan":[{"action":"update_agents_block","path":"AGENTS.md"},{"action":"copy_expertise","path":".bee/expertise/x.md"},{"action":"sync_skill","path":"bee-hive","target":"repo-claude"},{"action":"write_onboarding","path":".bee/onboarding.json"}],"skills":{"targets":[{"kind":"repo-claude","target_root":"$root/.claude/skills"}]},"notices":["n1"]}
 JSON
 "#;
 
-    const PLANNED: [&str; 3] = [
+    const PLANNED: [&str; 4] = [
         ".bee/expertise/x.md",
+        ".bee/onboarding.json",
         ".claude/skills/bee-hive",
         "AGENTS.md",
     ];
-    const COMMITTED: [&str; 3] = [
+    const COMMITTED: [&str; 4] = [
         ".bee/expertise/x.md",
+        ".bee/onboarding.json",
         ".claude/skills/bee-hive/SKILL.md",
         "AGENTS.md",
     ];
@@ -707,6 +937,7 @@ JSON
             apply,
             only: Vec::new(),
             skillstation: false,
+            skillstation_workspace: None,
             timeout: Duration::from_secs(30),
         }
     }
@@ -715,6 +946,40 @@ JSON
     fn a_skillstation_onboard_gets_more_than_the_plain_deadline() {
         assert_eq!(onboard_timeout(false), Duration::from_secs(120));
         assert!(onboard_timeout(true) >= Duration::from_secs(900));
+    }
+
+    #[test]
+    fn the_workspace_comes_from_the_environment_then_config_and_blank_means_unknown() {
+        let env = |v: &'static str| Some(OsStr::new(v));
+        let picked = |w: Option<SkillstationWorkspace>| w.map(|w| (w.path, w.source));
+        assert_eq!(
+            picked(resolve_workspace(env("/env"), "/cfg")),
+            Some((PathBuf::from("/env"), WorkspaceSource::Environment))
+        );
+        assert_eq!(
+            picked(resolve_workspace(env(" "), "/cfg")),
+            Some((PathBuf::from("/cfg"), WorkspaceSource::Config))
+        );
+        assert_eq!(
+            picked(resolve_workspace(None, "~/hub")),
+            Some((
+                dirs::home_dir().unwrap().join("hub"),
+                WorkspaceSource::Config
+            ))
+        );
+        assert_eq!(resolve_workspace(None, "  "), None);
+    }
+
+    #[test]
+    fn only_the_marker_files_directly_under_a_skill_root_are_managed() {
+        for root in SKILL_ROOTS {
+            for stamp in SKILL_STAMPS {
+                assert!(is_managed(&format!("{root}/{stamp}")));
+                assert!(!is_managed(&format!("{root}/mine/{stamp}")));
+            }
+        }
+        assert!(!is_managed(".claude/skills/mine/SKILL.md"));
+        assert!(!is_managed(".bee-render.json"));
     }
 
     fn calls(src: &Project) -> String {
@@ -1252,7 +1517,7 @@ JSON
             ..opts(false)
         };
         let report = run(&[src, slow, next], &options).unwrap();
-        let Outcome::Failed { error } = &report.projects[0].outcome else {
+        let Outcome::Failed { error, .. } = &report.projects[0].outcome else {
             panic!("expected failed, got {:?}", report.projects[0].outcome);
         };
         assert!(error.contains("timed out"), "{error}");
@@ -1279,7 +1544,7 @@ JSON
         };
         let report = run(&[src.clone(), slow], &options).unwrap();
         assert!(
-            matches!(&report.projects[0].outcome, Outcome::Failed { error } if error.contains("timed out")),
+            matches!(&report.projects[0].outcome, Outcome::Failed { error, .. } if error.contains("timed out")),
             "{:?}",
             report.projects[0].outcome
         );

@@ -786,6 +786,9 @@ fn cmd_bee_upgrade(
         apply,
         only,
         skillstation,
+        skillstation_workspace: bee_upgrade::skillstation_workspace(
+            &engine.config.skillstation.workspace,
+        ),
         timeout: timeout
             .map(std::time::Duration::from_secs)
             .unwrap_or_else(|| bee_upgrade::onboard_timeout(skillstation)),
@@ -795,6 +798,14 @@ fn cmd_bee_upgrade(
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print!("{}", render_upgrade_text(&report));
+    }
+    let unfinished = report.unfinished();
+    if !unfinished.is_empty() {
+        anyhow::bail!(
+            "bee upgrade did not finish in {} project(s): {}",
+            unfinished.len(),
+            unfinished.join(", ")
+        );
     }
     Ok(())
 }
@@ -945,6 +956,12 @@ fn render_upgrade_text(report: &UpgradeReport) -> String {
         if report.source_dirty { " (dirty)" } else { "" },
         dash(&report.target_version),
     );
+    if let Some(w) = &report.skillstation_workspace {
+        out.push_str(&format!("skillstation workspace: {}\n", w.path.display()));
+    }
+    for warning in &report.warnings {
+        out.push_str(&format!("warning: {warning}\n"));
+    }
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for p in &report.projects {
         let word = status_word(&p.outcome);
@@ -954,7 +971,7 @@ fn render_upgrade_text(report: &UpgradeReport) -> String {
             Outcome::Upgraded { commit, files } => (Some(files.len()), commit.as_str()),
             Outcome::AppliedNotCommitted { files, error } => (Some(files.len()), error.as_str()),
             Outcome::Skipped { reason, files } => (Some(files.len()), reason.as_str()),
-            Outcome::Failed { error } => (None, error.as_str()),
+            Outcome::Failed { error, .. } => (None, error.as_str()),
         };
         out.push_str(&format!(
             "{}  {}  {}  {word}",
@@ -972,6 +989,27 @@ fn render_upgrade_text(report: &UpgradeReport) -> String {
             out.push_str(&format!("  {} notices", p.notices.len()));
         }
         out.push('\n');
+        if let Outcome::Failed { writes, files, .. } = &p.outcome {
+            for w in writes {
+                out.push_str(&format!("  could not write {}: {}\n", w.path, w.error));
+            }
+            if !files.is_empty() {
+                out.push_str(&format!(
+                    "  written but not committed: {}\n",
+                    files.join(", ")
+                ));
+            }
+        }
+        for s in &p.skipped_skills {
+            let target = s.target.as_deref().unwrap_or("-");
+            match &s.skill {
+                Some(skill) => out.push_str(&format!(
+                    "  skill left as it is: {skill} ({target}): {}\n",
+                    s.reason
+                )),
+                None => out.push_str(&format!("  skills not updated: {target}: {}\n", s.reason)),
+            }
+        }
         match counts.iter_mut().find(|(w, _)| *w == word) {
             Some((_, c)) => *c += 1,
             None => counts.push((word, 1)),
@@ -1308,6 +1346,7 @@ mod bee_upgrade_text_tests {
             to_version: Some("1.0.0".to_string()),
             notices: Vec::new(),
             outside_repo: Vec::new(),
+            skipped_skills: Vec::new(),
             outcome,
         }
     }
@@ -1321,6 +1360,8 @@ mod bee_upgrade_text_tests {
             target_version: Some("1.0.0".to_string()),
             applied,
             skillstation: false,
+            skillstation_workspace: None,
+            warnings: Vec::new(),
             projects,
         }
     }

@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use waggledance_core::bee;
+use waggledance_core::bee_upgrade::Outcome;
 use waggledance_core::config::{registry_db_path, resolve_data_dir, ReplyRouteConfig};
 use waggledance_core::domain::{LeaderRuntime, Project, RouteId, Run, TaskOrigin};
 use waggledance_core::engine::now_rfc3339;
@@ -828,6 +829,9 @@ fn handle_bee_upgrade(id: Option<Value>, engine: &Engine, args: &Value) -> Value
         apply,
         only,
         skillstation,
+        skillstation_workspace: waggledance_core::bee_upgrade::skillstation_workspace(
+            &engine.config.skillstation.workspace,
+        ),
         timeout: waggledance_core::bee_upgrade::onboard_timeout(skillstation),
     };
     let report = match waggledance_core::bee_upgrade::run(&projects, &opts) {
@@ -845,14 +849,32 @@ fn handle_bee_upgrade(id: Option<Value>, engine: &Engine, args: &Value) -> Value
         .map(|(status, n)| format!("{status} {n}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let text = format!("{} project(s): {per_status}", report.projects.len());
-    ok(
-        id,
-        json!({
-            "content": [{ "type": "text", "text": text }],
-            "structuredContent": structured
-        }),
-    )
+    let mut text = format!("{} project(s): {per_status}", report.projects.len());
+    for warning in &report.warnings {
+        text.push_str(&format!("\nwarning: {warning}"));
+    }
+    for p in &report.projects {
+        match &p.outcome {
+            Outcome::Failed { error, writes, .. } => {
+                text.push_str(&format!("\n{} failed: {error}", p.id));
+                for w in writes {
+                    text.push_str(&format!("\n  could not write {}: {}", w.path, w.error));
+                }
+            }
+            Outcome::AppliedNotCommitted { error, .. } => {
+                text.push_str(&format!("\n{} applied_not_committed: {error}", p.id));
+            }
+            _ => {}
+        }
+    }
+    let mut result = json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": structured
+    });
+    if !report.unfinished().is_empty() {
+        result["isError"] = json!(true);
+    }
+    ok(id, result)
 }
 
 fn handle_upkeep_sweep(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
