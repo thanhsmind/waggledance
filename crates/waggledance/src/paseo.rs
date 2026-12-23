@@ -57,6 +57,19 @@ pub enum PaseoError {
 
 pub type Result<T> = std::result::Result<T, PaseoError>;
 
+impl PaseoError {
+    pub fn unreachable(&self) -> bool {
+        matches!(
+            self,
+            PaseoError::Spawn { .. } | PaseoError::Timeout { .. } | PaseoError::Failed { .. }
+        )
+    }
+}
+
+pub async fn answers(paseo: &dyn Paseo) -> bool {
+    !matches!(paseo.all_leaders().await, Err(e) if e.unreachable())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentState {
     pub status: String,
@@ -648,6 +661,8 @@ pub fn detect(candidates: &[String], notes: Vec<String>) -> Detection {
 type Detected = std::collections::HashMap<Vec<String>, (std::time::Instant, Detection)>;
 static DETECTED: std::sync::LazyLock<std::sync::Mutex<Detected>> =
     std::sync::LazyLock::new(Default::default);
+static FAILING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Vec<String>>>> =
+    std::sync::LazyLock::new(Default::default);
 
 fn detect_cached(candidates: Vec<String>, notes: Vec<String>) -> Detection {
     let cache = || DETECTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -657,12 +672,17 @@ fn detect_cached(candidates: Vec<String>, notes: Vec<String>) -> Detection {
         }
     }
     let found = detect(&candidates, notes);
+    let failing = || FAILING.lock().unwrap_or_else(|e| e.into_inner());
     match &found.binary {
         Some(binary) => {
-            tracing::info!(binary, rejected = ?found.rejected, notes = ?found.notes, "Paseo CLI detected");
+            let recovered = failing().remove(&candidates);
+            tracing::info!(binary, recovered, rejected = ?found.rejected, notes = ?found.notes, "Paseo CLI detected");
             cache().insert(candidates, (std::time::Instant::now(), found.clone()));
         }
-        None => tracing::warn!(rejected = ?found.rejected, "no working Paseo CLI found"),
+        None if failing().insert(candidates) => {
+            tracing::warn!(rejected = ?found.rejected, "no working Paseo CLI found")
+        }
+        None => tracing::debug!(rejected = ?found.rejected, "no working Paseo CLI found"),
     }
     found
 }
@@ -1410,6 +1430,7 @@ pub mod fake {
         pub run_after: Duration,
         pub gone_after_run: bool,
         pub children: HashMap<String, Vec<String>>,
+        pub down: bool,
         pub calls: Vec<Call>,
     }
 
@@ -1548,6 +1569,21 @@ pub mod fake {
         fn record(&self, call: Call) {
             self.state.lock().unwrap().calls.push(call);
         }
+
+        pub fn set_down(&self, down: bool) {
+            self.state.lock().unwrap().down = down;
+        }
+
+        fn refused(&self, command: &str) -> Result<()> {
+            if self.state.lock().unwrap().down {
+                return Err(PaseoError::Failed {
+                    binary: "fake".into(),
+                    command: command.into(),
+                    status: "exit status: 1".into(),
+                });
+            }
+            Ok(())
+        }
     }
 
     #[async_trait]
@@ -1563,6 +1599,7 @@ pub mod fake {
         }
 
         async fn all_leaders(&self) -> Result<Vec<String>> {
+            self.refused("ls")?;
             let s = self.state.lock().unwrap();
             let mut ids: Vec<String> = s
                 .labelled
@@ -1576,6 +1613,7 @@ pub mod fake {
 
         async fn inspect(&self, id: &str) -> Result<AgentState> {
             self.record(Call::Inspect(id.to_string()));
+            self.refused("inspect")?;
             let s = self.state.lock().unwrap();
             s.agents.get(id).cloned().ok_or_else(|| PaseoError::Failed {
                 binary: "fake".into(),
@@ -1598,6 +1636,7 @@ pub mod fake {
 
         async fn workspaces(&self) -> Result<Vec<Workspace>> {
             self.record(Call::Workspaces);
+            self.refused("workspace")?;
             let s = self.state.lock().unwrap();
             if s.workspaces_fail {
                 return Err(PaseoError::Failed {
@@ -1634,6 +1673,7 @@ pub mod fake {
             _timeout: Duration,
         ) -> Result<(String, TurnEnd)> {
             self.record(Call::Run(spec.clone()));
+            self.refused("run")?;
             if self
                 .state
                 .lock()
@@ -1713,6 +1753,7 @@ pub mod fake {
 
         async fn wait(&self, id: &str, _timeout: Duration) -> Result<TurnEnd> {
             self.record(Call::Wait(id.to_string()));
+            self.refused("wait")?;
             self.next_turn_end("wait")
         }
 
