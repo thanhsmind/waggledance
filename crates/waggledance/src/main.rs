@@ -40,7 +40,62 @@ use clap::Parser;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+const PASEO_RETRY: Duration = Duration::from_secs(10);
+
+type PaseoProbe = Arc<dyn Fn(&waggledance_core::config::PaseoConfig) -> bool + Send + Sync>;
+
+struct PaseoGate {
+    handle: JoinHandle<()>,
+    ready: watch::Receiver<bool>,
+}
+
+async fn wait_for_paseo(
+    config: waggledance_core::config::PaseoConfig,
+    probe: PaseoProbe,
+    retry: Duration,
+    ready: watch::Sender<bool>,
+) {
+    let mut failures: u32 = 0;
+    loop {
+        let (probe, config) = (probe.clone(), config.clone());
+        let up = tokio::task::spawn_blocking(move || probe(&config))
+            .await
+            .unwrap_or(false);
+        if up {
+            if failures > 0 {
+                tracing::info!(
+                    failures,
+                    "Paseo answers after {failures} failed probe(s); starting delivery and heartbeat"
+                );
+            }
+            let _ = ready.send(true);
+            return;
+        }
+        if failures == 0 {
+            tracing::warn!(
+                "Paseo is not answering yet; delivery and heartbeat wait for it, probing every {}s",
+                retry.as_secs()
+            );
+        }
+        failures = failures.saturating_add(1);
+        tokio::time::sleep(retry).await;
+    }
+}
+
+async fn after_paseo(
+    mut ready: watch::Receiver<bool>,
+    started: Arc<AtomicU64>,
+    task: impl std::future::Future<Output = ()>,
+) {
+    if ready.wait_for(|up| *up).await.is_err() {
+        return;
+    }
+    started.fetch_add(1, Ordering::SeqCst);
+    task.await;
+}
 
 fn main() {
     // MCP speaks JSON-RPC on stdout; keep tracing on stderr and quiet by default.
@@ -112,6 +167,12 @@ pub struct TerminalBackground {
     wake: Mutex<Option<JoinHandle<()>>>,
     reply: Mutex<Option<JoinHandle<()>>>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
+    paseo_gate: Mutex<Option<PaseoGate>>,
+    paseo_probe: Mutex<Option<(PaseoProbe, Duration)>>,
+    delivery_starts: Arc<AtomicU64>,
+    heartbeat_starts: Arc<AtomicU64>,
+    #[cfg(test)]
+    stub_paseo_loops: AtomicBool,
     intake: Mutex<Option<JoinHandle<()>>>,
     upkeep: Mutex<Option<JoinHandle<()>>>,
     daily_upkeep: Mutex<Option<JoinHandle<()>>>,
@@ -250,18 +311,14 @@ impl TerminalBackground {
             herdr.clone(),
             engine.clone(),
         );
-        self.reconcile_delivery(
-            engine
-                .clone()
-                .filter(|e| paseo::paseo_available(&e.config.paseo)),
-        );
+        let paseo = engine
+            .clone()
+            .filter(|e| e.config.paseo.enabled != Some(false));
+        let ready = self.reconcile_paseo_gate(paseo.clone());
+        self.reconcile_delivery(paseo.clone(), ready.clone());
         self.reconcile_wake(engine.clone().filter(|e| wake::enabled(e)));
         self.reconcile_reply(engine.clone().filter(|e| reply::enabled(e)));
-        self.reconcile_heartbeat(
-            engine
-                .clone()
-                .filter(|e| wake::enabled(e) && paseo::paseo_available(&e.config.paseo)),
-        );
+        self.reconcile_heartbeat(paseo.filter(|e| wake::enabled(e)), ready);
         self.reconcile_intake(
             engine.clone().filter(|e| {
                 e.config.intake.enabled && !e.config.intake.user_email.trim().is_empty()
@@ -338,18 +395,119 @@ impl TerminalBackground {
         self.intake.lock().unwrap().is_some()
     }
 
-    fn reconcile_delivery(&self, engine: Option<Arc<waggledance_core::Engine>>) {
-        let mut slot = self.delivery.lock().unwrap();
+    fn reconcile_paseo_gate(
+        &self,
+        engine: Option<Arc<waggledance_core::Engine>>,
+    ) -> Option<watch::Receiver<bool>> {
+        let mut slot = self.paseo_gate.lock().unwrap();
         match (engine, slot.take()) {
-            (Some(_), Some(running)) => *slot = Some(running),
+            (Some(_), Some(gate)) => {
+                let ready = gate.ready.clone();
+                *slot = Some(gate);
+                Some(ready)
+            }
             (Some(engine), None) => {
+                let (probe, retry) =
+                    self.paseo_probe.lock().unwrap().clone().unwrap_or_else(|| {
+                        let probe: PaseoProbe = Arc::new(paseo::paseo_available);
+                        (probe, PASEO_RETRY)
+                    });
+                let (tx, ready) = watch::channel(false);
+                let handle = tokio::spawn(wait_for_paseo(
+                    engine.config.paseo.clone(),
+                    probe,
+                    retry,
+                    tx,
+                ));
+                *slot = Some(PaseoGate {
+                    handle,
+                    ready: ready.clone(),
+                });
+                Some(ready)
+            }
+            (None, Some(gate)) => {
+                gate.handle.abort();
+                None
+            }
+            (None, None) => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn set_paseo_probe(&self, probe: PaseoProbe, retry: Duration) {
+        *self.paseo_probe.lock().unwrap() = Some((probe, retry));
+        self.stub_paseo_loops.store(true, Ordering::SeqCst);
+    }
+
+    fn paseo_loop(
+        &self,
+        task: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        #[cfg(test)]
+        if self.stub_paseo_loops.load(Ordering::SeqCst) {
+            drop(task);
+            return Box::pin(std::future::pending());
+        }
+        Box::pin(task)
+    }
+
+    #[cfg(test)]
+    fn paseo_gate_running(&self) -> bool {
+        self.paseo_gate
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|g| !g.handle.is_finished())
+    }
+
+    #[cfg(test)]
+    fn delivery_starts(&self) -> u64 {
+        self.delivery_starts.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn heartbeat_starts(&self) -> u64 {
+        self.heartbeat_starts.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn delivery_alive(&self) -> bool {
+        self.delivery
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
+    }
+
+    #[cfg(test)]
+    fn heartbeat_alive(&self) -> bool {
+        self.heartbeat
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
+    }
+
+    fn reconcile_delivery(
+        &self,
+        engine: Option<Arc<waggledance_core::Engine>>,
+        ready: Option<watch::Receiver<bool>>,
+    ) {
+        let mut slot = self.delivery.lock().unwrap();
+        match (engine.zip(ready), slot.take()) {
+            (Some(_), Some(running)) => *slot = Some(running),
+            (Some((engine, ready)), None) => {
                 let task = delivery::Delivery::new(
                     Arc::new(paseo::PaseoCli::new(&engine.config.paseo)),
                     engine,
                     waggledance_core::config::resolve_data_dir(None),
                     self.notify_store.clone(),
                 );
-                *slot = Some(tokio::spawn(task.run()));
+                *slot = Some(tokio::spawn(after_paseo(
+                    ready,
+                    self.delivery_starts.clone(),
+                    self.paseo_loop(task.run()),
+                )));
             }
             (None, Some(running)) => running.abort(),
             (None, None) => {}
@@ -402,17 +560,25 @@ impl TerminalBackground {
         self.reply.lock().unwrap().is_some()
     }
 
-    fn reconcile_heartbeat(&self, engine: Option<Arc<waggledance_core::Engine>>) {
+    fn reconcile_heartbeat(
+        &self,
+        engine: Option<Arc<waggledance_core::Engine>>,
+        ready: Option<watch::Receiver<bool>>,
+    ) {
         let mut slot = self.heartbeat.lock().unwrap();
-        match (engine, slot.take()) {
+        match (engine.zip(ready), slot.take()) {
             (Some(_), Some(running)) => *slot = Some(running),
-            (Some(engine), None) => {
+            (Some((engine, ready)), None) => {
                 let task = heartbeat::Heartbeat::new(
                     Arc::new(paseo::PaseoCli::new(&engine.config.paseo)),
                     engine,
                     waggledance_core::config::resolve_data_dir(None),
                 );
-                *slot = Some(tokio::spawn(task.run()));
+                *slot = Some(tokio::spawn(after_paseo(
+                    ready,
+                    self.heartbeat_starts.clone(),
+                    self.paseo_loop(task.run()),
+                )));
             }
             (None, Some(running)) => running.abort(),
             (None, None) => {}
@@ -1299,6 +1465,157 @@ mod terminal_background_tests {
             Some(engine()),
         );
         assert!(!bg.delivery_running(), "paseo off stops delivery");
+    }
+
+    fn paseo_engine(enabled: Option<bool>) -> Arc<waggledance_core::Engine> {
+        let mut config = waggledance_core::Config::default();
+        config.paseo.enabled = enabled;
+        config.openclaw.agent_id = "wd".into();
+        Arc::new(waggledance_core::Engine::new(
+            waggledance_core::SqliteStore::open_in_memory().unwrap(),
+            config,
+        ))
+    }
+
+    fn scripted_paseo(bg: &TerminalBackground, up: bool) -> (Arc<AtomicBool>, Arc<AtomicU64>) {
+        let answers = Arc::new(AtomicBool::new(up));
+        let probes = Arc::new(AtomicU64::new(0));
+        let (a, p) = (answers.clone(), probes.clone());
+        bg.set_paseo_probe(
+            Arc::new(move |_| {
+                p.fetch_add(1, Ordering::SeqCst);
+                a.load(Ordering::SeqCst)
+            }),
+            Duration::from_millis(20),
+        );
+        (answers, probes)
+    }
+
+    async fn eventually(what: &str, check: impl Fn() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !check() {
+            assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn paseo_down_at_start_starts_delivery_and_heartbeat_once_it_answers_without_a_restart() {
+        let bg = TerminalBackground::new();
+        let (answers, probes) = scripted_paseo(&bg, false);
+        bg.reconcile(
+            &TerminalConfig::default(),
+            Arc::new(FakeHerdr::new()),
+            store(),
+            None,
+            Some(paseo_engine(None)),
+        );
+        eventually("the gate keeps probing", || {
+            probes.load(Ordering::SeqCst) >= 3
+        })
+        .await;
+        assert_eq!(bg.delivery_starts(), 0, "no delivery while Paseo is down");
+        assert_eq!(bg.heartbeat_starts(), 0, "no heartbeat while Paseo is down");
+        assert!(bg.paseo_gate_running());
+
+        answers.store(true, Ordering::SeqCst);
+        eventually("delivery and heartbeat start", || {
+            bg.delivery_starts() == 1 && bg.heartbeat_starts() == 1
+        })
+        .await;
+        assert!(bg.delivery_alive());
+        assert!(bg.heartbeat_alive());
+        eventually("the gate stops probing", || !bg.paseo_gate_running()).await;
+        let settled = probes.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(probes.load(Ordering::SeqCst), settled, "no probes once up");
+    }
+
+    #[tokio::test]
+    async fn a_paseo_outage_after_start_does_not_abort_running_delivery_or_heartbeat() {
+        let bg = TerminalBackground::new();
+        let (answers, _probes) = scripted_paseo(&bg, true);
+        let engine = paseo_engine(None);
+        let fake = Arc::new(FakeHerdr::new());
+        bg.reconcile(
+            &TerminalConfig::default(),
+            fake.clone(),
+            store(),
+            None,
+            Some(engine.clone()),
+        );
+        eventually("delivery and heartbeat start", || {
+            bg.delivery_starts() == 1 && bg.heartbeat_starts() == 1
+        })
+        .await;
+
+        answers.store(false, Ordering::SeqCst);
+        bg.reconcile(
+            &TerminalConfig::default(),
+            fake,
+            store(),
+            None,
+            Some(engine),
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(bg.delivery_alive(), "an outage must not abort delivery");
+        assert!(
+            bg.heartbeat_alive(),
+            "an outage must not abort the heartbeat"
+        );
+        assert_eq!(bg.delivery_starts(), 1, "delivery is not restarted");
+        assert_eq!(bg.heartbeat_starts(), 1, "the heartbeat is not restarted");
+    }
+
+    #[tokio::test]
+    async fn paseo_enabled_false_starts_no_gate_and_never_probes() {
+        let bg = TerminalBackground::new();
+        let (_answers, probes) = scripted_paseo(&bg, true);
+        bg.reconcile(
+            &TerminalConfig::default(),
+            Arc::new(FakeHerdr::new()),
+            store(),
+            None,
+            Some(paseo_engine(Some(false))),
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert!(!bg.paseo_gate_running());
+        assert!(!bg.delivery_running());
+        assert!(!bg.heartbeat_running());
+        assert_eq!(bg.delivery_starts() + bg.heartbeat_starts(), 0);
+    }
+
+    #[tokio::test]
+    async fn turning_paseo_off_stops_a_gate_that_is_still_waiting() {
+        let bg = TerminalBackground::new();
+        let (_answers, probes) = scripted_paseo(&bg, false);
+        let fake = Arc::new(FakeHerdr::new());
+        bg.reconcile(
+            &TerminalConfig::default(),
+            fake.clone(),
+            store(),
+            None,
+            Some(paseo_engine(None)),
+        );
+        eventually("the gate probes", || probes.load(Ordering::SeqCst) >= 1).await;
+        bg.reconcile(
+            &TerminalConfig::default(),
+            fake,
+            store(),
+            None,
+            Some(paseo_engine(Some(false))),
+        );
+        assert!(!bg.delivery_running());
+        assert!(!bg.heartbeat_running());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let stopped = probes.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            stopped,
+            "the gate stopped probing"
+        );
     }
 
     #[tokio::test]

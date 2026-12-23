@@ -31,6 +31,7 @@ const LEADER_RUNNING: [&str; 2] = ["running", "initializing"];
 const UNFINISHED: &str = "timeout";
 const UNREAD_LIMIT: u32 = 3;
 const LATE_REPLY: &str = "[waggledance] late reply";
+const PASEO_RETRY: Duration = Duration::from_secs(10);
 
 pub type NotifySlot = Arc<Mutex<Option<Arc<NotifyStore>>>>;
 
@@ -45,6 +46,7 @@ pub struct Delivery {
     permission_poll: Duration,
     mode_settle: Duration,
     mode_poll: Duration,
+    paseo_retry: Duration,
     bounds: Bounds,
     homes: AgentHomes,
 }
@@ -61,6 +63,8 @@ struct State {
     held: HashMap<String, Cap>,
     budget_warned: bool,
     sent_ms: HashMap<String, i64>,
+    paseo_down_since: Option<Instant>,
+    paseo_retry_at: Option<Instant>,
 }
 
 struct Notice {
@@ -256,6 +260,7 @@ impl Delivery {
             permission_poll: Duration::from_secs(10),
             mode_settle: Duration::from_secs(10),
             mode_poll: Duration::from_secs(1),
+            paseo_retry: PASEO_RETRY,
             bounds: Bounds::host(),
             homes: AgentHomes::default(),
         }
@@ -648,10 +653,17 @@ impl Delivery {
         }
         queue.sort_by_key(|(_, upkeep)| *upkeep);
         let mut capacity = self.capacity();
+        let mut answered = None;
         for (run, upkeep) in queue {
             if let Some((cap, why)) = capacity.refusal(&run.project_id, upkeep) {
                 self.hold(&run, cap, &why);
                 continue;
+            }
+            if answered.is_none() {
+                answered = Some(self.paseo_answers().await);
+            }
+            if answered == Some(false) {
+                break;
             }
             {
                 let mut s = self.state.lock().unwrap();
@@ -667,6 +679,40 @@ impl Delivery {
                 this.state.lock().unwrap().inflight.remove(&run.id);
             });
         }
+    }
+
+    async fn paseo_answers(&self) -> bool {
+        let now = Instant::now();
+        if self
+            .state
+            .lock()
+            .unwrap()
+            .paseo_retry_at
+            .is_some_and(|at| now < at)
+        {
+            return false;
+        }
+        let up = paseo::answers(self.paseo.as_ref()).await;
+        let mut s = self.state.lock().unwrap();
+        if up {
+            s.paseo_retry_at = None;
+            if let Some(since) = s.paseo_down_since.take() {
+                tracing::info!(
+                    "Paseo answers again after {}s; delivery resumes claiming queued runs",
+                    since.elapsed().as_secs()
+                );
+            }
+        } else {
+            if s.paseo_down_since.is_none() {
+                tracing::warn!(
+                    "Paseo is not answering; delivery leaves queued runs queued and retries every {}s",
+                    self.paseo_retry.as_secs()
+                );
+                s.paseo_down_since = Some(now);
+            }
+            s.paseo_retry_at = Some(now + self.paseo_retry);
+        }
+        up
     }
 
     fn is_upkeep(&self, run: &Run) -> bool {
@@ -1173,6 +1219,12 @@ impl Delivery {
                     return self.gone(name, run, agent, &format!("archived; {why}"))
                 }
                 Ok(_) => unread = 0,
+                Err(e) if e.unreachable() && !paseo::answers(self.paseo.as_ref()).await => {
+                    tracing::warn!(
+                        "delivery keeps run {} working: Paseo is not answering ({e})",
+                        run.id
+                    );
+                }
                 Err(e) => {
                     unread += 1;
                     if unread >= UNREAD_LIMIT {
@@ -1252,6 +1304,11 @@ impl Delivery {
                 }
                 Ok(s) if s.pending_permissions == 0 => return None,
                 Ok(_) => unread = 0,
+                Err(e) if e.unreachable() && !paseo::answers(self.paseo.as_ref()).await => {
+                    tracing::warn!(
+                        "delivery could not inspect leader {agent}: Paseo is not answering ({e})"
+                    );
+                }
                 Err(e) => {
                     tracing::warn!("delivery could not inspect leader {agent}: {e}");
                     unread += 1;
@@ -1818,6 +1875,7 @@ mod tests {
         delivery.permission_poll = Duration::from_millis(1);
         delivery.mode_settle = Duration::from_millis(10);
         delivery.mode_poll = Duration::from_millis(1);
+        delivery.paseo_retry = Duration::ZERO;
         Rig {
             fake,
             engine,
@@ -2524,6 +2582,53 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert!(notices[0].1.contains("(lost)"));
         assert_eq!(r.notice_state("run-1").as_deref(), Some("sent"));
+    }
+
+    #[tokio::test]
+    async fn a_paseo_outage_leaves_queued_runs_queued_and_delivers_them_once_paseo_answers() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.set_down(true);
+        r.queue("proj-1", "run-1", "one", None);
+        for _ in 0..=MAX_RUN_ATTEMPTS + 2 {
+            r.tick().await;
+            assert_eq!(r.status("run-1"), "queued");
+        }
+        assert_eq!(r.engine.run_attempts("run-1").unwrap().unwrap_or(0), 0);
+        assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
+
+        r.fake.set_down(false);
+        r.tick().await;
+        assert_eq!(r.status("run-1"), "done", "{}", r.transcript("run-1"));
+        assert_eq!(r.started_tasks(), vec!["one".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_run_outlives_a_paseo_outage_and_ends_once_paseo_answers() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(30);
+        r.fake.push_turn_end(TurnEnd::Other {
+            status: UNFINISHED.into(),
+            message: "still running".into(),
+        });
+        r.queue("proj-1", "run-1", "one", None);
+        let outage = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            r.fake.set_down(true);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let inspects = r
+                .fake
+                .calls()
+                .iter()
+                .filter(|c| matches!(c, Call::Inspect(_)))
+                .count();
+            assert!(inspects > UNREAD_LIMIT as usize, "{inspects} inspects");
+            assert_eq!(r.status("run-1"), "working");
+            r.fake.set_down(false);
+        };
+        tokio::join!(r.tick(), outage);
+        assert_eq!(r.status("run-1"), "done", "{}", r.transcript("run-1"));
     }
 
     #[tokio::test]
@@ -7445,6 +7550,7 @@ mod tests {
             let mut earlier = Vec::new();
             for group in &groups {
                 earlier.extend(end_opencode_runs(&r, group, &mut agents).await);
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
             earlier
         };
@@ -9156,6 +9262,7 @@ mod tests {
         delivery.permission_poll = Duration::from_millis(1);
         delivery.mode_settle = Duration::from_millis(10);
         delivery.mode_poll = Duration::from_millis(1);
+        delivery.paseo_retry = Duration::ZERO;
         Rig {
             fake: r.fake,
             engine,
