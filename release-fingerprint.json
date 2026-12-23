@@ -1,6 +1,6 @@
 {
-  "version": "0.5.10",
-  "shipped": "d403cc45b6000a704331539dc94cdf82d5c22952c312c27c0258ddea37b244d2",
+  "version": "0.5.9",
+  "shipped": "fccb992f7cb949eaefab64dd8557440527ca4d9924e9324e9ca6eac7a9da022d",
   "files": [
     "Cargo.lock",
     "Cargo.toml",
