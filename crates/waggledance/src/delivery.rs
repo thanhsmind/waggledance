@@ -7550,6 +7550,7 @@ mod tests {
             let mut earlier = Vec::new();
             for group in &groups {
                 earlier.extend(end_opencode_runs(&r, group, &mut agents).await);
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
             earlier
         };
