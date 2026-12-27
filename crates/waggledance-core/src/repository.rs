@@ -311,7 +311,23 @@ impl SqliteStore {
         let c = self.conn.lock().unwrap();
         let mut stmt = c.prepare(
             "SELECT d.depends_on, r.status,
-                    (SELECT verification FROM run_results WHERE run_id=d.depends_on AND stale=0 ORDER BY id DESC LIMIT 1)
+                    (SELECT verification FROM run_results WHERE run_id=d.depends_on AND stale=0 ORDER BY id DESC LIMIT 1),
+                    NOT EXISTS (
+                        SELECT 1 FROM inbox q
+                        WHERE q.kind='question' AND q.answered_at IS NULL
+                          AND (q.project_id IS NULL OR q.project_id=r.project_id)
+                          AND q.corr NOT IN (SELECT corr FROM tasks WHERE state='closed')
+                          AND (q.corr=r.id OR q.corr=r.request_id
+                               OR substr(r.request_id,1,length(q.corr)+1)=q.corr||':')
+                    )
+                    AND COALESCE((
+                        SELECT f.status FROM runs f
+                        WHERE f.project_id=r.project_id AND f.id<>d.run_id
+                          AND (f.id=r.id
+                               OR substr(f.request_id,1,length(r.id)+1)=r.id||':'
+                               OR substr(f.request_id,1,length(r.request_id)+1)=r.request_id||':')
+                        ORDER BY f.created_at DESC, f.rowid DESC LIMIT 1
+                    ),'')='done'
              FROM run_deps d LEFT JOIN runs r ON r.id=d.depends_on
              WHERE d.run_id=?1 ORDER BY d.rowid",
         )?;
@@ -320,6 +336,7 @@ impl SqliteStore {
                 run_id: row.get(0)?,
                 status: row.get(1)?,
                 verification: row.get(2)?,
+                settled: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)

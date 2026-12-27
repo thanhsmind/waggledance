@@ -2220,6 +2220,19 @@ mod tests {
             report.projects[0].detail,
             "knowledge, verify; not run daily: fix-at"
         );
+        let without_verify = daily_run(
+            &engine,
+            Probe::Due(vec![item("knowledge"), item("fix-at")]),
+            paths(),
+            &Recording::default(),
+            "2026-12-06T18:00:00Z",
+            true,
+        );
+        assert_eq!(without_verify.projects[0].outcome, "would-dispatch");
+        assert_eq!(
+            without_verify.projects[0].detail,
+            "knowledge; not run daily: fix-at"
+        );
         let only_other = daily_run(
             &engine,
             Probe::Due(vec![item("fix-at")]),

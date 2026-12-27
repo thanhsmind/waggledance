@@ -75,6 +75,7 @@ pub struct RunDependency {
     pub run_id: String,
     pub status: Option<String>,
     pub verification: Option<String>,
+    pub settled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,10 +99,10 @@ pub fn dependency_gate(deps: &[RunDependency]) -> DependencyGate {
             return DependencyGate::Blocked(format!("dependency {} {reason}", dep.run_id));
         }
     }
-    if deps
-        .iter()
-        .all(|d| d.verification.as_deref() == Some("verified"))
-    {
+    if deps.iter().all(|d| match d.verification.as_deref() {
+        Some(verification) => verification == "verified",
+        None => d.status.as_deref() == Some("done") && d.settled,
+    }) {
         DependencyGate::Ready
     } else {
         DependencyGate::Waiting
