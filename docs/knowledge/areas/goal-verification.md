@@ -23,12 +23,22 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - `content_digest` canonicalizes key order itself because the workspace enables serde_json `preserve_order`, which makes a plain `Value` print in input order.
 - The fixtures under `tests/fixtures/bee-result-v1/` are WD-authored placeholders until Beehive's real CLI output replaces them. Find the expected verdict per file in the fixture README.
 
+## A run without a verdict (2026-12-27)
+
+- Read when: a run reads `no-verdict`, a dependent run started without a verdict, or `result ingest --fetch` answers `ingested: false`.
+- Bee drops `bee verify`, `bee verdict` and `bee nav` (owner decision 2026-12-27, relayed by the beehive leader), so most runs will never have a verdict. `no-verdict` means nothing is stored; `unverified` means a stored verdict fell short. Only the second one is a failure.
+- `no-verdict` blocks nothing: a dependency that is `done` with no verdict is met once it is settled, `task accept` needs no override (the note says no verdict was stored), the nightly review skips the run, and the report counts it under `no_verdict`. A stored `unverified` still holds a dependent and a stored `rejected` still blocks it.
+- Settled means no unanswered question on the dependency's corr and its newest reply or redo run (`<corr>:<n>`) `done`. A leader that asks the user something still ends its run `done`; the missing verdict used to hold the dependent by accident, so without this rule it would start before the human answers.
+- A goal whose required runs are done, some without a verdict, and whose artifacts are complete reads `no-verdict`, never `verified`: nobody proved it. An open or lost run without a verdict still keeps the goal unverified and is named by its run status.
+- Bee answers a command it does not have with exit 1 and `"kind":"unknown_command"` on stdout, the same exit code `verdict show` uses for "no verdict stored". Match the kind, not the code. `--fetch` and `--check` then store nothing and return the run as it reads now.
+- Cost: a dependent no longer waits for a late verdict. With a bee that still has `verdict`, ingest the verdict before the dependency ends if the dependent must wait for it.
+
 ## Storage and display (record-only, D14)
 
 - `verification.rs` ingests a result and never writes run status: a result for a terminal run is stored with `late=1` and the run stays terminal. Run state, verification and acceptance are three separate reads; `done` is not verified.
 - A Bee acceptance state `not_required` reads pending on every surface (ingest, show, runs), per CONTEXT D3 and protocol-v1 section 5; `AcceptanceState` has no `NotRequired` value, so no surface can print it.
 - The expectation comes from the run row (`expected_revision`, `criteria`). When a run has no stored criteria, ingest requires every criterion id the result itself lists. Guess: a result listing none then verifies on project and request match alone; dispatch should store criteria (wd.request/v1) so this fallback stops mattering.
-- `run_acceptance.actor` has a CHECK of `human`, so no auto path can write acceptance. `task accept` refuses unverified runs unless `--override-unverified`; the override is kept in the note. Adding any acceptance caller means passing through `verification::accept`.
+- `run_acceptance.actor` has a CHECK of `human`, so no auto path can write acceptance. `task accept` refuses runs with a stored unverified or rejected verdict unless `--override-unverified`; the override is kept in the note. Adding any acceptance caller means passing through `verification::accept`.
 - Fetching runs one fixed argv built from `BEE_RESULT_ARGV` plus the request id, validated to `[A-Za-z0-9._:-]{1,128}`. The verb name is unconfirmed by Beehive; change it only in that const.
 - Ingest stores the derived reasons, `ClaimMismatch` included, beside `bee_claim`, so a lagging claim shows in the row's reasons.
 
@@ -53,7 +63,7 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - Read when: a queued run never starts, a run sits `blocked` with a dependency reason, or a replayed request_id seems to lose its `depends_on`.
 - Only a leader run can wait: it is the one path that sits `queued` for delivery. `depends_on` with a pane or preset target is refused, because that dispatch sends at once and has no queued state to hold.
 - The run row and its `run_deps` rows are written in one transaction (`insert_leader_run_after`). A second write after the insert left a window where a delivery tick could send the run before its dependencies existed. A replayed request_id inserts nothing, dependencies included.
-- Delivery decides in `dependencies_met` through the pure `dependency_gate` in `domain.rs`: all dependencies verified is Ready, one rejected, lost, dismissed, timeout or missing is Blocked (the run goes `blocked` with a reason naming it, never sent), anything else waits. A dependency that is `done` but unverified waits indefinitely: a late bee.result can still verify it.
+- Delivery decides in `dependencies_met` through the pure `dependency_gate` in `domain.rs`: every dependency either verified, or done and settled with no stored verdict, is Ready, one rejected, lost, dismissed, timeout or missing is Blocked (the run goes `blocked` with a reason naming it, never sent), anything else waits. A dependency that is `done` with a stored unverified verdict waits indefinitely: a later verdict can still verify it.
 - A cycle cannot form among stored rows, since a new run has no dependents yet; the only cycle a dispatch can ask for is a run naming its own request_id, refused as a cycle before any row is written. Revisit this if a verb ever edits dependencies of an existing run.
 
 ## Report (D7)
@@ -85,7 +95,7 @@ Read when: a run shows the wrong verification, a result is stored as unverified 
 - Read when: a nightly review dispatched twice, a project got no signal, or the trigger seems to need a schedule.
 - The event id is the idempotency key: its stored report is returned verbatim and nothing dispatches. A dispatch error aborts before the report is stored, so a replay finishes the rest; the per-project request id `nightly:<event>:<project>` makes the projects already sent dedup to their existing run. The id may not contain a colon, which keeps that derivation unambiguous and keeps the dispatch out of the WD hand-off path.
 - WD never schedules this: the assistant's own 23:30 trigger calls the verb. No timer, cron or upkeep entry was added, and none should be to make it self-run.
-- The window starts at the previous review's `created_at` (else 24 hours, or `--since`). A `done` run counts as a failure when its latest result is not verified; an open run when it is stale. The stale rule duplicates `report.rs`; share it if either changes.
+- The window starts at the previous review's `created_at` (else 24 hours, or `--since`). A `done` run counts as a failure when a result is stored and the latest one is not verified; an open run when it is stale. The stale rule duplicates `report.rs`; share it if either changes.
 - The re-measure compares failure counts per project with the previous stored report, so a project with no failures now still shows `current: 0`.
 
 ## Provider routing (D11)

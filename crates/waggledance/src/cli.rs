@@ -137,7 +137,7 @@ pub enum Command {
         #[arg(
             long = "depends-on",
             requires = "leader",
-            help = "Run id or request id of this project that must be verified before this leader run is sent (repeatable)"
+            help = "Run id or request id of this project that must be done, and verified when a bee verdict is stored for it, before this leader run is sent (repeatable)"
         )]
         depends_on: Vec<String>,
         #[arg(
@@ -213,7 +213,7 @@ pub enum Command {
         req_id: Option<String>,
         #[arg(
             long,
-            help = "Accept even though the run is not verified; recorded in the acceptance note"
+            help = "Accept even though the stored verdict is unverified or rejected; recorded in the acceptance note. A run with no verdict needs no override"
         )]
         override_unverified: bool,
         #[command(flatten)]
@@ -238,7 +238,7 @@ pub enum Command {
         out: OutputArgs,
     },
     #[command(
-        about = "Print a verification report over the last N days, per project and in total: verified, unverified, rejected, lost, timeout, stale, redo, human wait time and cost."
+        about = "Print a verification report over the last N days, per project and in total: verified, unverified, rejected, no verdict, lost, timeout, stale, redo, human wait time and cost."
     )]
     Report {
         #[arg(long, default_value_t = 7, help = "Window in days")]
@@ -399,7 +399,7 @@ pub enum ResultAction {
         #[arg(
             long,
             conflicts_with = "check",
-            help = "Ask the project's bee for its stored verdict by request id"
+            help = "Ask the project's bee for its stored verdict by request id; stores nothing when that bee has no `verdict` command"
         )]
         fetch: bool,
         #[arg(
@@ -409,7 +409,7 @@ pub enum ResultAction {
         check: bool,
     },
     #[command(
-        about = "Author and store the bee-verify-request/1 for a run, then print it for `bee verdict check --request`; a stored request is never replaced."
+        about = "Author and store the bee-verify-request/1 for a run, then print it for `bee verdict check --request` on a bee that still has that command; a stored request is never replaced."
     )]
     Request {
         #[arg(long, help = "Run id or request id")]

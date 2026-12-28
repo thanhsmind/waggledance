@@ -17,6 +17,7 @@ struct Tally {
     runs: u64,
     verified: u64,
     unverified: u64,
+    no_verdict: u64,
     rejected: u64,
     lost: u64,
     timeout: u64,
@@ -35,7 +36,8 @@ impl Tally {
         match run.verification.as_deref() {
             Some("verified") => self.verified += 1,
             Some("rejected") => self.rejected += 1,
-            _ => self.unverified += 1,
+            Some(_) => self.unverified += 1,
+            None => self.no_verdict += 1,
         }
         match run.status.as_str() {
             "lost" => self.lost += 1,
@@ -94,6 +96,7 @@ impl Tally {
             "runs": self.runs,
             "verified": self.verified,
             "unverified": self.unverified,
+            "no_verdict": self.no_verdict,
             "rejected": self.rejected,
             "lost": self.lost,
             "timeout": self.timeout,
@@ -171,7 +174,7 @@ pub fn aggregate(rows: &[ReportRun], now: OffsetDateTime, days: i64) -> Value {
         "days": days,
         "rules": {
             "window": "runs created or updated in the window, plus every open run",
-            "verified": "latest stored bee result verdict; a run with no result counts as unverified",
+            "verified": "latest stored bee result verdict; unverified means a stored verdict fell short, a run with no stored verdict counts as no_verdict and is not a failure",
             "stale": "open run (queued, working, blocked) whose latest of last_signal_at and updated_at is older than 24h",
             "redo": "run with follow_up_of set, or attempts greater than 1",
             "human_wait": "time between an applied transition into blocked and the next applied transition out, an open block counts to now; median is over runs that were ever blocked, rounded down",
@@ -336,7 +339,8 @@ mod tests {
         assert_eq!(alpha["runs"], 4);
         assert_eq!(alpha["verified"], 1);
         assert_eq!(alpha["rejected"], 1);
-        assert_eq!(alpha["unverified"], 2);
+        assert_eq!(alpha["unverified"], 0);
+        assert_eq!(alpha["no_verdict"], 2);
         assert_eq!(alpha["lost"], 1);
         assert_eq!(alpha["timeout"], 0);
         assert_eq!(alpha["stale"], 0);
@@ -349,7 +353,8 @@ mod tests {
         let beta = project(&report, "beta");
         assert_eq!(beta["runs"], 4);
         assert_eq!(beta["verified"], 0);
-        assert_eq!(beta["unverified"], 4);
+        assert_eq!(beta["unverified"], 0);
+        assert_eq!(beta["no_verdict"], 4);
         assert_eq!(beta["lost"], 0);
         assert_eq!(beta["timeout"], 1);
         assert_eq!(beta["stale"], 2);
@@ -362,7 +367,8 @@ mod tests {
         let total = &report["total"];
         assert_eq!(total["runs"], 8);
         assert_eq!(total["verified"], 1);
-        assert_eq!(total["unverified"], 6);
+        assert_eq!(total["unverified"], 0);
+        assert_eq!(total["no_verdict"], 6);
         assert_eq!(total["rejected"], 1);
         assert_eq!(total["lost"], 1);
         assert_eq!(total["timeout"], 1);
@@ -550,6 +556,8 @@ mod tests {
         verdict(&engine, "u", "alpha", "unverified");
         let report = report(&engine);
         assert_eq!(report["total"]["verified"], 0);
+        assert_eq!(report["total"]["unverified"], 1);
+        assert_eq!(report["total"]["no_verdict"], 0);
         assert_eq!(report["total"]["cost_per_verified"], "undetermined");
         let now = at("2026-12-18T12:00:00Z");
         let mut rows = engine.store.report_rows("2026-12-11T12:00:00Z").unwrap();
@@ -643,6 +651,7 @@ mod tests {
             "fallbacks",
             "human_wait",
             "lost",
+            "no_verdict",
             "providers",
             "redo",
             "rejected",

@@ -347,7 +347,7 @@ fn dispatch_schema() -> Value {
                 "leader": { "type": "boolean", "description": "true sends the task to the project's Paseo leader — mutually exclusive with preset and pane_id" },
                 "task": { "type": "string", "description": "The task text sent to the agent" },
                 "request_id": { "type": "string", "description": "Caller-chosen id for this request — pass one on every call so a retry never sends twice" },
-                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "With leader: true only — run_ids or request_ids of this project's runs that must all be verified before this run is sent; the run waits queued, a dependency that ends rejected, lost, dismissed or timeout blocks it, and an unknown id or a cycle is refused" },
+                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "With leader: true only — run_ids or request_ids of this project's runs that must all be done before this run is sent, and verified when a bee verdict is stored for them; the run waits queued, a dependency that ends rejected, lost, dismissed or timeout blocks it, and an unknown id or a cycle is refused" },
                 "follow_up_of": { "type": "string", "description": "With leader: true only — the run_id or request_id of a run in this project whose leader should take this task as a follow-up instead of a new leader" },
                 "handoff": { "type": "boolean", "description": "With leader: true and follow_up_of — true starts a fresh leader that takes over that run's family and retires the older leader; false opts out of the automatic handoff" },
                 "steer": { "type": "boolean", "description": "With leader: true and follow_up_of — true sends the task to that run's leader as a context-only note about nearby work, never as work to build; never with handoff: true" },
@@ -420,7 +420,7 @@ fn task_schema() -> Value {
                 "action": { "type": "string", "enum": ["reply", "redo", "accept", "allow", "deny", "dismiss"] },
                 "text": { "type": "string", "description": "The user's words — required for reply and redo" },
                 "req_id": { "type": "string", "description": "The permission request to answer — allow and deny only" },
-                "override_unverified": { "type": "boolean", "description": "accept only: accept a run whose verification is not verified; the override is recorded in the acceptance note" }
+                "override_unverified": { "type": "boolean", "description": "accept only: accept a run whose stored verdict is unverified or rejected; a run with no verdict needs no override; the override is recorded in the acceptance note" }
             },
             "required": ["corr", "action"]
         }
@@ -431,7 +431,7 @@ fn report_schema() -> Value {
     json!({
         "name": "waggledance_report",
         "description": "Verification report over the last `days` days (default 7), per project and in total: \
-    verified, unverified, rejected, lost, timeout, stale (open and silent over 24h), redo count, human wait time \
+    verified, unverified, rejected, no_verdict (nothing stored, not a failure), lost, timeout, stale (open and silent over 24h), redo count, human wait time \
     (sum and median) and cost. Cost with no per-run data reads `unknown`; cost per verified goal reads \
     `undetermined` when nothing is verified. The `rules` key names how each number is derived.",
         "inputSchema": {
@@ -454,7 +454,8 @@ fn result_schema() -> Value {
     `request` authors and stores the run's bee-verify-request/1 (goal_id, task_id, event_id, profile, criteria and optional \
     expected_revision, ci_required, ci_checks, depends_on), never replaces a stored one, and returns it; a run with no \
     stored request is never verified; \
-    `show` returns the stored verification, reasons and result. A run with no stored result reads unverified.",
+    `show` returns the stored verification, reasons and result. A run with no stored result reads no-verdict, which blocks nothing. When the project's bee has no \
+    `verdict` command, `fetch` and `check` store nothing and return ingested: false with the reason.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -535,7 +536,8 @@ fn goal_schema() -> Value {
         "description": "Cross-project goal verification. `create` lists the required tasks (project:task_id) and \
     required artifact kinds; `attach` binds a task to its run; `artifact` records an artifact of a kind for a subject \
     (for example a meeting id); `show` returns the verdict. A goal is verified only when every required task's run is \
-    verified and, for one subject, every required artifact kind is present; otherwise unverified with the reasons. \
+    verified and, for one subject, every required artifact kind is present; it reads no-verdict when nothing is missing \
+    but a done run has no bee verdict; otherwise unverified with the reasons. \
     Repeating a call with the same keys never adds a row. Goals are never accepted by a tool: acceptance is human-only.",
         "inputSchema": {
             "type": "object",
@@ -3097,7 +3099,7 @@ fn handle_runs(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
                     .map(|d| json!({
                         "run_id": d.run_id,
                         "run_state": d.status,
-                        "verification": d.verification.as_deref().unwrap_or("unverified"),
+                        "verification": d.verification.as_deref().unwrap_or(crate::verification::NO_VERDICT),
                     }))
                     .collect::<Vec<_>>());
             }
@@ -3265,8 +3267,11 @@ mod tests {
         let resp = call_tool(&engine, "waggledance_runs", json!({ "run_id": "run-v" }));
         let row = &resp["result"]["structuredContent"]["runs"][0];
         assert_eq!(row["run_state"], "done");
-        assert_eq!(row["verification"], "unverified");
-        assert_eq!(row["verification_reasons"][0], "legacy: no bee.result");
+        assert_eq!(row["verification"], "no-verdict");
+        assert_eq!(
+            row["verification_reasons"][0],
+            crate::verification::NO_VERDICT_REASON
+        );
         assert_eq!(row["acceptance"], "pending");
         let shown = call_tool(
             &engine,
@@ -3275,7 +3280,7 @@ mod tests {
         );
         assert_eq!(
             shown["result"]["structuredContent"]["verification"],
-            "unverified"
+            "no-verdict"
         );
     }
 
@@ -7657,7 +7662,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_list_shows_a_legacy_done_run_as_done_unverified_pending() {
+    fn runs_list_shows_a_done_run_without_a_verdict_as_done_no_verdict_pending() {
         let engine = wg4t_engine(&std::env::temp_dir());
         engine
             .insert_run(&wg4t_run("run-legacy", "waggledance", "done"), None)
@@ -7676,10 +7681,10 @@ mod tests {
             .find(|r| r["id"] == "run-legacy")
             .unwrap_or_else(|| panic!("{resp}"));
         assert_eq!(row["run_state"], "done");
-        assert_eq!(row["verification"], "unverified");
+        assert_eq!(row["verification"], "no-verdict");
         assert_eq!(
             row["verification_reasons"],
-            json!(["legacy: no bee.result"])
+            json!([crate::verification::NO_VERDICT_REASON])
         );
         assert_eq!(row["acceptance"], "pending");
     }

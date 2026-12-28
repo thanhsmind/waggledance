@@ -18,7 +18,10 @@ use waggledance_core::Engine;
 pub const VERDICT_SHOW_ARGV: [&str; 2] = ["verdict", "show"];
 pub const VERDICT_CHECK_ARGV: [&str; 2] = ["verdict", "check"];
 pub const BEE_BIN_ENV: &str = "WAGGLEDANCE_BEE_BIN";
-pub const LEGACY_REASON: &str = "legacy: no bee.result";
+pub const NO_VERDICT: &str = "no-verdict";
+pub const NO_VERDICT_REASON: &str = "no bee verdict is stored for this run";
+pub const NO_VERDICT_COMMAND_REASON: &str =
+    "this project's bee has no `verdict` command; nothing was ingested and none is needed";
 pub const LEGACY_V1_REASON: &str = "legacy: bee.result/v1 is superseded by bee-verdict/1";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const FETCH_CAP: usize = 1024 * 1024;
@@ -433,6 +436,19 @@ fn run_bee(
     Ok(out)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeeAnswer {
+    Verdict(String),
+    NoVerdict,
+    NoCommand,
+}
+
+fn is_unknown_command(out: &waggledance_core::process::RunOutput) -> bool {
+    out.code != Some(0)
+        && serde_json::from_slice::<Value>(&out.stdout)
+            .is_ok_and(|answer| answer["kind"] == "unknown_command")
+}
+
 fn utf8(bytes: Vec<u8>) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| anyhow!("bee verdict output is not UTF-8"))
 }
@@ -446,14 +462,17 @@ fn checked_request_id(request_id: &str) -> Result<()> {
     ))
 }
 
-fn fetch_show(bee: &Path, project_root: &Path, request_id: &str) -> Result<Option<String>> {
+fn fetch_show(bee: &Path, project_root: &Path, request_id: &str) -> Result<BeeAnswer> {
     checked_request_id(request_id)?;
     let mut args: Vec<&str> = VERDICT_SHOW_ARGV.to_vec();
     args.extend(["--request-id", request_id, "--json"]);
     let out = run_bee(bee, project_root, &args)?;
+    if is_unknown_command(&out) {
+        return Ok(BeeAnswer::NoCommand);
+    }
     match out.code {
-        Some(0) => utf8(out.stdout).map(Some),
-        Some(1) => Ok(None),
+        Some(0) => utf8(out.stdout).map(BeeAnswer::Verdict),
+        Some(1) => Ok(BeeAnswer::NoVerdict),
         code => Err(anyhow!(
             "bee verdict show exited {code:?}: {}",
             out.stderr.trim()
@@ -461,11 +480,11 @@ fn fetch_show(bee: &Path, project_root: &Path, request_id: &str) -> Result<Optio
     }
 }
 
-pub fn fetch_verdict(project_root: &Path, request_id: &str) -> Result<Option<String>> {
+pub fn fetch_verdict(project_root: &Path, request_id: &str) -> Result<BeeAnswer> {
     fetch_show(&bee_binary(project_root), project_root, request_id)
 }
 
-fn run_check(bee: &Path, project_root: &Path, request: &Request) -> Result<String> {
+fn run_check(bee: &Path, project_root: &Path, request: &Request) -> Result<BeeAnswer> {
     checked_request_id(&request.request_id)?;
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -481,8 +500,11 @@ fn run_check(bee: &Path, project_root: &Path, request: &Request) -> Result<Strin
         let mut args: Vec<&str> = VERDICT_CHECK_ARGV.to_vec();
         args.extend(["--request", &file_arg, "--json"]);
         let out = run_bee(bee, project_root, &args)?;
+        if is_unknown_command(&out) {
+            return Ok(BeeAnswer::NoCommand);
+        }
         match out.code {
-            Some(0 | 2) => utf8(out.stdout),
+            Some(0 | 2) => utf8(out.stdout).map(BeeAnswer::Verdict),
             code => Err(anyhow!(
                 "bee verdict check exited {code:?}: {}",
                 out.stderr.trim()
@@ -493,7 +515,7 @@ fn run_check(bee: &Path, project_root: &Path, request: &Request) -> Result<Strin
     outcome
 }
 
-pub fn check_verdict(project_root: &Path, request: &Request) -> Result<String> {
+pub fn check_verdict(project_root: &Path, request: &Request) -> Result<BeeAnswer> {
     run_check(&bee_binary(project_root), project_root, request)
 }
 
@@ -504,15 +526,27 @@ fn project_root_of(engine: &Engine, run: &Run) -> Result<PathBuf> {
         .root_path)
 }
 
+fn ingest_answer(engine: &Engine, run: &Run, request_id: &str, answer: BeeAnswer) -> Result<Value> {
+    match answer {
+        BeeAnswer::Verdict(raw) => ingest(engine, &run.id, &raw),
+        BeeAnswer::NoVerdict => Err(anyhow!("bee has no verdict for request {request_id}")),
+        BeeAnswer::NoCommand => {
+            let mut out = show(engine, &run.id)?;
+            out["ingested"] = json!(false);
+            out["ingest_reason"] = json!(NO_VERDICT_COMMAND_REASON);
+            Ok(out)
+        }
+    }
+}
+
 pub fn ingest_fetched(engine: &Engine, run_or_request: &str) -> Result<Value> {
     let run = resolve_run(engine, run_or_request)?;
     let request_id = engine
         .run_request_id(&run.id)?
         .ok_or_else(|| anyhow!("run {} has no request id to fetch a bee verdict by", run.id))?;
     let root = project_root_of(engine, &run)?;
-    let raw = fetch_verdict(&root, &request_id)?
-        .ok_or_else(|| anyhow!("bee has no verdict for request {request_id}"))?;
-    ingest(engine, &run.id, &raw)
+    let answer = fetch_verdict(&root, &request_id)?;
+    ingest_answer(engine, &run, &request_id, answer)
 }
 
 pub fn ingest_checked(engine: &Engine, run_or_request: &str) -> Result<Value> {
@@ -524,8 +558,8 @@ pub fn ingest_checked(engine: &Engine, run_or_request: &str) -> Result<Value> {
             run.id
         )
     })?;
-    let raw = check_verdict(&root, &request)?;
-    ingest(engine, &run.id, &raw)
+    let answer = check_verdict(&root, &request)?;
+    ingest_answer(engine, &run, &request.request_id, answer)
 }
 
 pub fn ingest_file(engine: &Engine, run_or_request: &str, path: &Path) -> Result<Value> {
@@ -565,7 +599,7 @@ pub fn facts(engine: &Engine, run_id: &str) -> Result<Facts> {
             row.verification.clone(),
             serde_json::from_str(&row.reasons).unwrap_or_else(|_| json!([])),
         ),
-        None => ("unverified".to_string(), json!([LEGACY_REASON])),
+        None => (NO_VERDICT.to_string(), json!([NO_VERDICT_REASON])),
     };
     let acceptance = match engine.run_acceptance(run_id)? {
         Some(row) if row.actor == HUMAN => row.state,
@@ -626,7 +660,10 @@ pub fn accept(engine: &Engine, corr: &str, override_unverified: bool) -> Result<
     let run = newest.run;
     let facts = facts(engine, &run.id)?;
     let mut note = None;
-    if facts.verification != "verified" {
+    let mut overridden = false;
+    if facts.verification == NO_VERDICT {
+        note = Some("accepted with no bee verdict stored".to_string());
+    } else if facts.verification != "verified" {
         if !override_unverified {
             return Err(anyhow!(
                 "run {} is {} ({}); accepting it needs --override-unverified",
@@ -635,6 +672,7 @@ pub fn accept(engine: &Engine, corr: &str, override_unverified: bool) -> Result<
                 facts.reasons
             ));
         }
+        overridden = true;
         note = Some(format!(
             "override-unverified: verification was {}",
             facts.verification
@@ -645,13 +683,13 @@ pub fn accept(engine: &Engine, corr: &str, override_unverified: bool) -> Result<
         state: "accepted".into(),
         actor: HUMAN.into(),
         at: now_rfc3339(),
-        note: note.clone(),
+        note,
     })?;
     Ok(Some(json!({
         "run_id": run.id,
         "acceptance": "accepted",
         "verification": facts.verification,
-        "override": note.is_some(),
+        "override": overridden,
     })))
 }
 
@@ -1982,11 +2020,11 @@ mod tests {
     }
 
     #[test]
-    fn a_run_with_no_result_reads_unverified_with_the_legacy_reason() {
+    fn a_run_with_no_result_reads_no_verdict() {
         let engine = engine_with_run("done");
         let facts = facts(&engine, "run-1").unwrap();
-        assert_eq!(facts.verification, "unverified");
-        assert_eq!(facts.reasons, json!([LEGACY_REASON]));
+        assert_eq!(facts.verification, NO_VERDICT);
+        assert_eq!(facts.reasons, json!([NO_VERDICT_REASON]));
         assert_eq!(facts.acceptance, "pending");
         let mut row = json!({});
         decorate(
@@ -1995,12 +2033,33 @@ mod tests {
             &mut row,
         );
         assert_eq!(row["run_state"], "done");
-        assert_eq!(row["verification"], "unverified");
+        assert_eq!(row["verification"], NO_VERDICT);
+    }
+
+    #[test]
+    fn accept_without_a_verdict_needs_no_override_and_says_so_in_the_note() {
+        let engine = engine_with_run("done");
+        let out = accept(&engine, "req-1", false).unwrap().unwrap();
+        assert_eq!(out["verification"], NO_VERDICT);
+        assert_eq!(out["override"], false);
+        let row = engine.run_acceptance("run-1").unwrap().unwrap();
+        assert_eq!(row.actor, "human");
+        assert_eq!(
+            row.note.as_deref(),
+            Some("accepted with no bee verdict stored")
+        );
+    }
+
+    fn engine_with_unverified_run() -> Engine {
+        let engine = engine_with_run("done");
+        let out = ingest_value(&engine, &verdict_json("ev-1", "2026-12-18T00:00:02Z"));
+        assert_eq!(out["verification"], "unverified");
+        engine
     }
 
     #[test]
     fn accept_is_refused_on_unverified_and_writes_nothing() {
-        let engine = engine_with_run("done");
+        let engine = engine_with_unverified_run();
         let err = accept(&engine, "req-1", false).unwrap_err().to_string();
         assert!(err.contains("--override-unverified"), "{err}");
         assert!(engine.run_acceptance("run-1").unwrap().is_none());
@@ -2009,8 +2068,9 @@ mod tests {
 
     #[test]
     fn accept_with_override_records_a_human_row_and_the_override_note() {
-        let engine = engine_with_run("done");
-        accept(&engine, "req-1", true).unwrap().unwrap();
+        let engine = engine_with_unverified_run();
+        let out = accept(&engine, "req-1", true).unwrap().unwrap();
+        assert_eq!(out["override"], true);
         let row = engine.run_acceptance("run-1").unwrap().unwrap();
         assert_eq!(row.actor, "human");
         assert_eq!(row.state, "accepted");
@@ -2083,19 +2143,67 @@ mod tests {
         let (dir, script) = fake_bee("show-ok", "printf '%s|' \"$@\"");
         let out = fetch_show(&script, &dir, "req-1").unwrap();
         assert_eq!(
-            out.as_deref(),
-            Some("verdict|show|--request-id|req-1|--json|")
+            out,
+            BeeAnswer::Verdict("verdict|show|--request-id|req-1|--json|".into())
         );
         std::fs::remove_dir_all(&dir).unwrap();
 
         let (dir, script) = fake_bee("show-none", "exit 1");
-        assert_eq!(fetch_show(&script, &dir, "req-1").unwrap(), None);
+        assert_eq!(
+            fetch_show(&script, &dir, "req-1").unwrap(),
+            BeeAnswer::NoVerdict
+        );
         std::fs::remove_dir_all(&dir).unwrap();
 
         let (dir, script) = fake_bee("show-bad", "echo boom >&2; exit 3");
         let err = fetch_show(&script, &dir, "req-1").unwrap_err().to_string();
         assert!(err.contains("boom"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn verdict_text(answer: BeeAnswer) -> String {
+        match answer {
+            BeeAnswer::Verdict(raw) => raw,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bee_without_the_verdict_command_is_told_apart_from_a_missing_verdict() {
+        let request = Request::from_json(&request_json().to_string()).unwrap();
+        for code in [1, 2] {
+            let (dir, script) = fake_bee(
+                &format!("no-command-{code}"),
+                &format!(
+                    "echo '{{\"error\":\"bee: unknown command\",\"kind\":\"unknown_command\",\"command\":null}}'; exit {code}"
+                ),
+            );
+            assert_eq!(
+                fetch_show(&script, &dir, "req-1").unwrap(),
+                BeeAnswer::NoCommand,
+                "show exit {code}"
+            );
+            assert_eq!(
+                run_check(&script, &dir, &request).unwrap(),
+                BeeAnswer::NoCommand,
+                "check exit {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_verdict_command_stores_nothing_and_leaves_the_run_without_a_verdict() {
+        let engine = engine_with_run("done");
+        let run = engine.get_run("run-1").unwrap().unwrap();
+        let out = ingest_answer(&engine, &run, "req-1", BeeAnswer::NoCommand).unwrap();
+        assert_eq!(out["ingested"], false);
+        assert_eq!(out["ingest_reason"], NO_VERDICT_COMMAND_REASON);
+        assert_eq!(out["verification"], NO_VERDICT);
+        assert_eq!(out["run_state"], "done");
+        assert_eq!(count_rows(&engine), 0);
+        assert!(ingest_answer(&engine, &run, "req-1", BeeAnswer::NoVerdict).is_err());
     }
 
     #[cfg(unix)]
@@ -2115,7 +2223,7 @@ mod tests {
             "[ \"$1 $2 $3 $5\" = 'verdict check --request --json' ] || exit 9\ncat \"$4\"",
         );
         let request = Request::from_json(&request_json().to_string()).unwrap();
-        let out = run_check(&script, &dir, &request).unwrap();
+        let out = verdict_text(run_check(&script, &dir, &request).unwrap());
         let echoed: Request = Request::from_json(&out).unwrap();
         assert_eq!(echoed, request);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2130,7 +2238,7 @@ mod tests {
         verdict["verification"] = json!("unverified");
         let (dir, script) = fake_bee("check-two", &format!("cat <<'EOF'\n{verdict}\nEOF\nexit 2"));
         let request = Request::from_json(&request_json().to_string()).unwrap();
-        let raw = run_check(&script, &dir, &request).unwrap();
+        let raw = verdict_text(run_check(&script, &dir, &request).unwrap());
         let out = ingest(&engine, "run-1", &raw).unwrap();
         assert_eq!(out["verification"], "unverified");
         assert_eq!(reason_codes(&out), vec!["unknown_schema_version"]);

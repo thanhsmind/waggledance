@@ -9,6 +9,7 @@ use waggledance_core::Engine;
 #[derive(Debug, PartialEq, Eq)]
 pub enum GoalVerdict {
     Verified,
+    NoVerdict(Vec<String>),
     Unverified(Vec<String>),
 }
 
@@ -16,6 +17,7 @@ impl GoalVerdict {
     pub fn name(&self) -> &'static str {
         match self {
             GoalVerdict::Verified => "verified",
+            GoalVerdict::NoVerdict(_) => crate::verification::NO_VERDICT,
             GoalVerdict::Unverified(_) => "unverified",
         }
     }
@@ -23,20 +25,25 @@ impl GoalVerdict {
     pub fn reasons(&self) -> &[String] {
         match self {
             GoalVerdict::Verified => &[],
-            GoalVerdict::Unverified(reasons) => reasons,
+            GoalVerdict::NoVerdict(reasons) | GoalVerdict::Unverified(reasons) => reasons,
         }
     }
 }
 
 pub fn evaluate(goal: &Goal, run_verification: impl Fn(&str) -> String) -> GoalVerdict {
     let mut reasons = Vec::new();
+    let mut without_verdict = Vec::new();
     for task in goal.tasks.iter().filter(|t| t.required) {
         let label = format!("{}:{}", task.project_id, task.task_id);
         match &task.run_id {
             None => reasons.push(format!("task {label} has no run attached")),
             Some(run) => {
                 let state = run_verification(run);
-                if state != "verified" {
+                if state == crate::verification::NO_VERDICT {
+                    without_verdict.push(format!(
+                        "task {label} run {run} is done with no bee verdict"
+                    ));
+                } else if state != "verified" {
                     reasons.push(format!("task {label} run {run} is {state}"));
                 }
             }
@@ -71,10 +78,12 @@ pub fn evaluate(goal: &Goal, run_verification: impl Fn(&str) -> String) -> GoalV
             }
         }
     }
-    if reasons.is_empty() {
-        GoalVerdict::Verified
-    } else {
+    if !reasons.is_empty() {
         GoalVerdict::Unverified(reasons)
+    } else if !without_verdict.is_empty() {
+        GoalVerdict::NoVerdict(without_verdict)
+    } else {
+        GoalVerdict::Verified
     }
 }
 
@@ -84,12 +93,22 @@ fn load(engine: &Engine, id: &str) -> Result<Goal> {
         .ok_or_else(|| anyhow!("no such goal: {id}"))
 }
 
+fn run_state(engine: &Engine, run: &str) -> Result<String> {
+    let verification = crate::verification::facts(engine, run)?.verification;
+    if verification != crate::verification::NO_VERDICT {
+        return Ok(verification);
+    }
+    Ok(match engine.get_run(run)? {
+        Some(run) if run.status == "done" => verification,
+        Some(run) => run.status,
+        None => "missing".to_string(),
+    })
+}
+
 pub fn show(engine: &Engine, id: &str) -> Result<Value> {
     let goal = load(engine, id)?;
     let verdict = evaluate(&goal, |run| {
-        crate::verification::facts(engine, run)
-            .map(|f| f.verification)
-            .unwrap_or_else(|_| "unverified".to_string())
+        run_state(engine, run).unwrap_or_else(|_| "unverified".to_string())
     });
     Ok(json!({
         "goal_id": goal.id,
@@ -677,6 +696,59 @@ mod behaviour {
                 "{kind} not in {reasons:?}"
             );
         }
+    }
+
+    #[test]
+    fn done_runs_without_a_verdict_leave_the_goal_no_verdict_not_unverified() {
+        let engine = Engine::new(
+            SqliteStore::open_in_memory().unwrap(),
+            waggledance_core::Config::default(),
+        );
+        engine
+            .store
+            .upsert_project(&Project {
+                id: "p".into(),
+                name: "p".into(),
+                root_path: "/p".into(),
+                created_at: "2026-12-18T00:00:00Z".into(),
+                last_seen_at: "2026-12-18T00:00:00Z".into(),
+                orchestration_enabled: false,
+            })
+            .unwrap();
+        let run = Run {
+            id: "r".into(),
+            project_id: "p".into(),
+            pane_id: "paseo:a".into(),
+            preset_label: None,
+            task: "t".into(),
+            baseline: String::new(),
+            marker: "m".into(),
+            status: "working".into(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        };
+        engine.insert_run(&run, None).unwrap();
+        create(&engine, "g", "Goal", &["p:k".to_string()], &[]).unwrap();
+        let open = attach(&engine, "g", "p", "k", "r").unwrap();
+        assert_eq!(open["verification"], "unverified");
+        assert_eq!(reasons_of(&open), vec!["task p:k run r is working"]);
+        engine
+            .update_run_status(
+                "r",
+                "done",
+                "2026-12-18T01:00:00Z",
+                None,
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        let done = show(&engine, "g").unwrap();
+        assert_eq!(done["verification"], "no-verdict");
+        assert_eq!(
+            reasons_of(&done),
+            vec!["task p:k run r is done with no bee verdict"]
+        );
     }
 
     #[test]

@@ -40,7 +40,7 @@ fn kind_of(run: &ReportRun, now: OffsetDateTime) -> Option<&'static str> {
         "lost" => Some("lost"),
         "timeout" => Some("timeout"),
         "done" => match run.verification.as_deref() {
-            Some("verified") => None,
+            Some("verified") | None => None,
             Some("rejected") => Some("rejected"),
             _ => Some("unverified"),
         },
@@ -521,6 +521,23 @@ mod tests {
         let up = Recording::new();
         review(&engine, &up, "ev1", None, at(NOW)).unwrap();
         assert_eq!(up.calls.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_done_run_without_a_verdict_is_no_failure_and_an_unverified_one_is() {
+        let engine = engine();
+        seed(&engine, "a1", "alpha", "2026-12-18T01:00:00Z");
+        move_to(&engine, "a1", "done", "2026-12-18T02:00:00Z", None);
+        let dispatcher = Recording::new();
+        let report = review(&engine, &dispatcher, "ev1", None, at(NOW)).unwrap();
+        assert_eq!(report["projects"], json!([]));
+        assert!(dispatcher.calls.borrow().is_empty());
+
+        verdict(&engine, "a1", "alpha", "unverified", "[\"dangling\"]");
+        let since = Some("2026-12-18T00:00:00Z");
+        let report = review(&engine, &dispatcher, "ev2", since, at(NOW)).unwrap();
+        assert_eq!(report["projects"][0]["counts"]["unverified"], 1);
+        assert_eq!(dispatcher.calls.borrow().len(), 1);
     }
 
     #[test]

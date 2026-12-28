@@ -3656,10 +3656,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dependent_run_is_never_sent_until_its_dependency_is_verified() {
+    async fn a_stored_unverified_verdict_holds_the_dependent_until_it_is_verified() {
         let r = rig();
         r.queue("proj-1", "run-dep", "first", None);
         r.engine.claim_queued_run("run-dep").unwrap();
+        record_verdict(&r, "run-dep", "unverified");
         r.engine
             .update_run_status(
                 "run-dep",
@@ -3672,10 +3673,6 @@ mod tests {
             )
             .unwrap();
         queue_after(&r, "run-next", &["run-dep"]);
-        r.tick().await;
-        assert_eq!(r.status("run-next"), "queued");
-        assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
-        record_verdict(&r, "run-dep", "unverified");
         r.tick().await;
         assert_eq!(r.status("run-next"), "queued");
         assert!(r.fake.calls().iter().all(|c| !matches!(c, Call::Run(_))));
@@ -3771,7 +3768,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_chain_holds_b_queued_while_a_runs_and_releases_b_once_a_is_verified() {
+    async fn a_chain_holds_b_queued_while_a_runs_and_releases_b_once_a_is_done_without_a_verdict() {
         let r = rig();
         dispatch_after(&r, "run-a", "req-a", "task-of-a", &[]).unwrap();
         dispatch_after(&r, "run-b", "req-b", "task-of-b", &["req-a"]).unwrap();
@@ -3780,10 +3777,6 @@ mod tests {
         assert!(!ever_started(&r, "task-of-b"));
         assert_eq!(r.status("run-b"), "queued");
         end_run(&r, "run-a", "done");
-        r.tick().await;
-        assert_eq!(r.status("run-b"), "queued");
-        assert!(!ever_started(&r, "task-of-b"));
-        record_verdict(&r, "run-a", "verified");
         r.tick().await;
         assert!(ever_started(&r, "task-of-b"));
         assert_ne!(r.status("run-b"), "queued");
@@ -10301,7 +10294,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dependent_of_a_done_run_with_no_verified_result_stays_queued_after_its_mail() {
+    async fn a_dependent_of_a_done_run_with_no_verdict_starts_once() {
         let home = tempfile::tempdir().unwrap();
         let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
         root_workspace(&r);
@@ -10326,13 +10319,58 @@ mod tests {
         queue_after(&r, "run-next", &["run-dep"]);
         mail_result(&home, "corr-dep");
         ticks(&r, 5).await;
-        assert_eq!(r.status("run-next"), "queued");
+        assert_eq!(r.status("run-next"), "done");
         assert!(r.engine.latest_run_result("run-dep").unwrap().is_none());
         assert_eq!(
             dependency_gate(&r.engine.run_dependencies("run-next").unwrap()),
-            DependencyGate::Waiting
+            DependencyGate::Ready
         );
-        assert_eq!(r.started_tasks(), vec!["first".to_string()]);
+        assert_eq!(r.started_tasks().len(), 2);
+    }
+
+    #[test]
+    fn an_answered_question_holds_the_dependent_until_the_reply_run_is_done() {
+        let home = tempfile::tempdir().unwrap();
+        let r = rig_on(SqliteStore::open(&db_of(&home)).unwrap(), Config::default());
+        let insert = |id: &str, request: &str, at: &str| {
+            let run = Run {
+                id: id.into(),
+                project_id: "proj-1".into(),
+                pane_id: "paseo:pending".into(),
+                preset_label: None,
+                task: id.into(),
+                baseline: at.into(),
+                marker: String::new(),
+                status: "queued".into(),
+                created_at: at.into(),
+                updated_at: at.into(),
+            };
+            r.engine
+                .insert_run_with_request(&run, None, Some(request), None)
+                .unwrap();
+        };
+        let gate = || dependency_gate(&r.engine.run_dependencies("run-next").unwrap());
+        insert("run-ask", ASK_CORR, "2026-10-14T14:00:00Z");
+        end_run(&r, "run-ask", "done");
+        queue_after(&r, "run-next", &["run-ask"]);
+        assert_eq!(gate(), DependencyGate::Ready);
+
+        let out = mail_as(&home, ASK_CORR, "question", "which database?");
+        assert!(out.status.success());
+        assert_eq!(gate(), DependencyGate::Waiting);
+
+        insert(
+            "run-reply",
+            &format!("{ASK_CORR}:1"),
+            "2026-10-14T15:00:00Z",
+        );
+        r.engine
+            .answer_questions(ASK_CORR, "2026-10-14T15:00:00Z")
+            .unwrap();
+        assert_eq!(gate(), DependencyGate::Waiting);
+
+        end_run(&r, "run-reply", "done");
+        assert_eq!(gate(), DependencyGate::Ready);
     }
 
     const LEAD_A: &str = "lead-a";

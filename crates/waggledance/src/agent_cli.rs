@@ -1287,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_runs_summary_shows_a_legacy_done_run_as_done_unverified_pending() {
+    fn cli_runs_summary_shows_a_done_run_without_a_verdict_as_done_no_verdict_pending() {
         let (engine, _dirs) = engine_with_runs(1);
         engine
             .update_run_status(
@@ -1304,7 +1304,7 @@ mod tests {
         let row = &out["runs"][0];
         assert_eq!(row["id"], "run-0");
         assert_eq!(row["run_state"], "done");
-        assert_eq!(row["verification"], "unverified");
+        assert_eq!(row["verification"], "no-verdict");
         assert_eq!(row["acceptance"], "pending");
     }
 

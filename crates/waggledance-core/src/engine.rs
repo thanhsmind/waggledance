@@ -1219,16 +1219,47 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_waits_until_every_dependency_is_verified() {
-        let dep = |verification: Option<&str>| RunDependency {
+    fn the_gate_waits_for_done_and_for_any_stored_verdict_to_be_verified() {
+        let dep_in = |status: &str, verification: Option<&str>| RunDependency {
             run_id: "d".into(),
-            status: Some("done".into()),
+            status: Some(status.into()),
             verification: verification.map(str::to_string),
+            settled: true,
         };
+        let dep = |verification: Option<&str>| dep_in("done", verification);
+        for open in ["queued", "working", "blocked"] {
+            assert_eq!(
+                dependency_gate(&[dep_in(open, None)]),
+                DependencyGate::Waiting,
+                "{open}"
+            );
+        }
+        for ended in ["lost", "dismissed", "timeout"] {
+            assert!(
+                matches!(
+                    dependency_gate(&[dep_in(ended, None)]),
+                    DependencyGate::Blocked(_)
+                ),
+                "{ended}"
+            );
+        }
+        let unsettled = |verification: Option<&str>| RunDependency {
+            settled: false,
+            ..dep(verification)
+        };
+        assert_eq!(dependency_gate(&[unsettled(None)]), DependencyGate::Waiting);
+        assert_eq!(
+            dependency_gate(&[unsettled(Some("verified"))]),
+            DependencyGate::Ready
+        );
+        assert_eq!(
+            dependency_gate(&[dep(None), dep(Some("unverified"))]),
+            DependencyGate::Waiting
+        );
         assert_eq!(dependency_gate(&[]), DependencyGate::Ready);
         assert_eq!(
             dependency_gate(&[dep(Some("verified")), dep(None)]),
-            DependencyGate::Waiting
+            DependencyGate::Ready
         );
         assert_eq!(
             dependency_gate(&[dep(Some("verified"))]),
