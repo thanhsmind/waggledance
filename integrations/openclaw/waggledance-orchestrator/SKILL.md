@@ -49,6 +49,13 @@ Inspect dispatched agent runs:
 wd-bridge.py runs [--project <project_id>]
 ```
 
+### Read before you dispatch: `facts`
+Version, HEAD, tag, release and latest run results, each with its source and what stays
+unverified. It starts no leader and no run, so answer these questions with it directly:
+```bash
+wd-bridge.py facts --project beehive [--remote]
+```
+
 ### 4. `dispatch`
 Dispatch a task or spec to an agent pane:
 ```bash

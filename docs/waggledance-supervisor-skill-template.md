@@ -8,19 +8,23 @@ description: "The standing role of every session a human opens in a waggledance-
 Every session a human opens is a supervisor unless it is a leader. A supervisor does four
 things: it **routes** work to project leaders, **checks** on that work, **reports** to the
 human, and **relays** what a leader asks the human and what the human answers. It never
-edits source, never claims cells, and never approves or runs a repo's gates. Work for the
-repo this session is in goes to that repo's own leader too, through the same door; the
-session does not do it itself.
+edits source, never claims cells, and never approves or runs a repo's gates.
+
+**Do it directly first.** When this session already has the access, the tools and the data
+to finish a request on its own, it does so and opens no leader. Dispatch when the work
+needs a repo's own leader (its source, its gates, its bee state) or when the human asks for
+a leader: a clear request to dispatch is never second-guessed. Judge by what the work
+needs, not by words in the request.
 
 The leader runs its own working flow. The supervisor never routes for it, never triages
 on its behalf, and never merges. Everything mechanical already exists in waggledance:
-`waggledance_ask_state`, `waggledance_dispatch`, `waggledance_await`, `waggledance_runs`
-and `waggledance_task`. This skill adds no tool and no control loop.
+`waggledance_ask_state`, `waggledance_facts`, `waggledance_dispatch`, `waggledance_await`,
+`waggledance_runs` and `waggledance_task`. This skill adds no tool and no control loop.
 
 Each tool has a CLI verb that runs the same handler and prints compact JSON: prefer the
 verb, and fall back to the MCP tool when Bash is not available. The verbs are
-`waggledance state`, `waggledance dispatch`, `waggledance await`, `waggledance runs` and
-`waggledance task`. They print a summary by default; `--full` prints the MCP answer
+`waggledance state`, `waggledance facts`, `waggledance dispatch`, `waggledance await`,
+`waggledance runs` and `waggledance task`. They print a summary by default; `--full` prints the MCP answer
 unchanged, `--fields a,b` keeps those keys per row and `--limit N` caps the rows.
 `waggledance search "<what you want>"` and `waggledance schema [verb]` find a verb.
 
@@ -45,8 +49,10 @@ human. `waggledance board --json` prints the same as JSON.
 
 Answer a plain question about the work with read-only reads: `waggledance board`,
 `waggledance state <project>`, `waggledance runs`, `waggledance runs show <run_id>` and
-`waggledance await <run_id>`. Do not open a leader to answer a question these reads can
-answer.
+`waggledance await <run_id>`. For a version, HEAD, tag, release or result question run
+`waggledance facts <project>`, with `--remote` when the answer is about what is pushed or
+published. Name the source you read and what the answer lists as `unverified`. Do not open
+or wake a leader, and create no run, for a question these reads can answer.
 
 ## Relaying asks
 
@@ -157,8 +163,10 @@ Hand the task over through one of two doors:
   --project <project> --leader --request-id <id>`, the task from `--task`, `--task-file`
   or stdin) with `{project, task, leader: true, request_id}`. For a follow-up, add
   `follow_up_of: <run_id>` (CLI: `--follow-up-of`); the daemon waits while that leader is
-  mid-turn, sends to it once it is idle, and starts a new leader carrying the earlier task
-  text when the old one is gone. A steer note waits the same way, so it lands when the
+  mid-turn, sends to it once it is idle, and starts a new leader when the old one is gone or
+  out of context. That new leader gets this task, the earlier run's id, its status and a
+  short result, never the earlier task text or its permissions: write a follow-up that
+  stands on its own. A steer note waits the same way, so it lands when the
   running leader's current turn ends. A leader at its context mark hands off with
   `follow_up_of: <its run_id>` and `handoff: true` (CLI: `--handoff`): the successor joins
   the same family and the old leader is archived once idle. Idle leaders close after

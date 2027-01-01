@@ -71,7 +71,7 @@ your machine — and never touches one you don't have (reported `SKIP`):
 | Codex | `~/.codex/` / `codex` on PATH | `~/.codex/config.toml` (`[mcp_servers.waggledance]`, format-preserving) |
 | Antigravity | `~/.gemini/config/` / `antigravity` on PATH | `~/.gemini/config/mcp_config.json` (`mcpServers`) |
 
-The server exposes seven tools: `waggledance_projects`, `waggledance_ask_state`,
+Its main tools are `waggledance_projects`, `waggledance_ask_state`, `waggledance_facts`,
 `waggledance_dispatch`, `waggledance_await`, `waggledance_runs`, `waggledance_task` and
 `waggledance_bee_upgrade`. Each is described in the [README](../README.md#agent-integration-mcp).
 
@@ -103,6 +103,7 @@ waggledance doctor [--fix] [--json] [--dry-run]      # diagnose & repair integra
 waggledance mcp                                      # MCP server over stdio
 waggledance projects                                 # agent verb: registered projects
 waggledance state [<project>]                        # agent verb: bee state and panes
+waggledance facts <project> [--remote]                # agent verb: version, HEAD, tag, release, results
 waggledance dispatch --project <id> (--leader | --preset <label> | --pane-id <id>) [--task "..." | --task-file <path>]
 waggledance await <run_id> [--timeout <secs>]        # agent verb: wait on one run
 waggledance runs [--project <id>] [--limit N]        # agent verb: dispatched runs
@@ -118,7 +119,7 @@ waggledance config edit                              # edit ~/.waggledance/confi
 ```
 Most commands accept `--json` for scripting.
 
-The agent verbs (`projects`, `state`, `dispatch`, `await`, `runs`, `task`) print JSON only,
+The agent verbs (`projects`, `state`, `facts`, `dispatch`, `await`, `runs`, `task`) print JSON only,
 pretty on a terminal and compact when piped. They print a summary by default; `--full`
 prints the MCP tool's answer unchanged, `--fields a,b` keeps those keys on each row and
 `--limit N` caps the rows. A tool error prints to stderr and exits 1. `schema` and
