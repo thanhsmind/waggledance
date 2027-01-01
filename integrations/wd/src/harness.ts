@@ -41,6 +41,7 @@ const SETTINGS: HarnessSettings = {
 export const CHILD_TOOLS: ReadonlySet<string> = new Set([
 	"projects",
 	"state",
+	"facts",
 	"runs",
 	"board_me",
 	"board_standard",

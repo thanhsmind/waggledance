@@ -10,9 +10,10 @@ use waggledance_core::config::registry_db_path;
 use waggledance_core::intake::IntakeVerdict;
 use waggledance_core::{Config, Engine, SqliteStore};
 
-const VERBS: [&str; 14] = [
+const VERBS: [&str; 15] = [
     "projects",
     "state",
+    "facts",
     "dispatch",
     "await",
     "runs",
@@ -180,6 +181,16 @@ fn build(command: &Command) -> Result<Call> {
                 out: out.clone(),
             }
         }
+        Command::Facts {
+            project,
+            remote,
+            out,
+        } => Call {
+            tool: "waggledance_facts",
+            args: json!({ "project": project, "remote": remote }),
+            shape: Shape::Plain,
+            out: out.clone(),
+        },
         Command::Dispatch {
             project,
             leader,

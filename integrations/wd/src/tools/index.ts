@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { BoardCall } from "../board.ts";
 import { createBoardTools } from "./board.ts";
 import { type ChildrenDeps, createChildrenTools } from "./children.ts";
@@ -81,9 +81,19 @@ export function createWdTools(deps: WdToolDeps): ToolRegistration[] {
 			"List the runs waggledance dispatched, newest first. Pass a project id to see only that project's runs.",
 		),
 		defineTool({
+			name: "facts",
+			description:
+				"Read one project's version, HEAD, tag, release and latest run results without starting a leader. Each part names its source, and unverified lists what the answer does not prove. Set remote to true when the question is about what is pushed or released.",
+			parameters: obj({ project: str(), remote: opt(bool()) }),
+			execute: async (args) => {
+				if (!present(args.project)) return refused("facts needs a project id.");
+				return shown(await deps.call("waggledance_facts", { project: args.project, remote: args.remote === true }, {}));
+			},
+		}),
+		defineTool({
 			name: "handoff",
 			description:
-				"Hand a task to a project's leader. Write the task so the leader can act on it without asking you anything. The reply holds the corr, a short id like t-1a2b3c: keep it, because reply, redo, accept and permit all need it to follow this task up. Calling handoff twice for the same tool call does not queue a second run.",
+				"Hand a task to a project's leader. Use it for work that needs that project's leader, or when the owner asks for it; answer progress, version, release and result questions yourself with facts, state and runs. Write the task so the leader can act on it without asking you anything. The reply holds the corr, a short id like t-1a2b3c: keep it, because reply, redo, accept and permit all need it to follow this task up. Calling handoff twice for the same tool call does not queue a second run.",
 			parameters: obj({ project: str(), task: str() }),
 			replay: "safe",
 			execute: async (args, api) => {

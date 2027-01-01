@@ -139,6 +139,7 @@ than the MCP tool descriptions and answers. Each verb runs the handler its MCP t
 ```sh
 waggledance projects                      # waggledance_projects
 waggledance state [project]               # waggledance_ask_state
+waggledance facts <project> [--remote]    # waggledance_facts
 waggledance dispatch --project <id> (--leader | --preset <label> | --pane-id <id>) --task "..."
 waggledance await <run_id> [--timeout N]  # waggledance_await
 waggledance runs [--project <id>]         # waggledance_runs

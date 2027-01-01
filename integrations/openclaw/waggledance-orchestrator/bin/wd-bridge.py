@@ -131,6 +131,12 @@ def main():
     state_parser = subparsers.add_parser("state", help="Ask state of projects")
     state_parser.add_argument("--project", "-p", help="Project ID")
 
+    facts_parser = subparsers.add_parser(
+        "facts", help="Read a project's version, HEAD, tag, release and run results; starts nothing"
+    )
+    facts_parser.add_argument("--project", "-p", required=True, help="Project ID")
+    facts_parser.add_argument("--remote", action="store_true", help="Also ask the git remote and the release")
+
     dispatch_parser = subparsers.add_parser("dispatch", help="Dispatch task to project")
     dispatch_parser.add_argument("--project", "-p", required=True, help="Target project ID")
     dispatch_parser.add_argument("--task", "-t", required=True, help="Task description / spec")
@@ -184,6 +190,9 @@ def main():
         if args.project:
             arguments["project"] = args.project
         res = call_mcp("waggledance_ask_state", arguments)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif args.command == "facts":
+        res = call_mcp("waggledance_facts", {"project": args.project, "remote": args.remote})
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.command == "dispatch":
         arguments = {"project": args.project, "task": args.task}

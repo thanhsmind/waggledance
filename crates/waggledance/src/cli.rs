@@ -110,7 +110,20 @@ pub enum Command {
         out: OutputArgs,
     },
     #[command(
-        about = "Dispatch a task to a project's leader, a fresh agent preset or a running pane; returns a run_id."
+        about = "Read a project's version, HEAD, tag, release and latest run results, each with its source and freshness; starts no leader and no run."
+    )]
+    Facts {
+        project: String,
+        #[arg(
+            long,
+            help = "Also ask the git remote and the published release, over the network"
+        )]
+        remote: bool,
+        #[command(flatten)]
+        out: OutputArgs,
+    },
+    #[command(
+        about = "Dispatch a task to a project's leader, a fresh agent preset or a running pane; returns a run_id. For work that needs that project's agent: answer progress, version or release questions with `facts`, `state` and `runs`."
     )]
     Dispatch {
         #[arg(long, help = "Registered project id")]
