@@ -29,6 +29,7 @@ mod runtime;
 mod service;
 mod setup;
 mod supervisor;
+mod takeover;
 mod trigger;
 mod upkeep;
 mod verification;

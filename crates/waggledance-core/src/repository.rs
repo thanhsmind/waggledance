@@ -1047,6 +1047,7 @@ impl SqliteStore {
         let mut stmt = c.prepare(
             "SELECT project_id, COALESCE(request_id,'') LIKE 'upkeep-%', COUNT(*) FROM runs
              WHERE status IN ('working','blocked') AND pane_id LIKE 'paseo:%'
+               AND NOT (status='blocked' AND pane_id='paseo:pending')
              GROUP BY project_id, 2",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1062,10 +1063,74 @@ impl SqliteStore {
     pub fn claim_queued_run(&self, id: &str) -> Result<bool> {
         let c = self.conn.lock().unwrap();
         let changed = c.execute(
-            "UPDATE runs SET status='working' WHERE id=?1 AND status='queued'",
+            "UPDATE runs SET status='working', delivery_phase='claimed'
+             WHERE id=?1 AND status='queued'",
             params![id],
         )?;
         Ok(changed == 1)
+    }
+
+    pub fn unclaim_run(&self, id: &str, at: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        let changed = c.execute(
+            "UPDATE runs SET status='queued', updated_at=?2, last_signal_at=?2
+             WHERE id=?1 AND status='working' AND delivery_phase='claimed'",
+            params![id, at],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub fn mark_run_sending(&self, id: &str) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE runs SET delivery_phase='sending' WHERE id=?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_claimed_unsent(&self, id: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT COALESCE(delivery_phase,'')='claimed' FROM runs WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+    }
+
+    pub fn list_claimed_unsent_runs(&self) -> Result<Vec<String>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare(
+            "SELECT id FROM runs
+             WHERE status='working' AND pane_id='paseo:pending' AND delivery_phase='claimed'",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn later_sent_runs(&self, id: &str) -> Result<Vec<RunRecord>> {
+        self.select_run_records(
+            "WHERE project_id=(SELECT project_id FROM runs WHERE id=?1)
+               AND rowid>(SELECT rowid FROM runs WHERE id=?1)
+               AND status IN ('working','blocked','done')
+               AND pane_id LIKE 'paseo:%' AND pane_id<>'paseo:pending'
+             ORDER BY rowid",
+            params![id],
+        )
+    }
+
+    pub fn latest_result_mail(&self, corr: &str, since: &str) -> Result<Option<String>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT body FROM inbox
+             WHERE corr=?1 AND kind='result' AND julianday(created_at)>=julianday(?2)
+             ORDER BY seq DESC LIMIT 1",
+            params![corr, since],
+            |r| r.get(0),
+        )
+        .optional()?)
     }
 
     pub fn set_run_request(&self, id: &str, request_id: &str) -> Result<()> {
@@ -2310,10 +2375,11 @@ const MIGRATIONS: &[MigrationStep] = &[
     (28, migration_28_run_routing),
     (29, migration_29_verdicts),
     (30, migration_30_run_cost),
+    (31, migration_31_delivery_phase),
 ];
 
 /// Schema version this build expects — the last entry in [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 
 /// Bring an existing database up to [`SCHEMA_VERSION`].
 ///
@@ -2469,6 +2535,18 @@ fn migration_29_verdicts(conn: &Connection) -> Result<()> {
     }
     if table("runs")? && !has_column(conn, "runs", "request")? {
         conn.execute("ALTER TABLE runs ADD COLUMN request TEXT", [])?;
+    }
+    Ok(())
+}
+
+fn migration_31_delivery_phase(conn: &Connection) -> Result<()> {
+    let has_runs = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runs'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1;
+    if has_runs && !has_column(conn, "runs", "delivery_phase")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN delivery_phase TEXT", [])?;
     }
     Ok(())
 }
@@ -4595,6 +4673,27 @@ mod tests {
                 .id,
             "r-d"
         );
+    }
+
+    #[test]
+    fn a_run_that_waits_its_turn_leaves_no_transition_and_a_sent_one_stays_working() {
+        let s = SqliteStore::open_in_memory().unwrap();
+        s.upsert_project(&sample_project()).unwrap();
+        let run = queued_leader_run("r-w", "p1", "2026-08-16T00:00:00Z");
+        s.insert_run(&run, None).unwrap();
+        for _ in 0..3 {
+            assert!(s.claim_queued_run("r-w").unwrap());
+            assert!(s.run_claimed_unsent("r-w").unwrap());
+            assert!(s.unclaim_run("r-w", "2026-08-16T00:00:09Z").unwrap());
+        }
+        assert!(s.run_transitions("r-w").unwrap().is_empty());
+        assert!(s.claim_queued_run("r-w").unwrap());
+        assert_eq!(s.list_claimed_unsent_runs().unwrap(), vec!["r-w"]);
+        s.mark_run_sending("r-w").unwrap();
+        assert!(!s.run_claimed_unsent("r-w").unwrap());
+        assert!(!s.unclaim_run("r-w", "2026-08-16T00:00:10Z").unwrap());
+        assert!(s.list_claimed_unsent_runs().unwrap().is_empty());
+        assert_eq!(s.get_run("r-w").unwrap().unwrap().status, "working");
     }
 
     #[test]

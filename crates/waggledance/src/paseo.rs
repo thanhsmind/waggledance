@@ -134,7 +134,7 @@ pub fn store_path(home: Option<OsString>) -> Option<PathBuf> {
     paseo_home(home).map(|home| home.join("projects").join("workspaces.json"))
 }
 
-pub fn record_mode(home: &Path, id: &str) -> Option<String> {
+fn agent_record(home: &Path, id: &str) -> Option<serde_json::Value> {
     if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
         return None;
     }
@@ -142,10 +142,34 @@ pub fn record_mode(home: &Path, id: &str) -> Option<String> {
         .ok()?
         .flatten()
         .find_map(|dir| std::fs::read_to_string(dir.path().join(format!("{id}.json"))).ok())
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())?
+        .and_then(|text| serde_json::from_str(&text).ok())
+}
+
+pub fn record_mode(home: &Path, id: &str) -> Option<String> {
+    agent_record(home, id)?
         .pointer("/runtimeInfo/modeId")?
         .as_str()
         .map(str::to_string)
+}
+
+pub fn record_error(home: &Path, id: &str) -> Option<String> {
+    agent_record(home, id)?
+        .get("lastError")?
+        .as_str()
+        .map(str::to_string)
+}
+
+const CONTEXT_OVERFLOW: [&str; 5] = [
+    "prompt is too long",
+    "context_length_exceeded",
+    "exceeds the context window",
+    "maximum context length",
+    "exceeds the maximum number of tokens",
+];
+
+pub fn is_context_overflow(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    CONTEXT_OVERFLOW.iter().any(|known| error.contains(known))
 }
 
 pub fn read_store(path: &Path) -> Vec<StoredWorkspace> {
@@ -188,6 +212,9 @@ pub trait Paseo: Send + Sync {
     async fn permits(&self) -> Result<Vec<Permit>>;
     async fn runtime_mode(&self, id: &str) -> Result<Option<String>>;
     async fn set_mode(&self, id: &str, mode: &str) -> Result<()>;
+    async fn last_error(&self, _id: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1153,6 +1180,10 @@ impl Paseo for PaseoCli {
         Ok(paseo_home(std::env::var_os("PASEO_HOME")).and_then(|home| record_mode(&home, id)))
     }
 
+    async fn last_error(&self, id: &str) -> Result<Option<String>> {
+        Ok(paseo_home(std::env::var_os("PASEO_HOME")).and_then(|home| record_error(&home, id)))
+    }
+
     async fn set_mode(&self, id: &str, mode: &str) -> Result<()> {
         let args = [
             "agent".into(),
@@ -1430,6 +1461,7 @@ pub mod fake {
         pub run_after: Duration,
         pub gone_after_run: bool,
         pub children: HashMap<String, Vec<String>>,
+        pub errors: HashMap<String, String>,
         pub down: bool,
         pub calls: Vec<Call>,
     }
@@ -1620,6 +1652,10 @@ pub mod fake {
                 command: "inspect".into(),
                 status: "no such agent".into(),
             })
+        }
+
+        async fn last_error(&self, id: &str) -> Result<Option<String>> {
+            Ok(self.state.lock().unwrap().errors.get(id).cloned())
         }
 
         async fn children(&self, id: &str) -> Result<Vec<String>> {

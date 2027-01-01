@@ -255,7 +255,7 @@ A leader that reaches its context mark hands its work to a successor with
 `handoff: true` without `follow_up_of`, or without `leader`, is refused. The run is
 stored in the referenced run's family with `runs.handoff` set. Delivery never waits on
 the family and never sends to an existing leader: it starts a fresh leader with the
-handoff task text, and the transcript header reads `[waggledance] handoff of run <of>:
+takeover prompt described under Delivery, and the transcript header reads `[waggledance] handoff of run <of>:
 takes over from leader <old>` (D2), where `<old>` is the leader of the run `<of>` itself, or,
 while that run's pane is still `paseo:pending`, the handoff's dispatching Paseo agent (its
 `caller`); with neither known it reads `takes over from run <of> (its leader is not recorded
@@ -311,13 +311,22 @@ Both then take the same three branches:
 - The leader is not archived and is idle: the run's task is sent to it with a blocking
   `paseo send <id> --prompt-file <tmp> --json`, its mode is checked first, and its
   outcome is handled as any other turn's.
-- The leader is archived, cannot be inspected, or (for `follow_up_of`) was never
-  started: a new leader starts as for any run. For a wd follow-up its prompt is the
-  original task's text (the run whose `request_id` is the bare corr), a blank line, then
-  the follow-up's own text, and the task records the new leader. For a `follow_up_of`
-  run its prompt is the task texts of the chain from the root to the referenced run,
-  each followed by a blank line, then this task; the run's transcript opens with a line
-  naming the leader that was gone, and its pane id names the new one.
+- The leader is archived, cannot be inspected, or was never started: a new leader starts,
+  and the run's transcript opens with a line naming the leader that was gone.
+- The leader is open but out of context: a new leader takes over and the old one is
+  archived once idle. The signal is the overflow error the provider returned, read from
+  `lastError` in Paseo's agent record while the agent is `error` or `closed`, and it counts
+  only when the newest run on that leader did not end `done`. There is no token threshold.
+  While that leader has a pending permission, an open run, a live hold or a running child,
+  the follow-up stays `queued`.
+
+A new leader that takes over, here or by `handoff: true`, gets a prompt built by
+`takeover.rs`, in this order: the run's own task, unchanged; a `[waggledance takeover]`
+block; the criteria line; the hold line. The block names this run, the run it takes over,
+that run's status, verification and time, at most 600 characters of its result marked as
+data, and the ids of up to five runs before it. It never holds an earlier task text, and it
+says that no earlier task, approval or release permission carries over. The leader reads
+history only when its task needs it, with `waggledance runs show <run_id>`.
 
 The run's pane id becomes `paseo:<agent id>` as soon as the agent id is known.
 
@@ -397,11 +406,22 @@ goes to the same leader.
   send does not end the leader's turn, so the task is never sent again (D6). Only a
   failure to start the binary or to write the prompt file counts as "before the send";
   any other send error is treated as sent, so a request is never delivered twice.
-- **Daemon restart.** A run claimed but not yet sent (still `paseo:pending`) goes back to
-  `queued`. A run already sent to a known leader is watched again: waggledance checks
-  the leader and waits for its turn end, so it ends `done` or `lost` by the same rules,
-  and is never re-sent (D6). A `blocked` run with no recorded leader becomes `lost` with
-  "daemon restarted — the leader may still be finishing; check its chat".
+- **Daemon restart.** `runs.delivery_phase` says how far a delivery got: `claimed` before
+  the send, `sending` from just before it. On the first tick after a start:
+  - a run with a known leader is watched again and never re-sent (D6);
+  - a run being sent with no recorded leader is looked up by its `waggledance.run` label.
+    An open leader with that label is watched; with none, nobody can tell whether it was
+    delivered, so it ends `lost` with "not sent again after a daemon restart". Rows from
+    before migration 31 have no phase and take this path too;
+  - a `claimed` run goes back to `queued`, unless its last change is over 24 hours old;
+  - a `queued` run stays in line whatever its age;
+  - a queued or unsent run ends `lost`, unsent, when its task is closed, when a handoff of it
+    was already sent, or when a later run with the same standalone text was already sent;
+  - a run `blocked` on a dependency stays `blocked` with its reason.
+  A run ended this way keeps its task in the ledger. Dispatch it again if it is still wanted.
+- **A claimed run nobody delivers** goes back to `queued` on the next tick, without a
+  restart. Waiting for a busy leader writes no `run_transitions` row: on 2027-01-02 those
+  waits were 779,386 of the 780,272 rows.
 
 ## Run status
 
@@ -447,7 +467,11 @@ The notice is stored on its run row, not held in memory (piggery-lessons D7):
 
 The notice text:
 
-- done or lost: `[waggledance] <project> leader finished run <run_id> (<status>) —
+- lost: `[waggledance] <project> run <run_id> ended without finishing (lost) — read why with
+  waggledance_await {"run_id": "<run_id>"}.`
+- several done runs of one project in one batch: one line with every run id. `lost` and
+  `blocked` keep a line each.
+- done: `[waggledance] <project> leader finished run <run_id> (<status>) —
   informational, no action needed; read it with waggledance_await {"run_id": "<run_id>"}.`
 - blocked: `[waggledance] <project> leader is waiting for a permission in its Paseo chat
   (run <run_id>) — approve or deny it there.`

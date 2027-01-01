@@ -782,6 +782,30 @@ impl Engine {
         self.store.claim_queued_run(id)
     }
 
+    pub fn unclaim_run(&self, id: &str, at: &str) -> Result<bool> {
+        self.store.unclaim_run(id, at)
+    }
+
+    pub fn mark_run_sending(&self, id: &str) -> Result<()> {
+        self.store.mark_run_sending(id)
+    }
+
+    pub fn run_claimed_unsent(&self, id: &str) -> Result<bool> {
+        self.store.run_claimed_unsent(id)
+    }
+
+    pub fn list_claimed_unsent_runs(&self) -> Result<Vec<String>> {
+        self.store.list_claimed_unsent_runs()
+    }
+
+    pub fn later_sent_runs(&self, id: &str) -> Result<Vec<crate::domain::RunRecord>> {
+        self.store.later_sent_runs(id)
+    }
+
+    pub fn latest_result_mail(&self, corr: &str, since: &str) -> Result<Option<String>> {
+        self.store.latest_result_mail(corr, since)
+    }
+
     pub fn set_run_request(&self, id: &str, request_id: &str) -> Result<()> {
         self.store.set_run_request(id, request_id)
     }

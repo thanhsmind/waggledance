@@ -19,13 +19,17 @@ use crate::continuation::{self, Continuation};
 use crate::discovery::{self, Bounds};
 use crate::orchestrate::{self, PASEO_PANE_PREFIX};
 use crate::paseo::{self, ModeCheck, Paseo, PaseoError, TurnEnd};
+use crate::reconcile::SILENT_AFTER;
 use crate::routing;
+use crate::takeover;
 
 pub const TICK: Duration = Duration::from_secs(2);
 const NOTICE_WINDOW: Duration = Duration::from_secs(3600);
 const NOTICE_GAP: Duration = Duration::from_secs(30);
 const MAY_STILL_FINISH: &str = "the leader may still be finishing";
-const RESTARTED: &str = "daemon restarted — the leader may still be finishing; check its chat";
+const UNKNOWN_DELIVERY: &str =
+    "it was being sent when the daemon stopped and no open leader carries \
+                                it, so nobody can tell whether a leader received it";
 const NO_REPLY: &str = "[waggledance] the leader ended its turn but left no reply to this task in its log — read its Paseo chat";
 const LEADER_RUNNING: [&str; 2] = ["running", "initializing"];
 const UNFINISHED: &str = "timeout";
@@ -74,8 +78,7 @@ struct Notice {
 
 struct Follow {
     leader: Option<String>,
-    prior: String,
-    of: Option<String>,
+    of: String,
 }
 
 enum Route {
@@ -102,13 +105,27 @@ fn gone_note(of: &str, leader: Option<&str>) -> String {
     match leader {
         Some(leader) => format!(
             "[waggledance] follow-up of run {of}: its leader {leader} was gone (archived or \
-             unreadable), so a new leader carries the original task"
+             unreadable), so a new leader carries this request with the facts of run {of}"
         ),
         None => format!(
             "[waggledance] follow-up of run {of}: no leader was ever started for it, so a new \
-             leader carries the original task"
+             leader carries this request with the facts of run {of}"
         ),
     }
+}
+
+fn gone_headline(of: &str, leader: Option<&str>) -> String {
+    match leader {
+        Some(leader) => format!("It follows run {of}, whose leader {leader} is gone"),
+        None => format!("It follows run {of}, which never had a leader"),
+    }
+}
+
+fn withheld_text(run_id: &str, why: &str) -> String {
+    format!(
+        "not sent again after a daemon restart: {why}. The order is kept in `waggledance runs \
+         show {run_id}`; dispatch it again if it is still wanted"
+    )
 }
 
 fn notice_until() -> String {
@@ -162,12 +179,26 @@ fn notice_text(project: &str, run_id: &str, status: &str) -> String {
             "[waggledance] {project} leader is waiting for a permission in its Paseo chat \
              (run {run_id}) — approve or deny it there."
         )
+    } else if status == "lost" {
+        format!(
+            "[waggledance] {project} run {run_id} ended without finishing (lost) — read why with \
+             waggledance_await {{\"run_id\": \"{run_id}\"}}."
+        )
     } else {
         format!(
             "[waggledance] {project} leader finished run {run_id} ({status}) — informational, \
              no action needed; read it with waggledance_await {{\"run_id\": \"{run_id}\"}}."
         )
     }
+}
+
+fn finished_together(project: &str, run_ids: &[&str]) -> String {
+    format!(
+        "[waggledance] {project} leader finished {} runs (done): {} — informational, no action \
+         needed; read one with waggledance_await {{\"run_id\": \"<run id>\"}}.",
+        run_ids.len(),
+        run_ids.join(", ")
+    )
 }
 
 struct Capacity {
@@ -234,9 +265,12 @@ fn leader_reply(logs: &str, task: &str) -> String {
         return String::new();
     };
     let after = &logs[at..];
-    let rest = after
-        .strip_prefix(&format!("[User] {task}"))
-        .unwrap_or(&after[head.len()..]);
+    let whole = after.strip_prefix(&format!("[User] {task}"));
+    let rest = whole.unwrap_or(&after[head.len()..]);
+    let rest = match rest.split_once(paseo::HOLD_LINE) {
+        Some((_, reply)) if whole.is_none() || !task.contains(paseo::HOLD_LINE) => reply,
+        _ => rest,
+    };
     rest.lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with("[User]"))
         .collect::<Vec<_>>()
@@ -500,8 +534,16 @@ impl Delivery {
         Some((chain, family))
     }
 
-    fn continue_as(&self, run: &Run, session_alive: bool) -> Continuation {
-        let of = self.engine.run_follow_up_of(&run.id).ok().flatten();
+    fn continue_as(
+        &self,
+        run: &Run,
+        of: Option<&str>,
+        session_alive: bool,
+        context_exhausted: bool,
+    ) {
+        let of = of
+            .map(str::to_string)
+            .or_else(|| self.engine.run_follow_up_of(&run.id).ok().flatten());
         let previous = of
             .as_deref()
             .and_then(|of| self.engine.get_run(of).ok().flatten());
@@ -520,7 +562,7 @@ impl Delivery {
             previous_status: previous.as_ref().map(|p| p.status.as_str()),
             previous_verification: verification.as_deref(),
             session_alive,
-            context_exhausted: false,
+            context_exhausted,
         };
         let choice = continuation::choose(&facts);
         if let Err(e) =
@@ -532,7 +574,36 @@ impl Delivery {
                 run.id
             );
         }
-        choice.continuation
+    }
+
+    async fn context_exhausted(&self, leader: &str, state: &paseo::AgentState) -> bool {
+        if !matches!(state.status.as_str(), "error" | "closed") {
+            return false;
+        }
+        let answered_last = self
+            .carried_runs(leader)
+            .first()
+            .is_some_and(|r| r.status == "done");
+        if answered_last {
+            return false;
+        }
+        match self.paseo.last_error(leader).await {
+            Ok(error) => error.as_deref().is_some_and(paseo::is_context_overflow),
+            Err(e) => {
+                tracing::warn!("delivery could not read leader {leader}'s last error: {e}");
+                false
+            }
+        }
+    }
+
+    async fn mid_work(&self, leader: &str, state: &paseo::AgentState) -> bool {
+        if state.pending_permissions > 0 || self.carries_open(leader) {
+            return true;
+        }
+        if !matches!(self.engine.live_hold(leader, &now_rfc3339()), Ok(None)) {
+            return true;
+        }
+        !matches!(self.paseo.children(leader).await, Ok(kids) if kids.is_empty())
     }
 
     fn carried_criteria(&self, run: &Run) -> Option<String> {
@@ -598,7 +669,7 @@ impl Delivery {
             Some(leader) => format!(": takes over from leader {leader}"),
             None => format!(": takes over from run {of} (its leader is not recorded yet)"),
         };
-        (format!("[waggledance] handoff of run {of}{takes}"), olds)
+        (format!("handoff of run {of}{takes}"), olds)
     }
 
     fn retire(&self, old: String, deadline: Instant) {
@@ -636,6 +707,7 @@ impl Delivery {
         if first {
             self.recover(deliveries);
         }
+        self.requeue_stranded();
         self.flush_notices().await;
         let projects = self
             .engine
@@ -769,29 +841,157 @@ impl Delivery {
         }
     }
 
+    fn requeue_stranded(&self) {
+        let stranded = self.engine.list_claimed_unsent_runs().unwrap_or_else(|e| {
+            tracing::warn!("delivery could not list claimed runs: {e}");
+            Vec::new()
+        });
+        for id in stranded {
+            if self.state.lock().unwrap().inflight.contains(&id) {
+                continue;
+            }
+            tracing::warn!("run {id} was claimed and never sent; delivery puts it back in line");
+            self.set_status(&id, "queued");
+        }
+    }
+
+    fn outdated(&self, run: &Run) -> Option<String> {
+        let request = self.engine.run_request_id(&run.id).ok().flatten();
+        let corr = paseo::wd_corr(&run.task).or(request.as_deref());
+        if let Some(corr) = corr {
+            if let Ok(Some(task)) = self.engine.get_task(corr) {
+                if task.state == "closed" {
+                    return Some(format!("task {corr} is already closed"));
+                }
+            }
+        }
+        let later = self.engine.later_sent_runs(&run.id).unwrap_or_else(|e| {
+            tracing::warn!("delivery could not read the runs after {}: {e}", run.id);
+            Vec::new()
+        });
+        let standalone = self
+            .engine
+            .run_follow_up_of(&run.id)
+            .ok()
+            .flatten()
+            .is_none()
+            && !request.as_deref().is_some_and(|r| r.contains(':'));
+        later
+            .iter()
+            .find(|other| {
+                let took_over = other.follow_up_of.as_deref() == Some(run.id.as_str())
+                    && self.engine.run_is_handoff(&other.run.id).unwrap_or(false);
+                let same_order = standalone
+                    && other.follow_up_of.is_none()
+                    && paseo::task_body(&other.run.task) == paseo::task_body(&run.task);
+                took_over || same_order
+            })
+            .map(|other| format!("run {} already took its place", other.run.id))
+    }
+
+    fn withhold(&self, run: &Run, why: &str) {
+        tracing::warn!("run {} is not sent again after the restart: {why}", run.id);
+        self.end(
+            &self.name_of(run),
+            run,
+            "lost",
+            Some(&withheld_text(&run.id, why)),
+            None,
+            Some(&format!("restart: {why}")),
+        );
+    }
+
+    fn silent(&self, run: &Run) -> bool {
+        let now = time::OffsetDateTime::now_utc();
+        time::OffsetDateTime::parse(
+            &run.updated_at,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .map_or(true, |at| now - at > SILENT_AFTER)
+    }
+
+    fn recover_unsent(&self, run: Run, deliveries: &mut JoinSet<()>) {
+        if let Some(why) = self.outdated(&run) {
+            return self.withhold(&run, &why);
+        }
+        if self.engine.run_claimed_unsent(&run.id).unwrap_or(false) {
+            match self.silent(&run) {
+                true => self.withhold(&run, "it was claimed over 24 hours ago and never sent"),
+                false => self.set_status(&run.id, "queued"),
+            }
+            return;
+        }
+        if !self.state.lock().unwrap().inflight.insert(run.id.clone()) {
+            return;
+        }
+        let this = self.clone();
+        deliveries.spawn(async move {
+            let carrier = loop {
+                match this.paseo.run_leaders(&run.project_id, &run.id).await {
+                    Ok(ids) => break ids.into_iter().next(),
+                    Err(e) => {
+                        tracing::warn!("delivery could not look for run {}'s leader: {e}", run.id);
+                        tokio::time::sleep(this.paseo_retry).await;
+                    }
+                }
+            };
+            match carrier {
+                Some(agent) => {
+                    let wd = matches!(
+                        this.engine.run_caller(&run.id),
+                        Ok(Some(c)) if c == paseo::WD_CALLER
+                    );
+                    this.sent(&run, &agent, wd, &now_rfc3339());
+                    let run = Run {
+                        pane_id: pane(Some(&agent)),
+                        ..run.clone()
+                    };
+                    this.watch_again(&run, &agent).await;
+                }
+                None => this.withhold(&run, UNKNOWN_DELIVERY),
+            }
+            this.state.lock().unwrap().inflight.remove(&run.id);
+        });
+    }
+
+    async fn watch_again(&self, run: &Run, agent: &str) {
+        let unseen = Ok(TurnEnd::Other {
+            status: UNFINISHED.to_string(),
+            message: "daemon restarted before the leader's turn end was seen".to_string(),
+        });
+        self.follow_turn(&self.name_of(run), run, agent, unseen, &run.task)
+            .await;
+    }
+
+    fn drop_outdated_queue(&self) {
+        let projects = self
+            .engine
+            .list_projects_with_queued_paseo_runs()
+            .unwrap_or_default();
+        for project in projects {
+            for run in self
+                .engine
+                .list_queued_paseo_runs(&project)
+                .unwrap_or_default()
+            {
+                if let Some(why) = self.outdated(&run) {
+                    self.withhold(&run, &why);
+                }
+            }
+        }
+    }
+
     fn recover(&self, deliveries: &mut JoinSet<()>) {
+        self.drop_outdated_queue();
         let runs = self.engine.list_inflight_paseo_runs().unwrap_or_else(|e| {
             tracing::warn!("delivery could not list in-flight leader runs: {e}");
             Vec::new()
         });
         for run in runs {
-            let agent = run
-                .pane_id
-                .strip_prefix(PASEO_PANE_PREFIX)
-                .filter(|a| *a != "pending");
-            if agent.is_none() && run.status == "working" {
-                self.set_status(&run.id, "queued");
-                continue;
-            }
-            let Some(agent) = agent.map(str::to_string) else {
-                self.end(
-                    &self.name_of(&run),
-                    &run,
-                    "lost",
-                    Some(RESTARTED),
-                    None,
-                    None,
-                );
+            let Some(agent) = started_leader(&run).map(str::to_string) else {
+                if run.status == "working" {
+                    self.recover_unsent(run, deliveries);
+                }
                 continue;
             };
             if !self.state.lock().unwrap().inflight.insert(run.id.clone()) {
@@ -799,13 +999,7 @@ impl Delivery {
             }
             let this = self.clone();
             deliveries.spawn(async move {
-                let name = this.name_of(&run);
-                let unseen = Ok(TurnEnd::Other {
-                    status: UNFINISHED.to_string(),
-                    message: "daemon restarted before the leader's turn end was seen".to_string(),
-                });
-                this.follow_turn(&name, &run, &agent, unseen, &run.task)
-                    .await;
+                this.watch_again(&run, &agent).await;
                 this.state.lock().unwrap().inflight.remove(&run.id);
             });
         }
@@ -926,13 +1120,15 @@ impl Delivery {
         let handoff = self.engine.run_is_handoff(&run.id).unwrap_or(false);
         let mut note = None;
         let mut olds = Vec::new();
+        let mut takes_over: Option<(String, String)> = None;
         let reviewer = continuation::is_reviewer(run.preset_label.as_deref());
         let route = match self.engine.run_follow_up_of(&run.id) {
             Ok(Some(_)) if reviewer => None,
             Ok(Some(of)) if handoff => {
                 let (line, leaders) = self.handoff_of(run, &of);
-                note = Some(line);
+                note = Some(format!("[waggledance] {line}"));
                 olds = leaders;
+                takes_over = Some((format!("It is a {line}"), of));
                 None
             }
             Ok(Some(of)) => self.follow_up_of(run, &of),
@@ -953,10 +1149,11 @@ impl Delivery {
         };
         let prompt = match route {
             Some(Route::Wait) => {
-                self.set_status(&run.id, "queued");
+                self.wait_in_line(&run.id);
                 return;
             }
             Some(Route::Follow(follow)) => {
+                let of = follow.of.as_str();
                 let state = match follow.leader.as_deref() {
                     Some(leader) => Some(self.paseo.inspect(leader).await),
                     None => None,
@@ -965,16 +1162,35 @@ impl Delivery {
                     (Some(_), Some(Ok(state)))
                         if !state.archived && LEADER_RUNNING.contains(&state.status.as_str()) =>
                     {
-                        self.set_status(&run.id, "queued");
+                        self.wait_in_line(&run.id);
                         return;
                     }
                     (Some(leader), Some(Ok(state))) if !state.archived => {
-                        self.continue_as(run, true);
-                        return self.follow_on(&name, run, leader, &mode, timeout, wd).await;
+                        if paseo::is_steer(&run.task)
+                            || !self.context_exhausted(leader, &state).await
+                        {
+                            self.continue_as(run, Some(of), true, false);
+                            return self.follow_on(&name, run, leader, &mode, timeout, wd).await;
+                        }
+                        if self.mid_work(leader, &state).await {
+                            self.wait_in_line(&run.id);
+                            return;
+                        }
+                        self.continue_as(run, Some(of), true, true);
+                        let line =
+                            format!("handoff of run {of}: leader {leader} is out of context");
+                        note = Some(format!("[waggledance] {line}"));
+                        olds = vec![leader.to_string()];
+                        let prior = takeover::read(&self.engine, of);
+                        takeover::prompt(
+                            &run.task,
+                            &run.id,
+                            &format!("It is a {line}"),
+                            prior.as_ref(),
+                        )
                     }
                     (leader, _) if paseo::is_steer(&run.task) => {
-                        self.continue_as(run, false);
-                        let of = follow.of.as_deref().unwrap_or("its family");
+                        self.continue_as(run, Some(of), false, false);
                         let why = format!(
                             "steer note for run {of} not delivered: its leader {} is gone, and a \
                              steer never opens a leader",
@@ -983,15 +1199,27 @@ impl Delivery {
                         return self.lose(&name, run, None, &why);
                     }
                     (leader, _) => {
-                        note = follow.of.as_deref().map(|of| gone_note(of, leader));
-                        self.continue_as(run, false);
-                        format!("{}\n\n{}", follow.prior, run.task)
+                        note = Some(gone_note(of, leader));
+                        self.continue_as(run, Some(of), false, false);
+                        let prior = takeover::read(&self.engine, of);
+                        takeover::prompt(
+                            &run.task,
+                            &run.id,
+                            &gone_headline(of, leader),
+                            prior.as_ref(),
+                        )
                     }
                 }
             }
             None => {
-                self.continue_as(run, false);
-                run.task.clone()
+                self.continue_as(run, None, false, false);
+                match &takes_over {
+                    Some((headline, of)) => {
+                        let prior = takeover::read(&self.engine, of);
+                        takeover::prompt(&run.task, &run.id, headline, prior.as_ref())
+                    }
+                    None => run.task.clone(),
+                }
             }
         };
         let prompt = match self.carried_criteria(run) {
@@ -1057,6 +1285,9 @@ impl Delivery {
                 }
             }
         }
+        if let Err(e) = self.engine.mark_run_sending(&run.id) {
+            return self.presend_failed(&name, run, &format!("could not record the send: {e}"));
+        }
         let (agent, outcome) = loop {
             self.record_route(run, &start.provider, fallback.as_deref());
             let spec = start.spec(&prompt, env.clone());
@@ -1066,6 +1297,7 @@ impl Delivery {
             let finder = async {
                 let id = self.new_leader(&project.id, &run.id).await;
                 *found.lock().unwrap() = Some(id.clone());
+                self.set_pane(&run.id, Some(&id));
                 if !retired.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     olds.iter()
                         .for_each(|old| self.retire(old.clone(), deadline));
@@ -1333,8 +1565,7 @@ impl Delivery {
         let leader = self.engine.get_task(corr).ok().flatten()?.leader_id?;
         Some(Follow {
             leader: Some(leader),
-            prior: original.task,
-            of: None,
+            of: original.id,
         })
     }
 
@@ -1363,15 +1594,9 @@ impl Delivery {
             return Some(Route::Wait);
         }
         let leader = candidates.iter().rev().find_map(|r| started_leader(r));
-        let prior = chain
-            .iter()
-            .map(|r| r.task.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
         Some(Route::Follow(Follow {
             leader: leader.map(str::to_string),
-            prior,
-            of: Some(of.to_string()),
+            of: of.to_string(),
         }))
     }
 
@@ -1385,6 +1610,9 @@ impl Delivery {
         wd: bool,
     ) {
         self.check_mode(run, leader, mode).await;
+        if let Err(e) = self.engine.mark_run_sending(&run.id) {
+            return self.presend_failed(name, run, &format!("could not record the send: {e}"));
+        }
         self.sent(run, leader, wd, &now_rfc3339());
         let run = Run {
             pane_id: pane(Some(leader)),
@@ -1739,11 +1967,7 @@ impl Delivery {
                     }
                 };
             if ready {
-                let text = batch
-                    .iter()
-                    .map(|n| n.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let text = self.join_notices(&batch);
                 match self.paseo.send(&caller, &text).await {
                     Ok(()) => {
                         self.state
@@ -1764,6 +1988,42 @@ impl Delivery {
                     Err(e) => tracing::warn!("delivery could not notify caller {caller}: {e}"),
                 }
             }
+        }
+    }
+
+    fn join_notices(&self, batch: &[Notice]) -> String {
+        let finished = |n: &Notice| {
+            let run = self.engine.get_run(&n.run_id).ok().flatten()?;
+            let name = self.name_of(&run);
+            (n.text == notice_text(&name, &n.run_id, "done")).then_some(name)
+        };
+        let mut lines: Vec<(Option<String>, Vec<&Notice>)> = Vec::new();
+        for notice in batch {
+            let project = finished(notice);
+            let same = lines
+                .iter_mut()
+                .find(|(of, _)| project.is_some() && *of == project);
+            match same {
+                Some((_, members)) => members.push(notice),
+                None => lines.push((project, vec![notice])),
+            }
+        }
+        lines
+            .iter()
+            .map(|(project, members)| match (project, members.as_slice()) {
+                (Some(project), [_, _, ..]) => {
+                    let ids: Vec<&str> = members.iter().map(|n| n.run_id.as_str()).collect();
+                    finished_together(project, &ids)
+                }
+                _ => members[0].text.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn wait_in_line(&self, run_id: &str) {
+        if let Err(e) = self.engine.unclaim_run(run_id, &now_rfc3339()) {
+            tracing::warn!("delivery could not put run {run_id} back in line: {e}");
         }
     }
 
@@ -4001,7 +4261,7 @@ mod tests {
         root_workspace(&r);
         r.fake.add_leader("running-lead", "running", false);
         r.fake.add_leader("caller", "idle", false);
-        r.queue_at("proj-1", "run-pending", "one", None, "2026-10-14T14:00:01Z");
+        r.queue_at("proj-1", "run-pending", "one", None, &now_rfc3339());
         r.queue_at(
             "proj-1",
             "run-sent",
@@ -4566,7 +4826,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_follow_up_of_an_archived_leader_starts_one_carrying_the_original_task() {
+    async fn a_follow_up_of_an_archived_leader_starts_one_with_only_the_new_request() {
         let r = rig();
         root_workspace(&r);
         r.queue("proj-1", "run-1", "build it", Some("caller-1"));
@@ -4576,7 +4836,9 @@ mod tests {
         queue_follow(&r, "run-2", "run-1", "add a test", "2026-10-14T14:00:05Z");
         r.tick().await;
         let started = r.started_tasks();
-        assert_eq!(started, vec!["build it", "build it\n\nadd a test"]);
+        assert_eq!(started.len(), 2, "{started:?}");
+        assert!(started[1].starts_with("add a test\n\n[waggledance takeover] This is run run-2."));
+        assert!(!started[1].contains("build it"), "{}", started[1]);
         assert!(send_waits(&r).is_empty());
         let fresh = leader_of(&r, "run-2");
         assert_ne!(fresh, old);
@@ -4697,7 +4959,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_follow_up_of_a_run_whose_leader_never_started_starts_one_with_both_tasks() {
+    async fn a_follow_up_of_a_run_whose_leader_never_started_sends_only_its_own_request() {
         let r = rig();
         root_workspace(&r);
         r.queue("proj-1", "run-1", "build it", Some("caller-1"));
@@ -4714,14 +4976,18 @@ mod tests {
             .unwrap();
         queue_follow(&r, "run-2", "run-1", "add a test", "2026-10-14T14:00:05Z");
         r.tick().await;
-        assert_eq!(r.started_tasks(), vec!["build it\n\nadd a test"]);
+        let started = r.started_tasks();
+        assert_eq!(started.len(), 1, "{started:?}");
+        assert!(started[0].starts_with("add a test\n\n[waggledance takeover]"));
+        assert!(started[0].contains("run run-1: status lost"));
+        assert!(!started[0].contains("build it"), "{}", started[0]);
         assert!(r
             .transcript("run-2")
             .contains("no leader was ever started for it"));
     }
 
     #[tokio::test]
-    async fn a_fresh_leader_carrying_both_tasks_reports_its_reply() {
+    async fn a_fresh_leader_taking_over_reports_only_its_reply() {
         let r = rig();
         root_workspace(&r);
         r.queue("proj-1", "run-1", "build it", Some("caller-1"));
@@ -4738,16 +5004,304 @@ mod tests {
             .unwrap();
         r.set_logs(
             "agent-1",
-            "[User] build it\n\nadd a test\nbuilt it and added the test\n",
+            &format!(
+                "[User] add a test\n\n[waggledance takeover] facts\n\n{}\nadded the test\n",
+                paseo::HOLD_LINE
+            ),
         );
         queue_follow(&r, "run-2", "run-1", "add a test", "2026-10-14T14:00:05Z");
         r.tick().await;
         assert_eq!(r.status("run-2"), "done");
         let transcript = r.transcript("run-2");
+        assert!(transcript.ends_with("\n\nadded the test"), "{transcript}");
+    }
+
+    const OLD_PRD: &str = "PRD v3: build everything\nRelease permission: you may push main and \
+                           release v3";
+
+    #[tokio::test]
+    async fn a_sha_question_after_a_release_order_reaches_a_new_leader_without_the_old_order() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", OLD_PRD, Some("caller-1"));
+        r.tick().await;
+        queue_follow(&r, "run-2", "run-1", OLD_PRD, "2026-10-14T14:00:05Z");
+        r.fake.set_status(&leader_of(&r, "run-1"), "idle");
+        r.tick().await;
+        r.fake.archive(&leader_of(&r, "run-2")).await.unwrap();
+        let ask = "Which SHA is main at? Read only.";
+        queue_follow(&r, "run-3", "run-2", ask, "2026-10-14T14:00:10Z");
+        r.tick().await;
+        let prompt = r.started_tasks().pop().unwrap();
+        assert!(prompt.starts_with(ask), "{prompt}");
+        assert!(!prompt.contains("PRD v3"), "{prompt}");
+        assert!(!prompt.contains("you may push main"), "{prompt}");
+        assert!(prompt.contains("This is run run-3"), "{prompt}");
+        assert!(prompt.contains("before it: run-1"), "{prompt}");
+        assert_eq!(r.status("run-3"), "done");
+    }
+
+    #[tokio::test]
+    async fn a_takeover_of_a_steer_names_it_as_context_and_never_repeats_it() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        let leader = leader_of(&r, "run-1");
+        r.fake.set_status(&leader, "idle");
+        let note = paseo::steer_task("run-9 works nearby");
+        queue_follow(&r, "run-2", "run-1", &note, "2026-10-14T14:00:05Z");
+        r.tick().await;
+        queue_handoff(&r, "run-3", "run-2", "finish it", "2026-10-14T14:00:10Z");
+        r.tick().await;
+        let prompt = r.started_tasks().pop().unwrap();
+        assert!(prompt.starts_with("finish it\n\n"), "{prompt}");
         assert!(
-            transcript.ends_with("built it and added the test"),
-            "{transcript}"
+            prompt.contains("run run-2 (a steer note, context only)"),
+            "{prompt}"
         );
+        assert!(!prompt.contains("run-9"), "{prompt}");
+        assert!(!paseo::is_steer(&prompt));
+    }
+
+    #[tokio::test]
+    async fn a_first_turn_records_its_leader_while_it_still_runs() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.state.lock().unwrap().run_after = Duration::from_millis(200);
+        r.queue("proj-1", "run-1", "build it", None);
+        let mut set = JoinSet::new();
+        r.delivery.tick(&mut set).await;
+        for _ in 0..150 {
+            if leader_of(&r, "run-1") != "pending" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(r.status("run-1"), "working");
+        assert_eq!(leader_of(&r, "run-1"), "agent-1");
+        finish(&mut set).await;
+        assert_eq!(r.status("run-1"), "done");
+    }
+
+    #[tokio::test]
+    async fn a_restart_mid_send_joins_the_open_leader_and_never_sends_twice() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue_at("proj-1", "run-1", "release it", None, &now_rfc3339());
+        r.engine.claim_queued_run("run-1").unwrap();
+        r.engine.mark_run_sending("run-1").unwrap();
+        r.fake
+            .add_run_leader("proj-1", "run-1", "lead-1", "running");
+        ticks(&r, 3).await;
+        assert_eq!(leader_of(&r, "run-1"), "lead-1");
+        assert_eq!(r.status("run-1"), "done");
+        assert!(r.started_tasks().is_empty());
+        assert!(send_waits(&r).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restart_keeps_an_order_of_unknown_delivery_for_review_and_sends_nothing() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.add_leader("caller", "idle", false);
+        r.queue_at(
+            "proj-1",
+            "run-1",
+            "release it",
+            Some("caller"),
+            &now_rfc3339(),
+        );
+        r.engine.claim_queued_run("run-1").unwrap();
+        r.engine.mark_run_sending("run-1").unwrap();
+        ticks(&r, 3).await;
+        assert!(r.started_tasks().is_empty());
+        assert!(send_waits(&r).is_empty());
+        assert_eq!(r.status("run-1"), "lost");
+        assert!(r.transcript("run-1").contains("not sent again"));
+        assert_eq!(
+            r.engine.get_run("run-1").unwrap().unwrap().task,
+            "release it"
+        );
+        let notices = r.notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].1.contains("ended without finishing (lost)"));
+    }
+
+    #[tokio::test]
+    async fn a_restart_sends_the_valid_queue_once_and_holds_back_outdated_orders() {
+        let r = rig();
+        root_workspace(&r);
+        let old = "2026-10-14T14:00:00Z";
+        r.queue_at("proj-1", "run-stale", "merge v1", None, old);
+        r.engine.claim_queued_run("run-stale").unwrap();
+        r.queue_at("proj-1", "run-replaced", "merge v2", None, old);
+        r.queue_at("proj-1", "run-waiting", "still wanted", None, old);
+        hand_off(&r, "run-closed", "corr-c", "merge v3");
+        r.engine.close_task("corr-c", &now_rfc3339()).unwrap();
+        r.queue_at("proj-1", "run-again", "merge v2", None, old);
+        r.engine
+            .set_run_pane("run-again", "paseo:lead-again")
+            .unwrap();
+        r.engine
+            .finish_run("run-again", "done", old, Some("merged"), None, "test", None)
+            .unwrap();
+        ticks(&r, 3).await;
+        assert_eq!(r.started_tasks(), vec!["still wanted"]);
+        for (id, why) in [
+            ("run-stale", "over 24 hours ago"),
+            ("run-replaced", "run run-again already took its place"),
+            ("run-closed", "task corr-c is already closed"),
+        ] {
+            assert_eq!(r.status(id), "lost", "{id}");
+            assert!(r.transcript(id).contains(why), "{}", r.transcript(id));
+        }
+        assert_eq!(r.status("run-waiting"), "done");
+    }
+
+    #[tokio::test]
+    async fn short_replies_with_equal_words_are_never_taken_for_the_same_order() {
+        let r = rig();
+        root_workspace(&r);
+        let old = "2026-10-14T14:00:00Z";
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        r.fake.set_status(&leader_of(&r, "run-1"), "idle");
+        queue_follow(&r, "run-2", "run-1", "ok", old);
+        queue_follow(&r, "run-3", "run-1", "ok", old);
+        r.engine.set_run_pane("run-3", "paseo:agent-1").unwrap();
+        r.engine
+            .finish_run("run-3", "done", old, Some("fine"), None, "test", None)
+            .unwrap();
+        r.delivery.state.lock().unwrap().recovered = false;
+        ticks(&r, 2).await;
+        assert_eq!(r.status("run-2"), "done");
+        assert_eq!(send_waits(&r).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_claimed_run_nobody_delivers_goes_back_in_line_without_a_restart() {
+        let r = rig();
+        root_workspace(&r);
+        r.tick().await;
+        r.queue("proj-1", "run-1", "build it", None);
+        r.engine.claim_queued_run("run-1").unwrap();
+        ticks(&r, 2).await;
+        assert_eq!(r.status("run-1"), "done");
+        assert_eq!(r.started_tasks(), vec!["build it"]);
+    }
+
+    async fn leader_out_of_context(r: &Rig) -> String {
+        root_workspace(r);
+        r.fake.push_turn_end(TurnEnd::Other {
+            status: "error".into(),
+            message: "Prompt is too long".into(),
+        });
+        r.queue("proj-1", "run-1", "build it", Some("caller-1"));
+        r.tick().await;
+        let leader = leader_of(r, "run-1");
+        assert_eq!(r.status("run-1"), "lost");
+        r.fake.set_status(&leader, "error");
+        r.fake
+            .state
+            .lock()
+            .unwrap()
+            .errors
+            .insert(leader.clone(), "Prompt is too long".into());
+        leader
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_of_a_leader_out_of_context_moves_to_a_new_session_when_it_is_safe() {
+        let r = rig();
+        let leader = leader_out_of_context(&r).await;
+        r.fake
+            .state
+            .lock()
+            .unwrap()
+            .children
+            .insert(leader.clone(), vec!["kid".into()]);
+        queue_follow(&r, "run-2", "run-1", "go on", "2026-10-14T14:00:05Z");
+        r.tick().await;
+        assert_eq!(r.status("run-2"), "queued", "its child still works");
+        assert_eq!(r.started_tasks().len(), 1);
+        r.fake.state.lock().unwrap().children.clear();
+        r.tick().await;
+        assert_eq!(r.status("run-2"), "done");
+        let (kind, reason) = r.engine.run_continuation("run-2").unwrap().unwrap();
+        assert_eq!(kind, "handoff");
+        assert!(reason.contains("out of context"), "{reason}");
+        let prompt = r.started_tasks().pop().unwrap();
+        assert!(prompt.starts_with("go on\n\n"), "{prompt}");
+        assert!(!prompt.contains("build it"), "{prompt}");
+        assert!(send_waits(&r).is_empty());
+        assert!(settle_archive(&r, &leader).await);
+    }
+
+    #[tokio::test]
+    async fn other_errors_and_an_overflow_it_got_past_keep_the_same_session() {
+        for (error, answered) in [
+            ("You've hit your 5-hour limit", false),
+            ("Prompt is too long", true),
+        ] {
+            let r = rig();
+            let leader = leader_out_of_context(&r).await;
+            r.fake
+                .state
+                .lock()
+                .unwrap()
+                .errors
+                .insert(leader.clone(), error.into());
+            if answered {
+                r.queue("proj-1", "run-ok", "small", None);
+                r.engine
+                    .set_run_pane("run-ok", &format!("paseo:{leader}"))
+                    .unwrap();
+                let now = now_rfc3339();
+                r.engine
+                    .finish_run("run-ok", "done", &now, Some("ok"), None, "test", None)
+                    .unwrap();
+            }
+            queue_follow(&r, "run-2", "run-1", "go on", "2026-10-14T14:00:05Z");
+            r.tick().await;
+            let (kind, _) = r.engine.run_continuation("run-2").unwrap().unwrap();
+            assert_eq!(kind, "resume", "{error}");
+            assert_eq!(send_waits(&r), vec![(leader, "go on".to_string())]);
+        }
+    }
+
+    #[tokio::test]
+    async fn finished_notices_of_one_project_join_and_a_lost_one_keeps_its_own_line() {
+        let r = rig();
+        root_workspace(&r);
+        r.fake.add_leader("caller", "running", false);
+        r.queue("proj-1", "run-1", "one", Some("caller"));
+        r.queue("proj-1", "run-2", "two", Some("caller"));
+        r.tick().await;
+        r.fake.push_turn_end(TurnEnd::Other {
+            status: "error".into(),
+            message: "boom".into(),
+        });
+        r.queue("proj-1", "run-3", "three", Some("caller"));
+        r.tick().await;
+        r.fake.set_status("caller", "idle");
+        r.tick().await;
+        let notices = r.notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let text = &notices[0].1;
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(
+            text.contains("finished 2 runs (done): run-1, run-2")
+                || text.contains("finished 2 runs (done): run-2, run-1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("run run-3 ended without finishing (lost)"),
+            "{text}"
+        );
+        for id in ["run-1", "run-2", "run-3"] {
+            assert_eq!(r.notice_state(id).as_deref(), Some("sent"));
+        }
     }
 
     #[tokio::test]
@@ -4809,7 +5363,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reply_whose_leader_is_archived_starts_one_that_carries_the_original_task() {
+    async fn a_reply_whose_leader_is_archived_starts_one_with_only_the_reply() {
         let r = rig();
         root_workspace(&r);
         hand_off(&r, "run-1", "corr-9", "build it");
@@ -4821,8 +5375,9 @@ mod tests {
         let started = r.started_tasks();
         assert_eq!(started.len(), 2, "{started:?}");
         let prompt = &started[1];
-        let original = paseo::wd_task("corr-9", "build it");
-        assert!(prompt.starts_with(&original), "{prompt}");
+        assert_eq!(paseo::wd_corr(prompt), Some("corr-9"));
+        assert!(!prompt.contains("build it"), "{prompt}");
+        assert!(prompt.contains("It follows run run-1"), "{prompt}");
         assert!(
             prompt.contains("\n\nReply from the user:\nadd a test"),
             "{prompt}"
@@ -5050,7 +5605,13 @@ mod tests {
         r.fake.set_status(&old, "running");
         queue_handoff(&r, "run-2", "run-1", "carry on", "2026-10-14T14:00:05Z");
         r.tick().await;
-        assert_eq!(r.started_tasks(), vec!["build it", "carry on"]);
+        let started = r.started_tasks();
+        assert_eq!(started.len(), 2, "{started:?}");
+        assert!(started[1].starts_with("carry on\n\n[waggledance takeover] This is run run-2."));
+        assert!(started[1].contains(&format!(
+            "It is a handoff of run run-1: takes over from leader {old}"
+        )));
+        assert!(!started[1].contains("build it"), "{}", started[1]);
         assert!(send_waits(&r).is_empty());
         let fresh = leader_of(&r, "run-2");
         assert_ne!(fresh, old);
@@ -9549,8 +10110,8 @@ mod tests {
         let started = r.started_tasks();
         assert_eq!(started.len(), 2, "{started:?}");
         let prompt = &started[1];
-        assert!(prompt.contains(P_TASK), "{prompt}");
-        assert!(prompt.contains(F_TEXT), "{prompt}");
+        assert!(!prompt.contains(P_TASK), "{prompt}");
+        assert!(prompt.starts_with(F_TEXT), "{prompt}");
         assert!(
             prompt.contains("[waggledance] criteria to report on: C1, C2"),
             "{prompt}"
