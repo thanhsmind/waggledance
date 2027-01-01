@@ -1,6 +1,6 @@
 {
-  "version": "0.5.10",
-  "shipped": "ae1ebde33e5818c72ff83e9d9025d4b02e637480d0f933537272c2806473d76c",
+  "version": "0.5.11",
+  "shipped": "c9ce5cea997214b11f5c425035f53b4853b3036e3aa6b8b25b650ff832e6846d",
   "files": [
     "Cargo.lock",
     "Cargo.toml",
@@ -39,6 +39,7 @@
     "crates/waggledance/src/delivery.rs",
     "crates/waggledance/src/discovery.rs",
     "crates/waggledance/src/doctor.rs",
+    "crates/waggledance/src/facts.rs",
     "crates/waggledance/src/goals.rs",
     "crates/waggledance/src/heartbeat.rs",
     "crates/waggledance/src/herdr/fake.rs",
@@ -66,6 +67,7 @@
     "crates/waggledance/src/service.rs",
     "crates/waggledance/src/setup.rs",
     "crates/waggledance/src/supervisor.rs",
+    "crates/waggledance/src/takeover.rs",
     "crates/waggledance/src/trigger.rs",
     "crates/waggledance/src/upkeep.rs",
     "crates/waggledance/src/verification.rs",
