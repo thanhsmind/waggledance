@@ -227,3 +227,46 @@ fn a_killed_daemon_never_repeats_an_order_and_a_follow_up_carries_only_itself() 
     assert_eq!(host.count("fake/leaders"), leaders);
     assert_eq!(host.json(&["runs", "--full"])["total"], 2);
 }
+
+#[test]
+fn an_upgrade_from_a_store_without_delivery_phase_watches_the_running_leader() {
+    let host = Host::new();
+    host.json(&["register", ".", "--name", "demo"]);
+    let project = host.json(&["projects"])["projects"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sent = host.json(&[
+        "dispatch",
+        "--project",
+        &project,
+        "--leader",
+        "--task",
+        OLD_ORDER,
+    ]);
+    let sent = sent["run_id"].as_str().unwrap().to_string();
+    let daemon = host.serve();
+    until("the leader on the run row", || {
+        host.run(&sent)["pane_id"] == "paseo:lead-1"
+    });
+    drop(daemon);
+
+    let db = rusqlite::Connection::open(host.path("home/.waggledance/registry.db")).unwrap();
+    db.execute_batch(
+        "UPDATE runs SET pane_id='paseo:pending';
+         ALTER TABLE runs DROP COLUMN delivery_phase;
+         PRAGMA user_version=30;",
+    )
+    .unwrap();
+    drop(db);
+
+    let _daemon = host.serve();
+    until("the upgraded daemon to find the leader", || {
+        host.run(&sent)["pane_id"] == "paseo:lead-1"
+    });
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(host.count("fake/prompts"), 1, "the order went out once");
+    assert!(!host.calls().iter().any(|c| c == "send"));
+    touch(&host.path("fake/finish"));
+    until("the run to end", || host.run(&sent)["status"] == "done");
+}

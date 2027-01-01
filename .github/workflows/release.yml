@@ -30,7 +30,7 @@ jobs:
           # build from source via install.sh's cargo fallback (an aarch64 binary
           # cannot run on Intel; Rosetta only goes x86 -> Apple Silicon).
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             cross: false
           - target: x86_64-pc-windows-msvc
             os: windows-latest
