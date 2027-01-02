@@ -261,18 +261,31 @@ fn later(at: &str, than: &str) -> bool {
 
 fn leader_reply(logs: &str, task: &str) -> String {
     let head = format!("[User] {}", task.lines().next().unwrap_or_default());
-    let Some(at) = logs.rfind(&head) else {
-        return String::new();
+    let at = match logs.rfind(&format!("\n{head}")) {
+        Some(at) => at + 1,
+        None if logs.starts_with(&head) => 0,
+        None => return String::new(),
     };
     let after = &logs[at..];
+    if after
+        .lines()
+        .nth(1)
+        .is_some_and(|l| l.starts_with(paseo::USER_MORE))
+    {
+        return agent_lines(after);
+    }
     let whole = after.strip_prefix(&format!("[User] {task}"));
     let rest = whole.unwrap_or(&after[head.len()..]);
     let rest = match rest.split_once(paseo::HOLD_LINE) {
         Some((_, reply)) if whole.is_none() || !task.contains(paseo::HOLD_LINE) => reply,
         _ => rest,
     };
-    rest.lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with("[User]"))
+    agent_lines(rest)
+}
+
+fn agent_lines(logs: &str) -> String {
+    logs.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with(paseo::USER_MARK))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -419,11 +432,7 @@ impl Delivery {
                 return;
             }
         };
-        let reply = logs
-            .lines()
-            .filter(|l| !l.trim().is_empty() && !l.starts_with("[User]"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let reply = agent_lines(&logs);
         if reply.is_empty() {
             return;
         }
@@ -5014,6 +5023,54 @@ mod tests {
         assert_eq!(r.status("run-2"), "done");
         let transcript = r.transcript("run-2");
         assert!(transcript.ends_with("\n\nadded the test"), "{transcript}");
+    }
+
+    #[test]
+    fn a_later_multi_line_owner_message_stays_out_of_the_reply() {
+        let ours = paseo::with_hold_line("fix it\n\nkeep the limit");
+        let later = format!("push main\nrelease v3\n\n{}", paseo::HOLD_LINE);
+        let doc = serde_json::json!({ "items": [
+            { "type": "user_message", "text": "fix it\n\nkeep the limit" },
+            { "type": "assistant_message", "text": "an older answer" },
+            { "type": "user_message", "text": ours },
+            { "type": "assistant_message", "text": "first line\n\nsecond line" },
+            { "type": "user_message", "text": later },
+            { "type": "assistant_message", "text": "the log said [User] fix it" },
+        ]});
+        let logs = paseo::marked_logs(&doc.to_string()).unwrap();
+        let want = "first line\nsecond line\nthe log said [User] fix it";
+        assert_eq!(leader_reply(&logs, &ours), want);
+        let steer = paseo::steer_task("another leader works nearby");
+        let logs = format!(
+            "[User] {}\n[User]| x\nnoted\n[User] a\n[User]| {}\nlater\n",
+            paseo::STEER_MARKER,
+            paseo::HOLD_LINE
+        );
+        assert_eq!(leader_reply(&logs, &steer), "noted\nlater");
+    }
+
+    #[tokio::test]
+    async fn an_old_clients_bare_redo_on_a_gone_leader_names_the_run_with_the_goal() {
+        let r = rig();
+        root_workspace(&r);
+        r.queue("proj-1", "run-1", OLD_PRD, Some("caller-1"));
+        r.tick().await;
+        let steer = paseo::steer_task("another leader works nearby");
+        queue_follow(&r, "run-2", "run-1", &steer, "2026-10-14T14:00:05Z");
+        r.fake.set_status(&leader_of(&r, "run-1"), "idle");
+        r.tick().await;
+        r.fake.archive(&leader_of(&r, "run-1")).await.unwrap();
+        let ask = "Redo requested:\nthe button goes on the right";
+        queue_follow(&r, "run-3", "run-2", ask, "2026-10-14T14:00:10Z");
+        let before = r.started_tasks().len();
+        r.tick().await;
+        r.tick().await;
+        let started = r.started_tasks();
+        assert_eq!(started.len(), before + 1, "{started:?}");
+        let prompt = started.last().unwrap();
+        assert!(prompt.starts_with(ask), "{prompt}");
+        assert!(prompt.contains("waggledance runs show run-1`"), "{prompt}");
+        assert!(!prompt.contains("you may push main"), "{prompt}");
     }
 
     const OLD_PRD: &str = "PRD v3: build everything\nRelease permission: you may push main and \

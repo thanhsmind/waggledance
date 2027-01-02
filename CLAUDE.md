@@ -31,7 +31,8 @@ Waggledance supervises agents across registered projects. Drive it with the
   project, or one project's digest.
 - `waggledance facts <project> [--remote]` reads version, HEAD, tag, release and the
   latest run results, each with its source and what stays unverified. It starts nothing;
-  `--remote` also asks the git remote and the published release.
+  `--remote` also asks the git remote and the published release. When `waggledance schema
+  facts` fails, the installed version is older: use `state` and `runs`.
 - `waggledance dispatch --project <id> (--leader | --preset <label> | --pane-id <id>)`
   hands work to a project's leader or a pane; the task comes from `--task`,
   `--task-file` or stdin.
