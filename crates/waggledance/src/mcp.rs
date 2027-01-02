@@ -384,6 +384,9 @@ fn dispatch_schema() -> Value {
     to it once idle, and starts a new leader when it is gone or out of context. That new leader gets \
     this task, the earlier run's id, status and a short result, never the earlier task text or \
     its permissions, so write a task that stands on its own. \
+    Put the goal, the owner's words and every limit, with who set it, inside `task`: no other \
+    field carries them. Call a way of working a suggestion unless the owner required it. On a \
+    follow-up give the goal in one line and what changed, never the old order again. \
     `steer: true` puts a fixed context-only marker above the task; a steer whose leader is \
     gone ends `lost` and opens no leader; it is refused without `follow_up_of` or with \
     `handoff: true`. \
@@ -2478,8 +2481,8 @@ async fn task_action(
     };
     let action = arg("action").unwrap_or_default();
     let prefix = match action {
-        "reply" => "Reply from the user:",
-        "redo" => "Redo requested:",
+        "reply" => paseo::REPLY_PREFIX,
+        "redo" => paseo::REDO_PREFIX,
         "accept" | "allow" | "deny" => "",
         "dismiss" => return dismiss_open_asks(id, engine, corr),
         _ => {

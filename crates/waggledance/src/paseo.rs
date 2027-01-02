@@ -310,6 +310,14 @@ pub fn labelled(mut args: Vec<String>, label: &str) -> Vec<String> {
     args
 }
 
+pub const REPLY_PREFIX: &str = "Reply from the user:";
+pub const REDO_PREFIX: &str = "Redo requested:";
+
+pub fn is_answer(task: &str) -> bool {
+    let body = task_body(task).trim_start();
+    body.starts_with(REPLY_PREFIX) || body.starts_with(REDO_PREFIX)
+}
+
 pub fn wd_task(corr: &str, task: &str) -> String {
     format!(
         "Task waggledance#{corr} from wd.\n\n\
@@ -801,6 +809,43 @@ pub fn parse_document<T: serde::de::DeserializeOwned>(
         .map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize)]
+struct LogDocument {
+    items: Vec<LogItem>,
+}
+
+#[derive(Deserialize)]
+struct LogItem {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: String,
+}
+
+pub const USER_MARK: &str = "[User]";
+pub const USER_MORE: &str = "[User]|";
+
+pub fn marked_logs(stdout: &str) -> Option<String> {
+    let doc: LogDocument = parse_document(stdout).ok()?;
+    let mut text = String::new();
+    for item in doc.items {
+        if item.text.trim().is_empty() {
+            continue;
+        }
+        match item.kind.as_str() {
+            "user_message" => {
+                for (at, line) in item.text.lines().enumerate() {
+                    let mark = if at == 0 { USER_MARK } else { USER_MORE };
+                    text.push_str(&format!("{mark} {line}\n"));
+                }
+            }
+            "reasoning" => text.push_str(&format!("[Thought] {}\n", item.text)),
+            _ => text.push_str(&format!("{}\n", item.text)),
+        }
+    }
+    Some(text)
+}
+
 pub fn last_id(stdout: &str) -> Option<String> {
     strip_noise(stdout)
         .lines()
@@ -1132,19 +1177,17 @@ impl Paseo for PaseoCli {
     }
 
     async fn logs_since(&self, id: &str, since: &str) -> Result<String> {
-        self.exec(
-            &[
-                "logs".into(),
-                id.into(),
-                "--since".into(),
-                since.into(),
-                "--filter".into(),
-                "text".into(),
-            ],
-            TIMEOUT,
-        )
-        .await
-        .map(|(_, out)| strip_noise(&out))
+        let mut args: Vec<String> = ["logs", id, "--since", since, "--filter", "text", "--json"]
+            .map(String::from)
+            .to_vec();
+        match self.exec(&args, TIMEOUT).await {
+            Ok((_, out)) => return Ok(marked_logs(&out).unwrap_or_else(|| strip_noise(&out))),
+            Err(e @ (PaseoError::Spawn { .. } | PaseoError::Timeout { .. })) => return Err(e),
+            Err(_) => args.truncate(args.len() - 1),
+        }
+        self.exec(&args, TIMEOUT)
+            .await
+            .map(|(_, out)| strip_noise(&out))
     }
 
     async fn archive(&self, id: &str) -> Result<()> {
@@ -2309,6 +2352,41 @@ mod tests {
         );
         assert!(task.ends_with("\n\ncheck tests"), "{task}");
         assert_eq!(task_body(&task), "check tests");
+    }
+
+    #[test]
+    fn text_stored_by_an_older_version_still_routes_and_stays_a_steer() {
+        let steer = "[waggledance steer] Context only, not new work: do not build it, claim \
+                     cells for it, or reply with a plan.\n\nnearby: run-9\nshared file";
+        let wd = format!(
+            "Task waggledance#t-1a2b3c from wd.\n\n\
+             When done, run `waggledance mail send --to wd --corr t-1a2b3c --kind result` with \
+             the body on stdin, carrying four parts: `Done:`, `Proof:`, `Left:`, `Where:`.\n\
+             Before mailing `--kind question`, ask this project's bee advisor (`bee dispatch \
+             prepare --kind advisor`); mail only what it cannot decide, quoting its answer.\n\n\
+             {steer}"
+        );
+        let route = format!(
+            "Task waggledance run run-7 reports back to the conversation that asked for it.\n\n\
+             When you need the owner's input, run `waggledance mail send --to route --corr run-7 \
+             --kind question` with the question on stdin.\n\
+             When done, run `waggledance mail send --to route --corr run-7 --kind result` with \
+             the body on stdin, carrying four parts: `Done:`, `Proof:`, `Left:`, `Where:`.\n\
+             Never paste transcripts or secrets.\n\n{steer}"
+        );
+        for stored in [steer, wd.as_str(), route.as_str()] {
+            assert!(is_steer(stored), "{stored}");
+            assert_eq!(task_body(stored), steer);
+            assert_eq!(with_hold_line(stored), stored);
+        }
+        assert_eq!(wd_corr(&wd), Some("t-1a2b3c"));
+        assert_eq!(route_run_id(&route), Some("run-7"));
+        let held = "fix it\n\nBefore ending a turn while work you handed out is still running, \
+                    run `waggledance hold --why \"<what it waits for>\"`; when that work reports, \
+                    mail your result or run `waggledance hold --release`.";
+        assert_eq!(task_body(held), "fix it");
+        assert!(is_answer(&wd_task("t-1", "Redo requested:\nmove it")));
+        assert!(!is_answer(steer));
     }
 
     #[test]

@@ -138,7 +138,11 @@ pub enum Command {
         preset: Option<String>,
         #[arg(long, help = "Send the task to this running pane id")]
         pane_id: Option<String>,
-        #[arg(long, conflicts_with = "task_file", help = "The task text")]
+        #[arg(
+            long,
+            conflicts_with = "task_file",
+            help = "The task text: its goal, limits and who set them, and which parts are only suggestions"
+        )]
         task: Option<String>,
         #[arg(
             long,
