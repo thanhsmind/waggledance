@@ -51,7 +51,8 @@ wd-bridge.py runs [--project <project_id>]
 
 ### Read before you dispatch: `facts`
 Version, HEAD, tag, release and latest run results, each with its source and what stays
-unverified. It starts no leader and no run, so answer these questions with it directly:
+unverified. It starts no leader and no run, so answer these questions with it directly. When the reply says the tool is unknown, the
+installed waggledance is older: use `state` and `runs` instead.
 ```bash
 wd-bridge.py facts --project beehive [--remote]
 ```
@@ -89,6 +90,10 @@ wd-bridge.py handoff --project beehive --origin board --task-file /tmp/spec.md
 wd-bridge.py handoff --project beehive --origin cron --task "..." --corr t-1a2b3c
 wd-bridge.py handoff --project beehive --origin session --task probe --dry-run
 ```
+
+Put the goal, the owner's own words and every limit, with who set it, in `--task`: no other
+field carries them. Mark a way of working as a suggestion unless the owner required it. On a
+follow-up give the goal in one line and what changed, never the old order again.
 
 `--origin` is required: the channel the owner used to ask for this task. Pick `telegram`
 only when the owner asked on Telegram in this conversation, `board` for agent-works board

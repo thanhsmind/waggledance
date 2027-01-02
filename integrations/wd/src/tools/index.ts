@@ -93,7 +93,7 @@ export function createWdTools(deps: WdToolDeps): ToolRegistration[] {
 		defineTool({
 			name: "handoff",
 			description:
-				"Hand a task to a project's leader. Use it for work that needs that project's leader, or when the owner asks for it; answer progress, version, release and result questions yourself with facts, state and runs. Write the task so the leader can act on it without asking you anything. The reply holds the corr, a short id like t-1a2b3c: keep it, because reply, redo, accept and permit all need it to follow this task up. Calling handoff twice for the same tool call does not queue a second run.",
+				"Hand a task to a project's leader. Use it for work that needs that project's leader, or when the owner asks for it; answer progress, version, release and result questions yourself with facts, state and runs. Write the task so the leader can act on it without asking you anything: the goal, the owner's own words, and every limit with who set it. Mark a way of working as a suggestion unless the owner required it. The reply holds the corr, a short id like t-1a2b3c: keep it, because reply, redo, accept and permit all need it to follow this task up. Calling handoff twice for the same tool call does not queue a second run.",
 			parameters: obj({ project: str(), task: str() }),
 			replay: "safe",
 			execute: async (args, api) => {

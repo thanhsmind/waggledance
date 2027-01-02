@@ -326,7 +326,9 @@ block; the criteria line; the hold line. The block names this run, the run it ta
 that run's status, verification and time, at most 600 characters of its result marked as
 data, and the ids of up to five runs before it. It never holds an earlier task text, and it
 says that no earlier task, approval or release permission carries over. The leader reads
-history only when its task needs it, with `waggledance runs show <run_id>`.
+history only when its task needs it, with `waggledance runs show <run_id>`. The block names
+the newest earlier run that is neither a steer note nor a bare `reply` or `redo`, so a short
+answer from an older client still leads to the goal and limits it belongs to.
 
 The run's pane id becomes `paseo:<agent id>` as soon as the agent id is known.
 
@@ -387,7 +389,12 @@ instead (piggery-lessons D5). The fixtures `inspect-after-allow.out`,
 The transcript of a `done` run is the leader's text after the last `[User] <first line of
 the prompt sent>` in `paseo logs`. The prompt sent is the run's task, or the earlier
 tasks plus this one when a follow-up starts a fresh leader. Paseo 0.11.2 ignores
-`logs --since`, so the reply is found by that line, not by time. When no reply is
+`logs --since`, so the reply is found by that line, not by time. Waggledance asks for
+`paseo logs --json`, which names each message's author, and marks every line of a user
+message: `[User] ` on the first and `[User]| ` on the rest. All of them are left out of the
+transcript, so an order that reached the same leader later never shows up as its reply. An
+older Paseo prints text there, which marks only a message's first line; `runs show` still
+returns the full task of any run. When no reply is
 found, the transcript says so and names the leader, so a `done` with an empty
 transcript cannot happen.
 

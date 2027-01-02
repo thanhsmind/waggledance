@@ -51,7 +51,8 @@ Answer a plain question about the work with read-only reads: `waggledance board`
 `waggledance state <project>`, `waggledance runs`, `waggledance runs show <run_id>` and
 `waggledance await <run_id>`. For a version, HEAD, tag, release or result question run
 `waggledance facts <project>`, with `--remote` when the answer is about what is pushed or
-published. Name the source you read and what the answer lists as `unverified`. Do not open
+published. When `waggledance schema facts` fails, or `tools/list` has no `waggledance_facts`,
+the installed version is older: read `state` and `runs` instead. Name the source you read and what the answer lists as `unverified`. Do not open
 or wake a leader, and create no run, for a question these reads can answer.
 
 ## Relaying asks
@@ -192,7 +193,10 @@ The `task` has three parts, in this order.
   lets the target repo record where the drop came from and lets a duplicate re-send be
   recognized as the same drop rather than a new one.
 
-- **The spec body** — the request text itself, unmodified.
+- **The spec body** — the request text itself, unmodified. Above it, state the goal and every
+  limit with who set it, because no other field carries them, and mark any way of working you
+  add as a suggestion. A follow-up gives the goal in one line and what changed, never the old
+  order again.
 
 - **The contract for the mode.** In relay mode, spell out file-and-stop so the lead
   cannot read it as an invitation to keep going:
