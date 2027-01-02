@@ -1181,10 +1181,15 @@ impl Paseo for PaseoCli {
             .map(String::from)
             .to_vec();
         match self.exec(&args, TIMEOUT).await {
-            Ok((_, out)) => return Ok(marked_logs(&out).unwrap_or_else(|| strip_noise(&out))),
+            Ok((_, out)) => {
+                if let Some(logs) = marked_logs(&out) {
+                    return Ok(logs);
+                }
+            }
             Err(e @ (PaseoError::Spawn { .. } | PaseoError::Timeout { .. })) => return Err(e),
-            Err(_) => args.truncate(args.len() - 1),
+            Err(_) => {}
         }
+        args.truncate(args.len() - 1);
         self.exec(&args, TIMEOUT)
             .await
             .map(|(_, out)| strip_noise(&out))
@@ -2403,6 +2408,30 @@ mod tests {
                 "--json"
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn logs_come_from_json_and_fall_back_to_text_when_json_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("paseo");
+        let user = r#"{"type":"user_message","text":"do it\nquietly"}"#;
+        for (json, want) in [
+            (
+                format!(r#"printf '%s' '{{"items":[{user}]}}'"#),
+                "[User] do it\n[User]| quietly\n",
+            ),
+            (
+                r#"printf '%s' '{"items":[{"type":"x","text":null}]}'"#.to_string(),
+                "[User] plain\n",
+            ),
+            ("exit 2".to_string(), "[User] plain\n"),
+        ] {
+            let body = format!("case \"$*\" in *--json*) {json} ;; *) echo '[User] plain' ;; esac");
+            script(&bin, &body);
+            let cli = PaseoCli::with_binary(bin.to_str().unwrap());
+            assert_eq!(cli.logs_since("a", "t").await.unwrap(), want, "{json}");
+        }
     }
 
     #[tokio::test]

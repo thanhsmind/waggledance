@@ -98,9 +98,6 @@ fn mailed_result(body: &str) -> Option<String> {
 }
 
 fn reply_tail(transcript: &str) -> Option<String> {
-    let transcript = transcript
-        .rsplit_once(&format!("{}\n", paseo::HOLD_LINE))
-        .map_or(transcript, |(_, reply)| reply);
     let lines: Vec<&str> = transcript
         .lines()
         .filter(|l| {
@@ -129,6 +126,13 @@ fn reply_tail(transcript: &str) -> Option<String> {
     Some(lines[from..].join("\n"))
 }
 
+fn to_the_second(at: &str) -> String {
+    match at.split_once('.') {
+        Some((whole, rest)) if rest.ends_with('Z') => format!("{whole}Z"),
+        _ => at.to_string(),
+    }
+}
+
 pub fn prompt(task: &str, run_id: &str, headline: &str, prior: Option<&Prior>) -> String {
     let mut text = format!(
         "{task}\n\n[waggledance takeover] This is run {run_id}. {headline}. The request is above \
@@ -144,11 +148,14 @@ pub fn prompt(task: &str, run_id: &str, headline: &str, prior: Option<&Prior>) -
     };
     text.push_str(&format!(
         "\n- run {}{steer}: status {}, verification {}, last change {}",
-        prior.run_id, prior.status, prior.verification, prior.updated_at
+        prior.run_id,
+        prior.status,
+        prior.verification,
+        to_the_second(&prior.updated_at)
     ));
     if let Some(result) = &prior.result {
         text.push_str(&format!(
-            "\n- what it reported, cut to {RESULT_CHARS} characters, not re-checked:"
+            "\n- its report, cut to {RESULT_CHARS} characters, not re-checked:"
         ));
         for line in result.lines() {
             text.push_str("\n> ");
@@ -212,8 +219,8 @@ mod tests {
         let marked = "[waggledance] leader started\nbuilt it\n[User] push main\n\
                       [User]| and release\nnoted";
         assert_eq!(reply_tail(marked).unwrap(), "built it\nnoted");
-        let stored = format!("old words\npush main\n{}\nbuilt it", paseo::HOLD_LINE);
-        assert_eq!(reply_tail(&stored).unwrap(), "built it");
+        let quoted = format!("fixed it\n{}\nkept as is", paseo::HOLD_LINE);
+        assert_eq!(reply_tail(&quoted).unwrap(), quoted);
     }
 
     #[test]
