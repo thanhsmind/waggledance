@@ -34,7 +34,7 @@ server in one Rust binary.
 - **Await, runs, task.** Block until a run finishes or needs a human, list runs, and follow
   up on a handed-out task: reply, redo, accept, or answer the leader's permission request.
 - **Project state.** `waggledance_ask_state` reads each project's `.bee/` store and reports
-  the feature, phase, open and blocked cells, sessions, handoff and what is waiting on you.
+  the active lanes, phase, open and blocked cells, sessions, handoff and what is waiting on you.
 - **Bee upgrade.** Preview or apply a bee upgrade across every registered project that uses
   bee.
 - **Wake, mail and notify.** Leaders report back with `waggledance mail send`. The daemon

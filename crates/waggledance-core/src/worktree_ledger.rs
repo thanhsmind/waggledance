@@ -1,4 +1,4 @@
-use crate::bee::read_snapshot;
+use crate::worktree_owner::{Hold, LeaderState, Ownership};
 use crate::worktree_sweep::{git, git_failure};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub enum Verdict {
     Promoted,
     InFlight,
+    Unknown,
     Unpromoted,
     Orphaned,
 }
@@ -25,7 +26,7 @@ pub struct WorktreeFacts {
     pub ahead: u32,
     pub dirty: bool,
     pub last_commit_at: Option<String>,
-    pub live_owner: bool,
+    pub owner: Ownership,
     pub newest_run: Option<RunRef>,
 }
 
@@ -40,6 +41,16 @@ pub struct WorktreeRow {
     pub verdict: Verdict,
     pub runs: Vec<RunRef>,
     pub reason: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<Hold>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub leaders: Vec<LeaderState>,
+}
+
+impl WorktreeRow {
+    pub fn kept(&self) -> bool {
+        matches!(self.verdict, Verdict::InFlight | Verdict::Unknown)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,9 +70,17 @@ pub fn feature_of(branch: Option<&str>) -> Option<String> {
 }
 
 pub fn classify(facts: &WorktreeFacts) -> (Verdict, String) {
-    let (verdict, base) = if facts.live_owner {
-        (Verdict::InFlight, "A live owner holds this worktree.")
-    } else if facts.dirty {
+    if !facts.owner.live.is_empty() {
+        return (Verdict::InFlight, facts.owner.live.join(" "));
+    }
+    if !facts.owner.unclear.is_empty() {
+        let why = facts.owner.unclear.join(" ");
+        return (
+            Verdict::Unknown,
+            format!("Its owner is not certain, so keep it. {why}"),
+        );
+    }
+    let (verdict, base) = if facts.dirty {
         (
             Verdict::Orphaned,
             "It has uncommitted changes and no live owner.",
@@ -167,21 +186,25 @@ pub fn probe(root: &Path) -> Result<Vec<RawWorktree>, String> {
     Ok(out)
 }
 
+pub type Owned = (Ownership, Vec<RunRef>);
+
 pub fn ledger(
     root: &Path,
-    owner: &dyn Fn(&RawWorktree) -> (bool, Vec<RunRef>),
+    owners: &dyn Fn(&[RawWorktree]) -> Vec<Owned>,
 ) -> Result<Vec<WorktreeRow>, String> {
-    Ok(probe(root)?
+    let raws = probe(root)?;
+    let found = owners(&raws);
+    Ok(raws
         .into_iter()
-        .map(|raw| {
-            let (live_owner, runs) = owner(&raw);
+        .zip(found)
+        .map(|(raw, (owner, runs))| {
             let facts = WorktreeFacts {
                 path: raw.path,
                 branch: raw.branch,
                 ahead: raw.ahead,
                 dirty: raw.dirty,
                 last_commit_at: raw.last_commit_at,
-                live_owner,
+                owner,
                 newest_run: runs.first().cloned(),
             };
             let (verdict, reason) = classify(&facts);
@@ -195,18 +218,17 @@ pub fn ledger(
                 verdict,
                 runs,
                 reason,
+                holds: facts.owner.holds,
+                leaders: facts.owner.leaders,
             }
         })
         .collect())
 }
 
-pub fn bee_session_live(worktree: &Path) -> bool {
-    read_snapshot(worktree).sessions.iter().any(|s| s.live)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worktree_owner::Evidence;
 
     fn facts() -> WorktreeFacts {
         WorktreeFacts {
@@ -215,8 +237,15 @@ mod tests {
             ahead: 0,
             dirty: false,
             last_commit_at: None,
-            live_owner: false,
+            owner: Ownership::default(),
             newest_run: None,
+        }
+    }
+
+    fn held() -> Ownership {
+        Ownership {
+            live: vec!["held".into()],
+            ..Ownership::default()
         }
     }
 
@@ -230,7 +259,7 @@ mod tests {
     #[test]
     fn live_owner_wins_over_dirty_and_ahead() {
         let f = WorktreeFacts {
-            live_owner: true,
+            owner: held(),
             dirty: true,
             ahead: 4,
             ..facts()
@@ -275,7 +304,7 @@ mod tests {
         };
         assert!(!classify(&promoted).1.contains("run-9"));
         let live = WorktreeFacts {
-            live_owner: true,
+            owner: held(),
             newest_run: lost(),
             ..facts()
         };
@@ -391,13 +420,21 @@ mod tests {
         }
     }
 
-    fn real_owner(raw: &RawWorktree) -> (bool, Vec<RunRef>) {
-        let runs = match feature_of(raw.branch.as_deref()).as_deref() {
-            Some("ahead") => vec![run_ref("run-lost", "lost"), run_ref("run-old", "done")],
-            Some("dirty") => vec![run_ref("run-done", "done"), run_ref("run-lost-old", "lost")],
-            _ => Vec::new(),
-        };
-        (bee_session_live(&raw.path), runs)
+    fn real_owner(raws: &[RawWorktree]) -> Vec<(Ownership, Vec<RunRef>)> {
+        let now = time::OffsetDateTime::now_utc();
+        let owners = Evidence::read(Path::new("/nowhere"), now, Ok(Vec::new())).resolve(raws);
+        let runs = raws
+            .iter()
+            .map(|raw| match feature_of(raw.branch.as_deref()).as_deref() {
+                Some("ahead") => vec![run_ref("run-lost", "lost"), run_ref("run-old", "done")],
+                Some("dirty") => vec![run_ref("run-done", "done"), run_ref("run-lost-old", "lost")],
+                _ => Vec::new(),
+            });
+        owners.into_iter().zip(runs).collect()
+    }
+
+    fn nobody(raws: &[RawWorktree]) -> Vec<(Ownership, Vec<RunRef>)> {
+        vec![Default::default(); raws.len()]
     }
 
     fn row<'a>(rows: &'a [WorktreeRow], feature: &str) -> &'a WorktreeRow {
@@ -447,7 +484,7 @@ mod tests {
     #[test]
     fn the_main_checkout_never_appears_in_the_ledger() {
         let fleet = fleet();
-        let rows = ledger(&fleet.root, &|_| (false, Vec::new())).unwrap();
+        let rows = ledger(&fleet.root, &nobody).unwrap();
         assert!(rows.iter().all(|r| r.path != fleet.root), "{rows:?}");
         assert!(rows.iter().all(|r| r.branch.as_deref() != Some("main")));
     }
@@ -465,14 +502,14 @@ mod tests {
     fn a_non_git_root_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         assert!(probe(dir.path()).is_err());
-        assert!(ledger(dir.path(), &|_| (false, Vec::new())).is_err());
+        assert!(ledger(dir.path(), &nobody).is_err());
     }
 
     #[test]
     fn a_worktree_whose_directory_is_gone_is_skipped() {
         let fleet = fleet();
         std::fs::remove_dir_all(fleet.root.parent().unwrap().join("ahead")).unwrap();
-        let rows = ledger(&fleet.root, &|_| (false, Vec::new())).unwrap();
+        let rows = ledger(&fleet.root, &nobody).unwrap();
         assert_eq!(rows.len(), 3, "{rows:?}");
         assert!(rows.iter().all(|r| r.feature.as_deref() != Some("ahead")));
     }

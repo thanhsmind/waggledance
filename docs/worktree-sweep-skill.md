@@ -5,8 +5,8 @@ description: "A project leader runs this in its own main checkout to LIST worktr
 
 # worktree-sweep
 
-The header above this skill gives five inputs: project id, day, since (RFC3339), request
-id and older_than_days. Use them as given. Run every step below yourself, in order, and
+The header above this skill gives these inputs: project id, day, since (RFC3339), request
+id and older_than_days, and the line `Keep these worktrees`. Use them as given. Run every step below yourself, in order, and
 finish with the one report in step 7.
 
 ## 1. Scope
@@ -115,6 +115,11 @@ Live agent or pane: run `waggledance state <project id>`. The worktree is live w
 output names its path or its branch. When that command fails, the evidence is missing:
 `evidence-missing:waggledance-state`.
 
+Owner: read the `worktrees` rows of that same answer. A verdict `in_flight` gives the keep
+reason `live-owner` and `unknown` gives `owner-unknown`. A worktree the header line names
+gets the same reason, also when its hold has ended since. Waggledance checks the owner
+again when the report is read and turns a propose back into a keep.
+
 Activity: convert `since` with `date -d "<since>" +%s`. A worktree has recent activity
 when its last commit time or its newest file mtime is at or after that number. `idle_days`
 is whole days from the later of the two to now.
@@ -133,7 +138,7 @@ is whole days from the later of the two to now.
 7. It has zero protected ignored entries.
 8. It has no bee store signal.
 9. It has no in-progress operation.
-10. It has no live process and no live agent or pane.
+10. It has no live process, no live agent or pane, and no `in_flight` or `unknown` owner.
 11. It has no commit and no file change since `since`.
 12. It is merged into the default branch, or the squash proof is true.
 13. Base pushed is 0 and, when an upstream exists, unpushed is 0. An unknown base pushed
@@ -146,7 +151,7 @@ turn a keep into a propose.
 Reason codes are fixed. Keep reasons: `main-checkout`, `default-branch`,
 `protected-branch`, `locked`, `detached`, `dirty`, `untracked`, `protected-ignored`,
 `bee-handoff`, `bee-capture-queue`, `bee-open-work`, `in-progress-op`, `live-process`,
-`live-agent`, `recent-activity`, `unmerged`, `squash-unproven`, `base-unpushed`,
+`live-agent`, `live-owner`, `owner-unknown`, `recent-activity`, `unmerged`, `squash-unproven`, `base-unpushed`,
 `branch-unpushed`, `evidence-missing:<what>`, `default-branch-unknown`.
 
 Propose reasons: `merged` (an ancestor with commits of its own), `squash-merged` (not an

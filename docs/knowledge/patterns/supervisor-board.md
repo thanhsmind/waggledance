@@ -85,6 +85,8 @@ leader's board leaves both out. `unpromoted` lists the fleet's worktrees whose v
 `unpromoted` or `orphaned`, each with the `waggledance dispatch` line that hands it to
 that project's leader. The probe runs under its own deadline inside the 3 s hook budget,
 and `unpromoted_truncated` true means the list is incomplete, not that the fleet is clean.
+`kept` lists worktrees someone is working in, or whose owner is not certain, with the
+reason and the leader's state. They carry no dispatch line: leave them alone.
 The verdicts and what they never do are in
 [fleet-worktree-ledger](fleet-worktree-ledger.md).
 

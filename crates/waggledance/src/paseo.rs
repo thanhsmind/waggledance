@@ -152,6 +152,15 @@ pub fn record_mode(home: &Path, id: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+pub fn record_status(home: &Path, id: &str) -> (Option<String>, Option<String>) {
+    let record = agent_record(home, id);
+    let at = |path: &str| {
+        let value = record.as_ref()?.pointer(path)?.as_str()?;
+        (!value.is_empty()).then(|| value.to_string())
+    };
+    (at("/lastStatus"), at("/persistence/sessionId"))
+}
+
 pub fn record_error(home: &Path, id: &str) -> Option<String> {
     agent_record(home, id)?
         .get("lastError")?

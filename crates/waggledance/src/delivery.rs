@@ -382,7 +382,7 @@ impl Delivery {
             let Some(idle) = idle_for(&state, now, limit) else {
                 continue;
             };
-            if self.family_open(&carried) {
+            if self.family_open(&carried) || self.worker_holds(&carried) {
                 continue;
             }
             if paseo::held_work(self.paseo.as_ref(), &self.engine, &id)
@@ -512,6 +512,17 @@ impl Delivery {
             .and_then(|p| self.engine.project_settings(&p).0.paseo.leader_idle_minutes);
         let minutes = own.unwrap_or(self.engine.config.paseo.leader_idle_minutes);
         time::Duration::minutes(i64::try_from(minutes).unwrap_or(i64::MAX / 120))
+    }
+
+    fn worker_holds(&self, carried: &[Run]) -> bool {
+        let Some(run) = carried.first() else {
+            return false;
+        };
+        let Some(session) = crate::ownership::run_session(&run.pane_id) else {
+            return false;
+        };
+        let project = self.engine.get_project(&run.project_id).ok().flatten();
+        project.is_some_and(|p| crate::ownership::session_holds_work(&p.root_path, &session))
     }
 
     fn family_open(&self, carried: &[Run]) -> bool {

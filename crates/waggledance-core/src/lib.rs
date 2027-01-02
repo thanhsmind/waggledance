@@ -21,6 +21,7 @@ pub mod transcript;
 pub mod usage;
 pub mod usage_rows;
 pub mod worktree_ledger;
+pub mod worktree_owner;
 pub mod worktree_sweep;
 
 pub use config::Config;

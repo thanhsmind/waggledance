@@ -275,3 +275,29 @@ fn a_leader_board_carries_no_worktree_list() {
     assert_eq!(board["role"], "leader", "{board}");
     assert!(board.get("unpromoted").is_none(), "{board}");
 }
+
+#[test]
+fn a_live_hold_moves_a_branch_from_merge_or_drop_to_leave_alone() {
+    let f = fleet();
+    let root = plain_canonical(f.home.path()).join("mixed/main");
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let hold = serde_json::json!({ "holds": [{ "holder": "dirty", "feature": "dirty", "cell": "c-1",
+        "session": "s", "ttl_seconds": 3600, "mirrored_at": now, "released_at": null }] });
+    let runtime = root.join(".bee/runtime");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(runtime.join("cross-worktree-holds.json"), hold.to_string()).unwrap();
+    let cwd = f.home.path().display().to_string();
+    let board = run(f.home.path(), &["board", "--json", "--cwd", &cwd]);
+    let listed = board["unpromoted"].as_array().unwrap();
+    assert!(listed.iter().all(|u| u["branch"] != "wt/dirty"), "{board}");
+    assert_eq!(board["kept"][0]["branches"][0], "wt/dirty", "{board}");
+    assert_eq!(board["kept"][0]["verdict"], "in_flight", "{board}");
+    assert!(board["kept"][0].get("answer").is_none(), "{board}");
+
+    let state = run(f.home.path(), &["state", &f.mixed]);
+    let project = state.get("project").unwrap_or(&state);
+    assert_eq!(project["feature"], "dirty", "{state}");
+    assert_eq!(project["lanes"][0]["activity"], "working", "{state}");
+}

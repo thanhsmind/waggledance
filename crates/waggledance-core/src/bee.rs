@@ -271,7 +271,7 @@ pub struct BeeState {
 /// this struct only ever exists for a well-formed mark, so a caller never
 /// has to re-check for blanks. See [`BeeState::waiting_on`] for what the
 /// reader deliberately refuses to decide about either field.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BeeWaitingOn {
     pub kind: String,
     pub subject: String,
@@ -807,6 +807,8 @@ pub struct BeeLane {
     /// lane record written before a feature was ever routed, or one whose
     /// route write raced this read.
     pub route: Option<BeeRoute>,
+    #[serde(default)]
+    pub waiting_on: Option<BeeWaitingOn>,
 }
 
 /// One `.bee/runtime/workspaces/<id>.json` worktree/workspace record.
@@ -2831,6 +2833,39 @@ fn read_sessions(
     sessions
 }
 
+pub fn read_live_sessions(
+    root: &Path,
+    now: time::OffsetDateTime,
+) -> (Vec<BeeSession>, Vec<String>) {
+    let dir = root.join(".bee").join("sessions");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), Vec::new()),
+        Err(e) => return (Vec::new(), vec![format!(".bee/sessions: {e}")]),
+    };
+    let recent = |path: &Path| {
+        let age = fs::metadata(path)
+            .and_then(|m| m.modified())
+            .map(|at| now - time::OffsetDateTime::from(at));
+        age.map_or(true, |age| {
+            age.as_seconds_f64() <= SESSION_LIVE_MINUTES * 60.0
+        })
+    };
+    let (mut live, mut errors) = (Vec::new(), Vec::new());
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        match parse_session(&path, root, now) {
+            Ok(s) if s.live => live.push(s),
+            Ok(_) => {}
+            Err(e) if recent(&path) => errors.push(format!("{}: {e}", rel_str(&path, root))),
+            Err(_) => {}
+        }
+    }
+    (live, errors)
+}
+
 /// Parse one `.bee/sessions/<uuid>.json` file. `transcript_path` is read
 /// from the source JSON only to be discarded — it never reaches
 /// [`BeeSession`], which has no field for it.
@@ -3012,6 +3047,7 @@ fn parse_lane(path: &Path, root: &Path) -> Result<BeeLane, String> {
         .map(String::from);
     let last_scribing_run = parse_last_scribing_run(&v);
     let route = parse_route(&v, root);
+    let waiting_on = parse_waiting_on(&v, root);
 
     Ok(BeeLane {
         feature,
@@ -3022,6 +3058,7 @@ fn parse_lane(path: &Path, root: &Path) -> Result<BeeLane, String> {
         created_at,
         last_scribing_run,
         route,
+        waiting_on,
     })
 }
 
@@ -3507,7 +3544,7 @@ fn compute_cycle_time(live: &[&BeeCell]) -> Option<BeeCycleSpan> {
 
 /// Parse an RFC 3339 timestamp (as bee's `trace` fields carry it). Anything
 /// unparseable is treated as absent rather than aborting the read.
-fn parse_rfc3339(s: &str) -> Option<time::OffsetDateTime> {
+pub(crate) fn parse_rfc3339(s: &str) -> Option<time::OffsetDateTime> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
 }
 

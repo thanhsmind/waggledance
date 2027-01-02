@@ -537,6 +537,19 @@ fn summarize_rollup(structured: Value) -> Value {
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         row["leader_count"] = json!(leaders);
+        lane_headline(&mut row, p);
+        if let Some(lanes) = p.get("lanes").and_then(Value::as_array) {
+            row["lane_count"] = json!(lanes.len());
+            row["lanes"] = lanes
+                .iter()
+                .map(|l| pick(l, &["feature", "phase", "activity"]))
+                .collect();
+        }
+        for key in ["unfinished_lanes", "lanes_error"] {
+            if let Some(v) = p.get(key) {
+                row[key] = v.clone();
+            }
+        }
         for key in ["worktrees", "worktrees_error"] {
             if let Some(v) = p.get(key) {
                 row[key] = v.clone();
@@ -550,12 +563,24 @@ fn summarize_rollup(structured: Value) -> Value {
     out
 }
 
+fn lane_headline(row: &mut Value, digest: &Value) {
+    if digest.get("lanes").is_none() {
+        return;
+    }
+    let (feature, phase, mode) = crate::mcp::headline(digest);
+    row["feature"] = feature;
+    row["phase"] = phase;
+    row["mode"] = mode;
+}
+
 fn summarize_digest(structured: Value) -> Value {
     let mut digest = structured.get("project").cloned().unwrap_or(structured);
+    let source = digest.clone();
+    lane_headline(&mut digest, &source);
     if let Some(map) = digest.as_object_mut() {
         map.remove("sessions");
         if let Some(Value::Array(rows)) = map.get_mut("worktrees") {
-            let keys = ["branch", "verdict", "ahead", "reason"];
+            let keys = ["branch", "verdict", "ahead", "reason", "leaders"];
             *rows = rows.iter().map(|r| pick(r, &keys)).collect();
         }
         if let Some(decisions) = map
@@ -1252,6 +1277,24 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    #[test]
+    fn several_lanes_give_a_count_and_a_list_and_no_single_feature() {
+        let lane = |f: &str| json!({ "feature": f, "phase": "swarming", "activity": "working" });
+        let project = |lanes: Vec<Value>, unfinished: u64| {
+            let rollup = json!({ "projects": [{ "project_id": "p", "feature": "vimeo",
+                "phase": "planning", "mode": "tiny", "lanes": lanes,
+                "unfinished_lanes": unfinished }] });
+            summarize_rollup(rollup)["projects"][0].clone()
+        };
+        let two = project(vec![lane("trash"), lane("web")], 3);
+        assert_eq!(two["feature"], Value::Null);
+        assert_eq!(two["lane_count"], 2);
+        assert_eq!(two["lanes"][1]["feature"], "web");
+        assert_eq!(project(vec![lane("trash")], 3)["feature"], "trash");
+        assert_eq!(project(Vec::new(), 1)["feature"], "vimeo");
+        assert_eq!(project(Vec::new(), 9)["feature"], Value::Null);
     }
 
     #[test]

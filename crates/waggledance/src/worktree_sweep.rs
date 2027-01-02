@@ -5,6 +5,7 @@ use std::path::Path;
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime};
 use waggledance_core::domain::{Project, UpkeepDispatch};
+use waggledance_core::worktree_ledger::{Verdict, WorktreeRow};
 use waggledance_core::worktree_sweep::{activity, Activity};
 use waggledance_core::Engine;
 
@@ -78,6 +79,7 @@ fn task(
     older_than_days: u64,
     paths: &[String],
     linked: usize,
+    kept: &str,
 ) -> String {
     let named = paths
         .iter()
@@ -86,10 +88,67 @@ fn task(
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Project: {project}\nDay: {day}\nSince: {since}\nRequest id: {}\nOlder than days: {older_than_days}\nMode: dry-run list only\nSelected because: {} path(s) active across {linked} linked worktree(s) ({named})\n\nEnd with the single json block the skill defines.\n\n{SKILL}",
+        "Project: {project}\nDay: {day}\nSince: {since}\nRequest id: {}\nOlder than days: {older_than_days}\nMode: dry-run list only\nSelected because: {} path(s) active across {linked} linked worktree(s) ({named})\nKeep these worktrees: {kept}\n\nEnd with the single json block the skill defines.\n\n{SKILL}",
         request_id(project, day),
         paths.len()
     )
+}
+
+fn kept_line(engine: &Engine, project: &Project) -> String {
+    match crate::ownership::worktree_rows(engine, &project.id, &project.root_path) {
+        Ok(rows) => {
+            let kept: Vec<String> = rows
+                .iter()
+                .filter(|r| r.kept())
+                .map(|r| format!("{} ({})", r.path.display(), r.reason))
+                .collect();
+            match kept.is_empty() {
+                true => "none named by waggledance".into(),
+                false => kept.join("; "),
+            }
+        }
+        Err(why) => format!("all of them, because their owners could not be read: {why}"),
+    }
+}
+
+fn recheck(doc: &mut Value, rows: &Result<Vec<WorktreeRow>, String>) {
+    let Some(listed) = doc.get_mut("worktrees").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut changed = 0u64;
+    for entry in listed.iter_mut().filter(|e| e["verdict"] == "propose") {
+        let why = match rows {
+            Err(why) => Some(("owner-unknown", why.clone())),
+            Ok(rows) => rows
+                .iter()
+                .find(|r| {
+                    entry["path"]
+                        .as_str()
+                        .is_some_and(|p| Path::new(p) == r.path)
+                })
+                .and_then(|r| match r.verdict {
+                    Verdict::InFlight => Some(("live-owner", r.reason.clone())),
+                    Verdict::Unknown => Some(("owner-unknown", r.reason.clone())),
+                    _ if r.dirty => Some(("dirty", r.reason.clone())),
+                    _ => None,
+                }),
+        };
+        if let Some((code, detail)) = why {
+            entry["verdict"] = json!("keep");
+            entry["reasons"] = json!([code]);
+            entry["recheck"] = json!(detail);
+            changed += 1;
+        }
+    }
+    if changed == 0 {
+        return;
+    }
+    if let Some(counts) = doc.get_mut("counts") {
+        let at = |key: &str| counts.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let (keep, propose) = (at("keep") + changed, at("propose").saturating_sub(changed));
+        counts["keep"] = json!(keep);
+        counts["propose"] = json!(propose);
+    }
 }
 
 pub fn today(engine: &Engine, now: OffsetDateTime) -> Result<String> {
@@ -155,6 +214,7 @@ fn sweep_project(pass: &Pass, project: &Project, dispatches: &[UpkeepDispatch]) 
             pass.older_than_days,
             &paths,
             linked,
+            &kept_line(pass.engine, project),
         ),
     };
     let result = dispatch_kind(
@@ -271,7 +331,14 @@ pub fn sweep_report(engine: &Engine, day: &str, only: &[String]) -> Result<Vec<R
             continue;
         }
         let run = engine.get_run(&d.run_id)?;
-        let (result, note) = read_result(engine, &d.run_id);
+        let (mut result, note) = read_result(engine, &d.run_id);
+        if let Some(doc) = &mut result {
+            let rows = match engine.get_project(&d.project_id)? {
+                Some(p) => crate::ownership::worktree_rows(engine, &p.id, &p.root_path),
+                None => Err("the project is no longer registered".into()),
+            };
+            recheck(doc, &rows);
+        }
         rows.push(ReportRow {
             project: d.project_id,
             request_id: d.request_id,
@@ -332,6 +399,53 @@ mod tests {
     use std::cell::RefCell;
     use waggledance_core::domain::Run;
     use waggledance_core::{Config, SqliteStore};
+
+    fn swept(verdict: Verdict, dirty: bool) -> WorktreeRow {
+        WorktreeRow {
+            path: "/p/wt".into(),
+            branch: Some("wt/a".into()),
+            feature: Some("a".into()),
+            ahead: 0,
+            dirty,
+            last_commit_at: None,
+            verdict,
+            runs: Vec::new(),
+            reason: "why".into(),
+            holds: Vec::new(),
+            leaders: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_proposal_is_turned_back_when_the_worktree_has_an_owner_now() {
+        let after = |rows: Result<Vec<WorktreeRow>, String>| {
+            let mut doc = json!({
+                "worktrees": [{ "path": "/p/wt", "verdict": "propose", "reasons": ["merged"] }],
+                "counts": { "total": 1, "keep": 0, "propose": 1 }
+            });
+            recheck(&mut doc, &rows);
+            let row = &doc["worktrees"][0];
+            (row["reasons"][0].clone(), doc["counts"]["propose"].clone())
+        };
+        let one = |v, dirty| Ok(vec![swept(v, dirty)]);
+        assert_eq!(
+            after(one(Verdict::InFlight, false)),
+            (json!("live-owner"), json!(0))
+        );
+        assert_eq!(
+            after(one(Verdict::Unknown, false)),
+            (json!("owner-unknown"), json!(0))
+        );
+        assert_eq!(
+            after(one(Verdict::Orphaned, true)),
+            (json!("dirty"), json!(0))
+        );
+        assert_eq!(after(Err("git".into())), (json!("owner-unknown"), json!(0)));
+        assert_eq!(
+            after(one(Verdict::Promoted, false)),
+            (json!("merged"), json!(1))
+        );
+    }
 
     struct Canned(Activity);
 

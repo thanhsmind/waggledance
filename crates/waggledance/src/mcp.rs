@@ -264,11 +264,17 @@ fn ask_state_schema() -> Value {
     lists only the live sessions beside `session_count`, the count of all of them. A one-project \
     answer also carries `worktrees`, one row per linked git worktree of the project: {path, branch, \
     feature, ahead, dirty, last_commit_at, verdict, runs, reason}, where `verdict` is `promoted` \
-    (already on main, residue), `in_flight` (a live run or bee session holds it), `unpromoted` \
+    (already on main, residue), `in_flight` (a run, bee session or live bee hold owns it; `holds` and \
+    `leaders` say which cell, until when, and what the leader waits for), `unknown` (the owner is not \
+    certain and `reason` says why: leave it alone), `unpromoted` \
     (commits main lacks, no live owner) or `orphaned` (uncommitted changes, no live owner), or \
     `worktrees_error` when git fails; the rollup carries `worktrees` as counts \
-    {unpromoted, orphaned, in_flight, prunable} only for a project that has any. Waggledance \
-    never changes a worktree.  Two fields describe the fleet rather than the store: \
+    {unpromoted, orphaned, in_flight, prunable, unknown} only for a project that has any. Waggledance \
+    never changes a worktree. `lanes` lists every lane with work seen now: {feature, phase, mode, \
+    activity, claimed_cells, holds, waiting_on}, where `activity` is `working` (a live hold or bound \
+    session) or `unconfirmed` (a claimed cell with neither); `unfinished_lanes` counts all lanes that \
+    are not closed. `feature`, `phase` and `mode` are only bee's default record, so with several lanes \
+    read `lanes` instead.  Two fields describe the fleet rather than the store: \
     `herding` names the agent kinds this project offers — {default, agents, resolvable} \
     as LABELS, never the argv behind them, and a label listed in `agents` but absent \
     from `resolvable` is one that will not start today; `panes` is the project's own \
@@ -516,7 +522,7 @@ fn result_schema() -> Value {
     `request` authors and stores the run's bee-verify-request/1 (goal_id, task_id, event_id, profile, criteria and optional \
     expected_revision, ci_required, ci_checks, depends_on), never replaces a stored one, and returns it; a run with no \
     stored request is never verified; \
-    `show` returns the stored verification, reasons and result. A run with no stored result reads no-verdict, which blocks nothing. When the project's bee has no \
+    `show` returns the stored verification, reasons and result, and `review`: the bee judge records linked to this run by cell, feature and commit, which speak only for the cells listed. A run with no stored result reads no-verdict, which blocks nothing. When the project's bee has no \
     `verdict` command, `fetch` and `check` store nothing and return ingested: false with the reason.",
         "inputSchema": {
             "type": "object",
@@ -1119,9 +1125,10 @@ fn handle_ask_state(
                 .collect();
             claims.extend(worktree_claims(&p, &rollup));
             let mut digest = ask_state_digest(&p.id, snapshot);
+            attach_lanes(&mut digest, &p, snapshot);
             attach_panes(&mut digest, &p, &rollup, &fleet);
             attach_leaders(&mut digest, engine, &p, &rollup, &claims, &leaders);
-            match crate::board::worktree_rows(engine, &p.id, &p.root_path) {
+            match crate::ownership::worktree_rows(engine, &p.id, &p.root_path) {
                 Ok(rows) => digest["worktrees"] = json!(rows),
                 Err(e) => digest["worktrees_error"] = json!(e),
             }
@@ -1136,15 +1143,22 @@ fn handle_ask_state(
             let text = if !snapshot.present {
                 format!("{}: no .bee/ directory (absent)", p.id)
             } else {
-                let state = snapshot.state.as_ref();
+                let (feature, phase, mode) = headline(&digest);
+                let lanes: Vec<&str> = digest["lanes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l["feature"].as_str())
+                    .collect();
                 format!(
-                    "{}: feature={:?} phase={:?} mode={:?} waiting_on_live={} \
+                    "{}: feature={feature} phase={phase} mode={mode} active_lanes={} [{}] \
+                     unfinished_lanes={} waiting_on_live={} \
                      doing={} waiting={} stuck={} done={}",
                     p.id,
-                    state.and_then(|s| s.feature.as_deref()),
-                    state.and_then(|s| s.phase.as_deref()),
-                    state.and_then(|s| s.mode.as_deref()),
-                    state.map(|s| s.waiting_on_live).unwrap_or(false),
+                    lanes.len(),
+                    lanes.join(", "),
+                    digest["unfinished_lanes"],
+                    snapshot.state.as_ref().is_some_and(|s| s.waiting_on_live),
                     snapshot.buckets.doing.len(),
                     snapshot.buckets.waiting.len(),
                     snapshot.buckets.stuck.len(),
@@ -1194,6 +1208,7 @@ fn handle_ask_state(
                         );
                     }
                     cut_attention_details(&mut digest, ATTENTION_DETAIL_CHARS);
+                    attach_lanes(&mut digest, p, &rollup.snapshot);
                     attach_panes(&mut digest, p, rollup, &fleet);
                     attach_leaders(&mut digest, engine, p, rollup, &claims, &leaders);
                     attach_worktree_counts(&mut digest, engine, p);
@@ -1221,18 +1236,44 @@ fn fleet_workload_tier(engine: &Engine) -> (waggledance_core::config::WorkloadTi
     (tier, json!({ "tier": tier.name(), "source": source }))
 }
 
+fn attach_lanes(digest: &mut Value, p: &Project, snapshot: &bee::BeeSnapshot) {
+    let now = time::OffsetDateTime::now_utc();
+    let book = waggledance_core::worktree_owner::read_holds(&p.root_path, now);
+    let view = waggledance_core::worktree_owner::lane_view(snapshot, &book);
+    digest["lanes"] = json!(view.active);
+    digest["unfinished_lanes"] = json!(view.unfinished);
+    if let Some(error) = view.error {
+        digest["lanes_error"] = json!(error);
+    }
+}
+
+pub(crate) fn headline(digest: &Value) -> (Value, Value, Value) {
+    let keys = |v: &Value| {
+        let at = |k: &str| v.get(k).cloned().unwrap_or(Value::Null);
+        (at("feature"), at("phase"), at("mode"))
+    };
+    let lanes = digest.get("lanes").and_then(Value::as_array);
+    let unfinished = digest.get("unfinished_lanes").and_then(Value::as_u64);
+    match lanes.map(Vec::as_slice) {
+        Some([only]) if only["activity"] == "working" => keys(only),
+        Some([]) | None if unfinished.unwrap_or(0) <= 1 => keys(digest),
+        _ => (Value::Null, Value::Null, Value::Null),
+    }
+}
+
 fn attach_worktree_counts(digest: &mut Value, engine: &Engine, p: &Project) {
     use waggledance_core::worktree_ledger::Verdict;
-    match crate::board::worktree_rows(engine, &p.id, &p.root_path) {
+    match crate::ownership::worktree_rows(engine, &p.id, &p.root_path) {
         Ok(rows) => {
             let count = |v: Verdict| rows.iter().filter(|r| r.verdict == v).count();
-            let (unpromoted, orphaned, in_flight, prunable) = (
+            let (unpromoted, orphaned, in_flight, prunable, unknown) = (
                 count(Verdict::Unpromoted),
                 count(Verdict::Orphaned),
                 count(Verdict::InFlight),
                 count(Verdict::Promoted),
+                count(Verdict::Unknown),
             );
-            if unpromoted + orphaned + in_flight + prunable == 0 {
+            if rows.is_empty() {
                 return;
             }
             let mut counts = json!({
@@ -1242,6 +1283,9 @@ fn attach_worktree_counts(digest: &mut Value, engine: &Engine, p: &Project) {
             });
             if prunable > 0 {
                 counts["prunable"] = json!(prunable);
+            }
+            if unknown > 0 {
+                counts["unknown"] = json!(unknown);
             }
             digest["worktrees"] = counts;
         }
@@ -3153,6 +3197,7 @@ fn handle_runs(id: Option<Value>, engine: &Engine, args: &Value) -> Value {
             row["mode_effective"] = json!(effective);
             if run_id.is_some() {
                 row["task"] = json!(r.task);
+                row["review"] = crate::review::for_run(engine, r);
                 if !OPEN_RUN.contains(&r.status.as_str()) {
                     row["task_note"] = json!(PAST_ORDER);
                 }

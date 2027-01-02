@@ -639,6 +639,7 @@ pub fn show(engine: &Engine, run_or_request: &str) -> Result<Value> {
     let run = resolve_run(engine, run_or_request)?;
     let mut out = json!({ "run_id": run.id });
     decorate(engine, &run, &mut out);
+    out["review"] = crate::review::for_run(engine, &run);
     out["result"] = match engine.latest_run_result(&run.id)? {
         Some(row) => json!({
             "digest": row.digest,

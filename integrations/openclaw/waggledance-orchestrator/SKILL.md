@@ -11,7 +11,7 @@ This skill enables OpenClaw to communicate with the local **Waggledance** instan
 
 1. **Project Inspection & Rollup**:
    - Query all registered repositories and their root paths.
-   - Read parsed Beehive project state (active feature, phase, cell counts, recent decisions, open P1 review findings, agent panes).
+   - Read parsed Beehive project state (active lanes, phase, cell counts, recent decisions, open P1 review findings, agent panes).
 2. **Task & Spec Orchestration (Dispatch Door)**:
    - **Relay mode**: File specs/PBIs into a target project's backlog with correlation tracking (`spec-drop <corr-id> from waggledance@<sha>`).
    - **Execute mode**: Dispatch a lead agent in the target repo to run its full working chain to completion.
@@ -34,7 +34,7 @@ wd-bridge.py projects
 ```
 
 ### 2. `state`
-Get parsed state, active feature, cell counts, and live pane inventory:
+Get parsed state, active lanes, cell counts, and live pane inventory:
 ```bash
 # Rollup of all projects
 wd-bridge.py state

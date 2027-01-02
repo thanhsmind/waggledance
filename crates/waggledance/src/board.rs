@@ -1,4 +1,5 @@
 use crate::orchestrate::PASEO_PANE_PREFIX;
+use crate::ownership::worktree_rows;
 use crate::paseo;
 use anyhow::Result;
 use serde::Serialize;
@@ -7,15 +8,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use waggledance_core::config::registry_db_path;
 use waggledance_core::domain::{PermissionRequest, RunRecord, UnansweredQuestion};
-use waggledance_core::worktree_ledger::{self, RawWorktree, RunRef, Verdict, WorktreeRow};
+use waggledance_core::worktree_ledger::Verdict;
+use waggledance_core::worktree_owner::LeaderState;
 use waggledance_core::{Config, Engine, SqliteStore};
 
 const ASK_SUMMARY_CHARS: usize = 200;
 const ROLE_LABEL: &str = "waggledance.role";
 const RUN_LABEL: &str = "waggledance.run";
 const FLEET_PROJECT: &str = "waggledance";
-const WORKTREE_RUNS_KEPT: usize = 3;
-const WORKTREE_RUN_SCAN: usize = 200;
 const UNPROMOTED_BUDGET: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -29,6 +29,25 @@ pub struct Board {
     unpromoted: Option<Vec<Unpromoted>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unpromoted_truncated: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<Kept>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Kept {
+    project_id: String,
+    branches: Vec<String>,
+    verdict: Verdict,
+    reason: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    leaders: Vec<LeaderState>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FleetTrees {
+    unpromoted: Vec<Unpromoted>,
+    kept: Vec<Kept>,
+    truncated: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -131,11 +150,10 @@ fn read(engine: &Engine, cwd: &Path, agent_id: Option<&str>) -> Result<Board> {
         requests.retain(|r| mine(Some(&r.project_id)));
         asks.retain(|a| mine(a.project_id.as_deref()));
     }
-    let (unpromoted, unpromoted_truncated) = if leader {
-        (None, false)
+    let trees = if leader {
+        FleetTrees::default()
     } else {
-        let (rows, truncated) = fleet_unpromoted(engine, UNPROMOTED_BUDGET);
-        (Some(rows), truncated)
+        fleet_unpromoted(engine, UNPROMOTED_BUDGET)
     };
     Ok(Board {
         role: if leader { "leader" } else { "supervisor" },
@@ -143,73 +161,52 @@ fn read(engine: &Engine, cwd: &Path, agent_id: Option<&str>) -> Result<Board> {
         run_id: if leader { run_id } else { None },
         requests,
         asks,
-        unpromoted,
-        unpromoted_truncated,
+        unpromoted: (!leader).then_some(trees.unpromoted),
+        unpromoted_truncated: trees.truncated,
+        kept: trees.kept,
     })
 }
 
-pub(crate) fn worktree_rows(
-    engine: &Engine,
-    project_id: &str,
-    root: &Path,
-) -> Result<Vec<WorktreeRow>, String> {
-    let owner = |raw: &RawWorktree| {
-        let feature = worktree_ledger::feature_of(raw.branch.as_deref());
-        let held = feature.as_deref().is_some_and(|f| {
-            engine
-                .list_live_runs_for_feature(project_id, f)
-                .is_ok_and(|runs| !runs.is_empty())
-        });
-        let runs = feature
-            .as_deref()
-            .map(|f| feature_runs(engine, project_id, f))
-            .unwrap_or_default();
-        (held || worktree_ledger::bee_session_live(&raw.path), runs)
-    };
-    worktree_ledger::ledger(root, &owner)
-}
-
-fn feature_runs(engine: &Engine, project_id: &str, feature: &str) -> Vec<RunRef> {
-    engine
-        .list_runs(project_id, WORKTREE_RUN_SCAN)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|run| {
-            engine
-                .run_feature(&run.id)
-                .ok()
-                .flatten()
-                .is_some_and(|f| f == feature)
-        })
-        .take(WORKTREE_RUNS_KEPT)
-        .map(|run| RunRef {
-            id: run.id,
-            status: run.status,
-        })
-        .collect()
-}
-
-fn fleet_unpromoted(engine: &Engine, budget: Duration) -> (Vec<Unpromoted>, bool) {
+fn fleet_unpromoted(engine: &Engine, budget: Duration) -> FleetTrees {
     let started = Instant::now();
-    let mut out = Vec::new();
+    let mut out = FleetTrees::default();
     for project in engine.list_projects().unwrap_or_default() {
         if started.elapsed() >= budget {
-            return (out, true);
+            out.truncated = true;
+            return out;
         }
         let Ok(rows) = worktree_rows(engine, &project.id, &project.root_path) else {
             continue;
         };
         for row in rows {
-            if !matches!(row.verdict, Verdict::Unpromoted | Verdict::Orphaned) {
-                continue;
-            }
             let name = row.branch.clone().unwrap_or_else(|| {
                 row.path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default()
             });
-            out.push(Unpromoted {
+            if row.verdict == Verdict::InFlight
+                || (row.verdict == Verdict::Unknown && (row.dirty || row.ahead > 0))
+            {
+                let same = out.kept.iter_mut().find(|k| {
+                    k.project_id == project.id && k.verdict == row.verdict && k.reason == row.reason
+                });
+                match same {
+                    Some(kept) => kept.branches.push(name),
+                    None => out.kept.push(Kept {
+                        project_id: project.id.clone(),
+                        branches: vec![name],
+                        verdict: row.verdict,
+                        reason: row.reason,
+                        leaders: row.leaders,
+                    }),
+                }
+                continue;
+            }
+            if !matches!(row.verdict, Verdict::Unpromoted | Verdict::Orphaned) {
+                continue;
+            }
+            out.unpromoted.push(Unpromoted {
                 answer: format!(
                     "waggledance dispatch --project {} --leader --task \"merge or drop {name}: {}\"",
                     project.id, row.reason
@@ -222,7 +219,23 @@ fn fleet_unpromoted(engine: &Engine, budget: Duration) -> (Vec<Unpromoted>, bool
             });
         }
     }
-    (out, false)
+    out
+}
+
+fn leader_line(state: &LeaderState) -> String {
+    let mut line = format!(
+        "run {} {}, leader {}",
+        state.run_id,
+        state.run_status,
+        state.leader_status.as_deref().unwrap_or("state unknown")
+    );
+    if let Some(why) = &state.waiting_for {
+        line.push_str(&format!(", waiting for {why}"));
+        if let Some(until) = &state.waiting_until {
+            line.push_str(&format!(" until {until}"));
+        }
+    }
+    line
 }
 
 fn record_labels(home: &Path, id: &str) -> Option<Map<String, Value>> {
@@ -443,6 +456,24 @@ fn plain(board: &Board) -> String {
                 u.reason,
                 u.answer
             ));
+        }
+    }
+    if !board.kept.is_empty() {
+        out.push_str(&format!(
+            "\nWorktrees to leave alone ({})\n",
+            board.kept.len()
+        ));
+        for k in &board.kept {
+            out.push_str(&format!(
+                "  {} {} {:?}: {}\n",
+                k.project_id,
+                k.branches.join(", "),
+                k.verdict,
+                k.reason
+            ));
+            for state in &k.leaders {
+                out.push_str(&format!("    {}\n", leader_line(state)));
+            }
         }
     }
     out
@@ -761,6 +792,7 @@ mod tests {
             ),
             unpromoted: None,
             unpromoted_truncated: false,
+            kept: Vec::new(),
         };
         let value = serde_json::to_value(&board).unwrap();
         let keys = |v: &Value| {
@@ -932,7 +964,8 @@ mod tests {
         let (_dir, root) = repo_with_unpromoted_branch();
         let engine = Engine::new(SqliteStore::open_in_memory().unwrap(), Config::default());
         engine.register(&root, Some("demo")).unwrap();
-        let (list, truncated) = fleet_unpromoted(&engine, UNPROMOTED_BUDGET);
+        let trees = fleet_unpromoted(&engine, UNPROMOTED_BUDGET);
+        let (list, truncated) = (trees.unpromoted, trees.truncated);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].verdict, Verdict::Unpromoted);
         assert_eq!(list[0].ahead, 1);
@@ -949,6 +982,7 @@ mod tests {
             asks: Vec::new(),
             unpromoted: Some(list),
             unpromoted_truncated: false,
+            kept: Vec::new(),
         };
         assert!(plain(&board).contains("Unpromoted worktrees (1)"));
         let value = serde_json::to_value(&board).unwrap();
@@ -963,7 +997,10 @@ mod tests {
         engine.register(&root, Some("demo")).unwrap();
         assert_eq!(
             fleet_unpromoted(&engine, Duration::ZERO),
-            (Vec::new(), true)
+            FleetTrees {
+                truncated: true,
+                ..FleetTrees::default()
+            }
         );
     }
 
@@ -974,7 +1011,7 @@ mod tests {
         engine.register(dir.path(), Some("plain")).unwrap();
         assert_eq!(
             fleet_unpromoted(&engine, Duration::from_secs(5)),
-            (Vec::new(), false)
+            FleetTrees::default()
         );
     }
 
